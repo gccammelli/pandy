@@ -25,7 +25,7 @@ private fun SSLSocket.tickets() {
 private fun ftpLog(message: String) = AppLog.log("D", "PandyFtp", message)
 
 private fun SSLSocket.describe(): String =
-    "${session.protocol} ${session.cipherSuite} id=${session.id.size}B${if (session.id.isNotEmpty()) session.id.take(4).joinToString("") { "%02x".format(it) } else ""}"
+    "${session.protocol} ${session.cipherSuite} id=${session.id.size}B${session.id.take(4).joinToString("") { "%02x".format(it) }}"
 
 actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
     require(size >= 0)
@@ -77,7 +77,7 @@ internal class FtpsStorage(
         fun cmd(c: String, ok: IntRange = 200..399): String {
             w.write("$c\r\n".toByteArray()); w.flush()
             val (code, line) = reply()
-            ftpLog("${c.substringBefore(' ')} -> $code ${if (c.startsWith("PASV")) "" else line.drop(4).take(80)}")
+            ftpLog("${c.substringBefore(' ')} -> $code ${line.drop(4).replace(Regex("\\(.*\\)"), "").take(80)}")
             if (code !in ok) throw PrinterStorageException(code, line.drop(4).ifBlank { c.substringBefore(' ') + " failed" })
             return line
         }
@@ -92,9 +92,9 @@ internal class FtpsStorage(
                 if (rest > 0) cmd("REST $rest", 300..399)
                 cmd(command, 100..199)
                 return (factory.createSocket(plain, host, controlPort, true) as SSLSocket).apply { enabledProtocols = arrayOf("TLSv1.2"); tickets(); soTimeout = 30_000; startHandshake() }
-                    .also { ftpLog("data TLS ${it.describe()} (control ${sock.describe()}) resumed=${it.session.id.isNotEmpty() && it.session.id.contentEquals(sock.session.id)}") }
+                    .also { ftpLog("data TLS ${it.describe()} (control ${sock.describe()}) resumed=${it.session.id.toList() == sock.session.id.toList()}") }
             } catch (e: Exception) {
-                ftpLog("data connection failed: ${e.javaClass.simpleName} ${e.message?.take(120)}")
+                ftpLog("data connection failed: ${e.javaClass.simpleName} ${"${e.message}".take(120)}")
                 runCatching { plain.close() } // an unused data connection must not hold one of the printer's few FTP slots
                 throw e
             }
@@ -112,7 +112,7 @@ internal class FtpsStorage(
                 // A short deadline for the handshake: a printer whose file service is stuck accepts the connection and then never answers.
                 (f.createSocket(plain, c.ip, controlPort, true) as SSLSocket).apply { enabledProtocols = arrayOf("TLSv1.2"); tickets(); soTimeout = handshakeMs; startHandshake(); soTimeout = 30_000 }
             } catch (e: java.io.IOException) {
-                ftpLog("control connection failed: ${e.javaClass.simpleName} ${e.message?.take(120)}")
+                ftpLog("control connection failed: ${e.javaClass.simpleName} ${"${e.message}".take(120)}")
                 runCatching { plain.close() } // a failed handshake must not leave the printer's few FTP slots in use
                 throw ApiException(FTPS_UNAVAILABLE)
             }
@@ -123,7 +123,7 @@ internal class FtpsStorage(
                 s.cmd("USER bblp", 300..399)
                 s.cmd("PASS ${c.code}", 200..299)
                 s.cmd("PBSZ 0"); s.cmd("PROT P"); s.cmd("TYPE I")
-                try { s.block() } catch (e: Exception) { ftpLog("failed: ${e.javaClass.simpleName} ${e.message?.take(120)}"); throw e } finally { runCatching { s.w.write("QUIT\r\n".toByteArray()); s.w.flush() } }
+                try { s.block() } catch (e: Exception) { ftpLog("failed: ${e.javaClass.simpleName} ${"${e.message}".take(120)}"); throw e } finally { runCatching { s.w.write("QUIT\r\n".toByteArray()); s.w.flush() } }
             }
         }
     }

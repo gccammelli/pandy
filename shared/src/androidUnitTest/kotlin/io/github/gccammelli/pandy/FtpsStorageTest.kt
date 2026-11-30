@@ -129,7 +129,7 @@ class FtpsStorageTest {
             assertTrue(peer.commands.containsAll(listOf("USER bblp", "PASS test-access-code", "PBSZ 0", "PROT P", "TYPE I", "LIST /")))
             val log = AppLog.snapshot().filter { "PandyFtp" in it }.joinToString("\n")
             assertTrue("control TLS" in log && "data TLS" in log && "LIST -> " in log, log)
-            assertTrue("test-access-code" !in log, log)
+            assertTrue("test-access-code" !in log && "127,0,0,1" !in log, log)
         }
     }
 
