@@ -57,24 +57,27 @@ fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
     }
 }
 
+/** A spool chosen for a filament: its tray, and what it held then, so another spool put in that tray isn't printed from unseen. */
+data class PickedSpool(val tray: Int, val type: String, val color: Long)
+
 /**
  * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
- * (filament index to tray) while it is still loaded, else same type, nearest colour, from an AMS before the external
+ * (by filament index) while that same spool is still loaded, else same type, nearest colour, from an AMS before the external
  * spool (whose filament is only what was last set for it); -1 when none is loaded.
  * A printer without an AMS prints a one-filament plate from its external spool.
  */
-fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, Int> = emptyMap()): List<Int> {
+fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<Int> {
     val loaded = p.loadedSpools()
     return print.filaments.mapIndexed { i, f ->
         val sameType = loaded.filter { it.second.type.equals(f["type"], ignoreCase = true) }
-        picked[i]?.takeIf { tray -> loaded.any { it.first == tray } }
+        picked[i]?.takeIf { c -> loaded.any { it.first == c.tray && it.second.type == c.type && it.second.color == c.color } }?.tray
             ?: (sameType.filter { it.first < 254 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
             ?: if (p.ams.isEmpty() && print.filaments.size == 1) 254 else -1
     }
 }
 
 /** The printer's tray for each of the file's filament slots (-1 for slots the plate doesn't use), or null if a spool is missing. */
-fun studioMapping(print: StudioPrint, p: Printer, picked: Map<Int, Int> = emptyMap()): List<Int>? {
+fun studioMapping(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<Int>? {
     val trays = studioTrays(print, p, picked)
     if (trays.isEmpty() || trays.any { it < 0 }) return null
     val ids = print.filaments.map { it["id"]?.toIntOrNull() ?: return null }
@@ -91,10 +94,13 @@ fun trayLabel(tray: Int): String = when {
 
 /** Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. */
 suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
-                            picked: Map<Int, Int> = emptyMap()) {
+                            picked: Map<Int, PickedSpool> = emptyMap()) {
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
+        // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
+        val trays = studioTrays(print, live, picked)
+        if (picked.any { (i, c) -> trays.getOrNull(i) != c.tray }) throw ApiException("The loaded filament has changed. Review the print and try again.")
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
     val (_, planned) = ready()
@@ -121,7 +127,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
     val block = if (Repo.demo) null else studioPrintBlock(print, p)
-    val picked = remember { mutableStateMapOf<Int, Int>() }
+    val picked = remember { mutableStateMapOf<Int, PickedSpool>() }
     var picking by remember { mutableStateOf<Int?>(null) }
     val trays = studioTrays(print, p, picked)
     val spools = p.loadedSpools()
@@ -190,7 +196,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         dismissButton = { TextButton(onClick = { confirm = false }) { T("Cancel", color = C.Sub) } },
     )
     picking?.let { i ->
-        print.filaments.getOrNull(i)?.let { f -> SpoolPicker(f, spools, trays[i], { picking = null }) { picked[i] = it; picking = null } }
+        print.filaments.getOrNull(i)?.let { f -> SpoolPicker(f, spools, trays[i], { picking = null }) { tray -> spools.firstOrNull { it.first == tray }?.second?.let { picked[i] = PickedSpool(tray, it.type, it.color) }; picking = null } }
     }
 }
 
