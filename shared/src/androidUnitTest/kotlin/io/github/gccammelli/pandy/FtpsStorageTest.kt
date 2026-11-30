@@ -112,6 +112,7 @@ class FtpsStorageTest {
             val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-SILENT", "test-access-code", "X1C"), { testTlsContext().socketFactory }, silent.localPort, handshakeMs = 500)
             val e = assertFailsWith<ApiException> { storage.list("/") }
             assertEquals(FTPS_UNAVAILABLE, e.message)
+            assertTrue(AppLog.snapshot().any { "control connection failed" in it })
             // Our side closed the connection: the peer sees the end of the stream instead of a half-open slot.
             val peer = accepted.get()
             peer.soTimeout = 3000
@@ -186,6 +187,8 @@ class FtpsStorageTest {
             assertEquals(550, assertFailsWith<PrinterStorageException> { peer.storage().read("/missing", 0, -1) }.code)
             peer.close()
             assertEquals(true, peer.dataClosedAfterRefusal, "the refused transfer's data connection stays open")
+            assertTrue(AppLog.snapshot().any { "data connection failed" in it })
+            assertTrue(AppLog.snapshot().any { "failed: PrinterStorageException" in it })
         }
     }
 
