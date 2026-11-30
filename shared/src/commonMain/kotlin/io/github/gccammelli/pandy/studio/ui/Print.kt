@@ -6,6 +6,10 @@ import io.github.gccammelli.pandy.ui.*
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -16,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -25,8 +30,10 @@ import io.github.gccammelli.pandy.CONTROL_BLOCKED
 import io.github.gccammelli.pandy.LanConfig
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.Repo
-import io.github.gccammelli.pandy.autoMapping
+import io.github.gccammelli.pandy.Spool
+import io.github.gccammelli.pandy.colorDistance
 import io.github.gccammelli.pandy.failureText
+import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.printerPreset
 import io.github.gccammelli.pandy.printerStorage
 import io.github.gccammelli.pandy.startPrint
@@ -51,16 +58,24 @@ fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
 }
 
 /**
- * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): same type, nearest colour;
- * -1 when none is loaded. A printer without an AMS prints a one-filament plate from its external spool.
+ * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
+ * (filament index to tray) while it is still loaded, else same type, nearest colour, from an AMS before the external
+ * spool (whose filament is only what was last set for it); -1 when none is loaded.
+ * A printer without an AMS prints a one-filament plate from its external spool.
  */
-fun studioTrays(print: StudioPrint, p: Printer): List<Int> = print.filaments.map { f ->
-    autoMapping(p, listOf(f))?.firstOrNull() ?: if (p.ams.isEmpty() && print.filaments.size == 1) 254 else -1
+fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, Int> = emptyMap()): List<Int> {
+    val loaded = p.loadedSpools()
+    return print.filaments.mapIndexed { i, f ->
+        val sameType = loaded.filter { it.second.type.equals(f["type"], ignoreCase = true) }
+        picked[i]?.takeIf { tray -> loaded.any { it.first == tray } }
+            ?: (sameType.filter { it.first < 254 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
+            ?: if (p.ams.isEmpty() && print.filaments.size == 1) 254 else -1
+    }
 }
 
 /** The printer's tray for each of the file's filament slots (-1 for slots the plate doesn't use), or null if a spool is missing. */
-fun studioMapping(print: StudioPrint, p: Printer): List<Int>? {
-    val trays = studioTrays(print, p)
+fun studioMapping(print: StudioPrint, p: Printer, picked: Map<Int, Int> = emptyMap()): List<Int>? {
+    val trays = studioTrays(print, p, picked)
     if (trays.isEmpty() || trays.any { it < 0 }) return null
     val ids = print.filaments.map { it["id"]?.toIntOrNull() ?: return null }
     return List(ids.max()) { slot -> ids.indexOf(slot + 1).let { if (it < 0) -1 else trays[it] } }
@@ -75,11 +90,12 @@ fun trayLabel(tray: Int): String = when {
 }
 
 /** Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. */
-suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean) {
+suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
+                            picked: Map<Int, Int> = emptyMap()) {
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
-        return live to (studioMapping(print, live) ?: throw ApiException("Load a matching filament before printing."))
+        return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
     val (_, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
@@ -105,7 +121,10 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
     val block = if (Repo.demo) null else studioPrintBlock(print, p)
-    val trays = studioTrays(print, p)
+    val picked = remember { mutableStateMapOf<Int, Int>() }
+    var picking by remember { mutableStateOf<Int?>(null) }
+    val trays = studioTrays(print, p, picked)
+    val spools = p.loadedSpools()
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = { confirm = true }, confirmEnabled = ready && !sending) {
@@ -115,16 +134,26 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         block?.let { Gap(10.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
         Gap(14.dp)
         print.filaments.forEachIndexed { i, f ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val tray = trays[i]
+            val spool = spools.firstOrNull { it.first == tray }?.second
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !sending && spools.isNotEmpty()) { picking = i }
+                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(f["color"].orEmpty())).border(1.dp, C.Line, CircleShape))
                 Spacer(Modifier.width(10.dp))
                 T("${f["id"]} · ${f["type"]}", 15.sp, modifier = Modifier.weight(1f))
-                val tray = trays[i]
-                T(if (Repo.demo) "Demo spool" else trayLabel(tray), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
+                if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
+                T(if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
+                if (spools.isNotEmpty()) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
+            }
+            // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
+            if (spool != null && !spool.type.equals(f["type"], ignoreCase = true)) {
+                T("${trayLabel(tray)} holds ${spool.type}; this plate was sliced for ${f["type"]}.", 13.sp, C.Orange, lh = 18.sp)
             }
         }
         if (!Repo.demo && trays.any { it < 0 }) {
-            Gap(4.dp); T("Load this filament type on the printer, or pick the loaded one in Studio and slice again.", 13.sp, C.Sub, lh = 18.sp)
+            Gap(4.dp)
+            T(if (spools.isEmpty()) "Load this filament type on the printer, or pick the loaded one in Studio and slice again."
+                else "Tap the filament to choose a loaded spool, or load this type on the printer.", 13.sp, C.Sub, lh = 18.sp)
         }
         if (!Repo.demo && savedLan == null) {
             Gap(10.dp)
@@ -151,7 +180,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, picked.toMap()) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }
@@ -160,4 +189,24 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { T("Cancel", color = C.Sub) } },
     )
+    picking?.let { i ->
+        print.filaments.getOrNull(i)?.let { f -> SpoolPicker(f, spools, trays[i], { picking = null }) { picked[i] = it; picking = null } }
+    }
 }
+
+/** Every spool loaded on the printer, to print one of the plate's filaments from. */
+@Composable
+private fun SpoolPicker(filament: Map<String, String>, spools: List<Pair<Int, Spool>>, current: Int, close: () -> Unit, choose: (Int) -> Unit) =
+    Sheet(close, "Please select filament", centeredTitle = true, confirm = null) {
+        T("${filament["type"]} · choose a loaded spool", 13.sp, C.Sub, modifier = Modifier.padding(bottom = 8.dp))
+        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+            spools.forEach { (tray, spool) ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { choose(tray) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SpoolDot(Color(spool.color), 28.dp, bordered = false)
+                    Spacer(Modifier.width(10.dp)); T(trayLabel(tray), 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub)
+                    if (tray == current) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
+                }
+            }
+        }
+        Gap(20.dp)
+    }

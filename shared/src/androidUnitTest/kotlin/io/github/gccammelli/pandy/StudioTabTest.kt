@@ -12,6 +12,8 @@ import androidx.compose.ui.test.performClick
 import io.github.gccammelli.pandy.studio.ui.STUDIO_TAB
 import io.github.gccammelli.pandy.studio.ui.StudioPrint
 import io.github.gccammelli.pandy.studio.ui.StudioPrintSheet
+import io.github.gccammelli.pandy.studio.ui.studioTrays
+import io.github.gccammelli.pandy.studio.ui.trayLabel
 import io.github.gccammelli.pandy.studio.ui.StudioSession
 import io.github.gccammelli.pandy.studio.ui.StudioTestHost
 import io.github.gccammelli.pandy.ui.AppTheme
@@ -145,6 +147,14 @@ class StudioTabTest {
         compose.onNodeWithText("Cube").assertExists()
         compose.onNodeWithText("${printer.name} · X1 Carbon 0.4 nozzle").assertExists()
         compose.onNodeWithText("1 · PLA").assertExists()
+        // The filament row opens the loaded spools; the chosen one is shown on the row.
+        val auto = studioTrays(print, printer).single()
+        val other = printer.loadedSpools().first { it.first != auto }.first
+        compose.onNodeWithText("1 · PLA").performClick()
+        compose.onNodeWithText("Please select filament").assertExists()
+        compose.onNodeWithText(trayLabel(other)).performClick()
+        compose.onNodeWithText("Please select filament").assertDoesNotExist()
+        compose.onNodeWithText(trayLabel(other)).assertExists()
         compose.onNodeWithText("Start demo print?").assertDoesNotExist()
         compose.onNodeWithText("Print (demo)").performClick()
         compose.onNodeWithText("Start demo print?").assertExists()

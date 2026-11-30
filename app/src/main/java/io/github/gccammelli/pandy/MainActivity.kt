@@ -280,6 +280,14 @@ open class MainActivity : ComponentActivity(), PlatformUi {
         i?.getStringExtra("site")?.let { n -> io.github.gccammelli.pandy.ModelSite.entries.firstOrNull { it.name.equals(n, true) }?.let { Nav.stack.clear(); Nav.site = it; Nav.tab = 0; return } }
         // `--es notify_test 1`: shows a sample print alert.
         i?.getStringExtra("notify_test")?.let { Repo.notifier?.show("test", "Print finished", "Benchy is done on Test printer"); return }
+        // `--es studio_print PLA,PETG`: Studio's print sheet for a plate that uses these filaments, without slicing one.
+        i?.getStringExtra("studio_print")?.let { types ->
+            val colours = listOf("#F98C36", "#00AE42", "#FFFFFF", "#161616")
+            Nav.stack.clear(); Nav.tab = 3
+            io.github.gccammelli.pandy.studio.ui.StudioSession.print = io.github.gccammelli.pandy.studio.ui.StudioPrint(byteArrayOf(1), "Demo plate.gcode.3mf",
+                "Bambu Lab X1 Carbon 0.4 nozzle", types.split(',').mapIndexed { n, t -> mapOf("id" to "${n + 1}", "type" to t.trim(), "color" to colours[n % colours.size]) })
+            return
+        }
         val name = i?.getStringExtra("screen") ?: return
         val screens = mapOf("control" to Screen.Control, "motion" to Screen.Motion, "skip" to Screen.Skip, "live" to Screen.LiveFull,
             "printer" to Screen.PrinterSettings, "calibration" to Screen.Calibration, "print_options" to Screen.PrintOptions,
