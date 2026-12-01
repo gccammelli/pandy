@@ -21,10 +21,19 @@ class FtpsStorageTest {
         val rejectTransfer: Boolean = false,
         val hangUpAfterGreeting: Boolean = false,
         val blankDenial: Boolean = false,
+        /** Control connections served one after another, as the app opens one per operation. */
+        val connections: Int = 1,
+        /**
+         * Like a P2S: a control connection's TLS session ends with it, so the next control connection never resumes an
+         * earlier one and gets a new session.
+         */
+        val neverResumesControl: Boolean = false,
     ) : AutoCloseable {
         val commands = ConcurrentLinkedQueue<String>()
         val failures = ConcurrentLinkedQueue<Throwable>()
         var uploaded = byteArrayOf()
+        /** Data connections refused because they didn't resume their control connection's TLS session. */
+        @Volatile var reuseRefused = 0
         /** After a refused transfer: whether the client closed the data connection it had opened (null: not checked). */
         @Volatile var dataClosedAfterRefusal: Boolean? = null
         private val context = testTlsContext()
@@ -36,7 +45,7 @@ class FtpsStorageTest {
             enabledProtocols = arrayOf("TLSv1.2"); soTimeout = 5000
         }
         private val worker = thread(isDaemon = true, name = "test-ftps-peer") {
-            try {
+            try { repeat(connections) {
                 (server.accept() as SSLSocket).use { socket ->
                     socket.soTimeout = 5000
                     val input = socket.inputStream.bufferedReader()
@@ -72,8 +81,11 @@ class FtpsStorageTest {
                                         continue
                                     }
                                     reply("150 Opening protected data connection")
-                                    (data!!.accept() as SSLSocket).use { transfer ->
+                                    val resumed = (data!!.accept() as SSLSocket).use { transfer ->
                                         transfer.soTimeout = 5000
+                                        transfer.startHandshake()
+                                        // The printer's FTP server only accepts a data connection that resumes this control connection's session.
+                                        if (!transfer.session.id.contentEquals(socket.session.id)) return@use false
                                         when (command.substringBefore(' ')) {
                                             "LIST" -> transfer.outputStream.write((
                                                 "drwxr-xr-x 1 printer printer 0 Jan 01 2025 cache\r\n" +
@@ -82,18 +94,20 @@ class FtpsStorageTest {
                                             "RETR" -> transfer.outputStream.write(payload.copyOfRange(offset, payload.size))
                                             "STOR" -> uploaded = transfer.inputStream.readBytes()
                                         }
+                                        true
                                     }
                                     data.close(); data = null
-                                    reply("$completion Transfer finished")
+                                    if (resumed) reply("$completion Transfer finished")
+                                    else { reuseRefused++; reply("522 SSL connection failed: session reuse required") }
                                 }
                                 "DELE" -> reply(if (command.contains("missing")) "550 No such file" else "250 Deleted")
                                 "QUIT" -> break
                                 else -> error("Unexpected command: $command")
                             }
                         }
-                    } finally { data?.close() }
+                    } finally { data?.close(); if (neverResumesControl) socket.session.invalidate() }
                 }
-            } catch (error: Throwable) {
+            } } catch (error: Throwable) {
                 if (!(closing && error is SocketException)) failures.add(error)
             }
         }
@@ -190,6 +204,45 @@ class FtpsStorageTest {
             assertTrue(AppLog.snapshot().any { "data connection failed" in it })
             assertTrue(AppLog.snapshot().any { "failed: PrinterStorageException" in it })
         }
+    }
+
+    @Test fun dataConnectionsResumeTheirOwnControlSessionWhenThePrinterNeverResumesTheControlConnection() = runBlocking {
+        // Issue #47 (P2S): every control connection gets a new TLS session. A client session cache kept across operations
+        // offers the data connection the oldest session cached for ip:990, which the printer refuses with 522 from the
+        // second operation on. A fresh client context per operation makes the data connection resume the control session.
+        Peer(connections = 3, neverResumesControl = true).use { peer ->
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-${peer.port}", "test-access-code", "P2S"), { testTlsContext().socketFactory }, peer.port)
+            repeat(3) { assertEquals(listOf("cache", "model.3mf"), storage.list("/").map { it.name }) }
+            assertEquals(0, peer.reuseRefused)
+        }
+        // A printer that does resume control sessions (X1C) keeps working with a fresh context per operation.
+        Peer(connections = 3).use { peer ->
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-${peer.port}", "test-access-code", "X1C"), { testTlsContext().socketFactory }, peer.port)
+            repeat(3) { assertEquals(listOf("cache", "model.3mf"), storage.list("/").map { it.name }) }
+            assertEquals(0, peer.reuseRefused)
+        }
+    }
+
+    @Test fun aSessionCacheKeptAcrossOperationsOffersAStaleSessionToTheDataConnection() = runBlocking {
+        // Documents the #47 root cause on the platform's own TLS stack: what Pandy did before (one client context per printer).
+        val kept = testTlsContext()
+        Peer(connections = 2, neverResumesControl = true).use { peer ->
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-${peer.port}", "test-access-code", "P2S"), { kept.socketFactory }, peer.port)
+            storage.list("/")
+            assertEquals(522, assertFailsWith<PrinterStorageException> { storage.list("/") }.code)
+            assertEquals(1, peer.reuseRefused)
+        }
+    }
+
+    @Test fun ftpGetsAFreshTlsContextForEachOperation() = runBlocking {
+        @Suppress("UNCHECKED_CAST")
+        val provider = Class.forName("org.jetbrains.compose.resources.AndroidContextProvider") as Class<android.content.ContentProvider>
+        org.robolectric.Robolectric.buildContentProvider(provider).create()
+        val first = BambuTls.ftpFactory("COVERAGE-TEST-ONLY")
+        assertNotSame(first, BambuTls.ftpFactory("COVERAGE-TEST-ONLY"))
+        assertNotSame(first, BambuTls.factory("COVERAGE-TEST-ONLY"))
+        // MQTT and the camera keep their one context per printer.
+        assertSame(BambuTls.factory("COVERAGE-TEST-ONLY"), BambuTls.factory("COVERAGE-TEST-ONLY"))
     }
 
     @Test fun aServerThatHangsUpOrDeniesWithoutDetailGetsAClearError() = runBlocking {

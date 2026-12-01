@@ -56,7 +56,8 @@ internal const val FTPS_UNAVAILABLE = "The printer's file service is not answeri
 
 internal class FtpsStorage(
     private val c: LanConfig,
-    private val socketFactory: suspend (String) -> SSLSocketFactory = BambuTls::factory,
+    /** Called once per operation; must return a factory whose session cache holds nothing for this printer (see [BambuTls.ftpFactory]). */
+    private val socketFactory: suspend (String) -> SSLSocketFactory = BambuTls::ftpFactory,
     private val controlPort: Int = 990,
     private val handshakeMs: Int = 12_000,
 ) : PrinterStorage {
@@ -105,6 +106,7 @@ internal class FtpsStorage(
         withContext(Dispatchers.IO) {
             val f = socketFactory(c.serial)
             // Connected with host and port known, so the session is cached under ip:990 for the data connections to resume.
+            // [f] is new for this operation, so that session is the only one cached there.
             // TLS 1.2: its session-ID resumption is what the printer's FTP server checks reliably.
             val plain = Socket()
             val sock = try {

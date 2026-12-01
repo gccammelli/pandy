@@ -41,13 +41,20 @@ object BambuTls {
     private val contexts = mutableMapOf<String, SSLSocketFactory>()
     val sslContexts = mutableMapOf<String, SSLContext>()
 
-    /**
-     * One context per printer, kept: its session cache lets FTP data connections resume the control connection's TLS
-     * session, which the printer requires.
-     */
+    /** One context per printer, kept, for MQTT and the camera. */
     suspend fun factory(serial: String): SSLSocketFactory = contexts[serial] ?: newFactory(serial).also { contexts[serial] = it }
 
-    private suspend fun newFactory(serial: String): SSLSocketFactory {
+    /**
+     * A new context for each FTP operation. The printer only accepts a data connection that resumes its control
+     * connection's TLS session, and Android's client cache offers the *oldest* session it holds for ip:990
+     * (Conscrypt's ClientSessionContext keeps a list per host and port and returns its first entry). A printer that
+     * never resumes the control connection (the P2S) leaves older sessions there, so with a kept context every data
+     * connection after the first offered a stale one and got "522 session reuse required" (issue #47). With an empty
+     * cache, the control session is the only one the data connection can resume.
+     */
+    suspend fun ftpFactory(serial: String): SSLSocketFactory = newFactory(serial, keep = false)
+
+    private suspend fun newFactory(serial: String, keep: Boolean = true): SSLSocketFactory {
         val base = trust ?: run {
             val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null) }
             val cf = CertificateFactory.getInstance("X.509")
@@ -56,7 +63,7 @@ object BambuTls {
             (tmf.trustManagers.first { it is X509TrustManager } as X509TrustManager).also { trust = it }
         }
         val tm = serialTrustManager(base, serial)
-        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }.also { sslContexts[serial] = it }.socketFactory
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(tm), null) }.also { if (keep) sslContexts[serial] = it }.socketFactory
     }
 }
 
