@@ -4,10 +4,19 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlin.test.*
@@ -314,7 +323,7 @@ class UploadFallbackTest {
 
     @Test fun uploadPrintRejectsInvalidFileNames() = runBlocking<Unit> {
         val storage = FakeStorage(mutableSetOf("/cache"))
-        for (bad in listOf("", "  ", "sub/a.3mf", "sub\\a.3mf", "a.3mf\r\nDELE /x", "a.3mf\nb")) {
+        for (bad in listOf("", "  ", "sub/a.3mf", "sub\\a.3mf", "a.3mf\rDELE", "a.3mf\r\nDELE /x", "a.3mf\nb")) {
             assertFailsWith<IllegalArgumentException> { storage.uploadPrint("P2S-BAD", bad, byteArrayOf(1)) }
         }
         assertTrue(storage.ops.isEmpty())
@@ -343,5 +352,211 @@ class UploadFallbackTest {
         val log = AppLog.snapshot().filter { "PandyFtp" in it }.joinToString("\n")
         assertFalse("private-part" in log, log)
         assertTrue("upload STOR /cache -> 553 Cannot create <path>" in log, log)
+    }
+
+    @Test fun uploadRootCacheIgnoresBlankSerialsAndTracksPerPrinter() {
+        UploadRootCache.set("", "/usb")
+        UploadRootCache.set("   ", "/sdcard")
+        assertNull(UploadRootCache.get(""))
+        assertNull(UploadRootCache.get("   "))
+
+        UploadRootCache.set("P2S-CACHE", "/usb")
+        assertEquals("/usb", UploadRootCache.get("P2S-CACHE"))
+        UploadRootCache.clear("")
+        UploadRootCache.clear("   ")
+        assertEquals("/usb", UploadRootCache.get("P2S-CACHE"))
+
+        UploadRootCache.clear("P2S-CACHE")
+        assertNull(UploadRootCache.get("P2S-CACHE"))
+    }
+
+    @Test fun uploadPrintPathFormatsStandardAndCustomRoots() {
+        assertEquals("cache/part.3mf", uploadPrintPath("/cache", "part.3mf"))
+        assertEquals("part.3mf", uploadPrintPath("/", "part.3mf"))
+        assertEquals("file:///sdcard/part.3mf", uploadPrintPath("/sdcard", "part.3mf"))
+        assertEquals("file:///usb/part.3mf", uploadPrintPath("/usb", "part.3mf"))
+        assertEquals("custom/part.3mf", uploadPrintPath("/custom", "part.3mf"))
+        assertEquals("mnt/prints/part.3mf", uploadPrintPath("/mnt/prints/", "part.3mf"))
+    }
+
+    @Test fun fallsBackOn550StorRefusalJustLike553() = runBlocking<Unit> {
+        val storage = FakeStorage(
+            writableDirs = mutableSetOf("/"),
+            failWriteWith = { path ->
+                if (path.startsWith("/cache/")) PrinterStorageException(550, "Permission denied") else null
+            }
+        )
+        assertEquals("part.gcode.3mf", storage.uploadPrint("P2S-550", "part.gcode.3mf", byteArrayOf(1, 2)))
+        assertEquals(listOf("STOR /cache/part.gcode.3mf", "MKD /cache", "STOR /part.gcode.3mf"), storage.ops)
+        assertContentEquals(byteArrayOf(1, 2), storage.files["/part.gcode.3mf"])
+    }
+
+    @Test fun mkdirNon5xxAndTlsErrorsFailFastWithoutTryingFallbackRoots() = runBlocking<Unit> {
+        for (code in listOf(522, 421, 600)) {
+            val storage = FakeStorage(
+                writableDirs = mutableSetOf(),
+                mkdirResult = { throw PrinterStorageException(code, "MKD fatal $code") }
+            )
+            val err = assertFailsWith<PrinterStorageException> {
+                storage.uploadPrint("P2S-MKD-$code", "model.gcode.3mf", byteArrayOf(1))
+            }
+            assertEquals(code, err.code)
+            assertEquals(listOf("STOR /cache/model.gcode.3mf", "MKD /cache"), storage.ops)
+        }
+    }
+
+    @Test fun retryAfterSuccessfulMkdFallsBackOnPathRefusalAndFailsFastOnNonPathError() = runBlocking<Unit> {
+        // MKD /cache succeeds, yet the retry STOR /cache still fails with 550 -> sanitize log and fall back to /.
+        var cacheWrites = 0
+        val fallbackStorage = FakeStorage(
+            writableDirs = mutableSetOf("/"),
+            mkdirResult = {},
+            failWriteWith = { path ->
+                if (path.startsWith("/cache/")) {
+                    cacheWrites++
+                    if (cacheWrites == 1) PrinterStorageException(553, "Missing $path")
+                    else PrinterStorageException(550, "Still blocked $path")
+                } else null
+            }
+        )
+        assertEquals("secret-part.gcode.3mf", fallbackStorage.uploadPrint("P2S-RETRY-FB", "secret-part.gcode.3mf", byteArrayOf(5)))
+        assertEquals(
+            listOf(
+                "STOR /cache/secret-part.gcode.3mf",
+                "MKD /cache",
+                "STOR /cache/secret-part.gcode.3mf",
+                "STOR /secret-part.gcode.3mf",
+            ),
+            fallbackStorage.ops
+        )
+        val log = AppLog.snapshot().filter { "PandyFtp" in it }.joinToString("\n")
+        assertTrue("upload STOR /cache (after MKD) -> 550 Still blocked <path>" in log, log)
+        assertFalse("secret-part" in log, log)
+
+        // When all roots fail after MKD /cache succeeded, the summary includes the post-MKD retry refusal.
+        val allFail = FakeStorage(
+            writableDirs = mutableSetOf(),
+            mkdirResult = {},
+            failWriteWith = { PrinterStorageException(553, "Read-only storage") }
+        )
+        val err = assertFailsWith<ApiException> { allFail.uploadPrint("P2S-RETRY-ALL", "part.gcode.3mf", byteArrayOf(1)) }
+        assertTrue("STOR /cache/part.gcode.3mf (after MKD /cache) -> 553 Read-only storage" in err.message!!, err.message)
+
+        // When the retry STOR /cache fails with a non-path error (e.g. 552 disk full), rethrow immediately without trying /.
+        var attempts = 0
+        val failFast = FakeStorage(
+            writableDirs = mutableSetOf("/"),
+            mkdirResult = {},
+            failWriteWith = { path ->
+                if (path.startsWith("/cache/")) {
+                    attempts++
+                    if (attempts == 1) PrinterStorageException(553, "No /cache")
+                    else PrinterStorageException(552, "Storage full")
+                } else null
+            }
+        )
+        assertEquals(552, assertFailsWith<PrinterStorageException> {
+            failFast.uploadPrint("P2S-RETRY-552", "part.gcode.3mf", byteArrayOf(1))
+        }.code)
+        assertEquals(listOf("STOR /cache/part.gcode.3mf", "MKD /cache", "STOR /cache/part.gcode.3mf"), failFast.ops)
+    }
+
+    @Test fun findJobFileAndCoverRetryUseAndInvalidateCachedAlternateRoot() = runBlocking<Unit> {
+        val serial = "P2S-USB-JOB"
+        val storage = FakeStorage(mutableSetOf("/usb"))
+        val usbLists = MutableStateFlow(0)
+        val countingStorage = object : PrinterStorage by storage {
+            override suspend fun list(dir: String): List<FileEntry> {
+                val result = storage.list(dir)
+                if (dir == "/usb") usbLists.update { it + 1 }
+                return result
+            }
+        }
+        val report = """{"print":{"command":"push_status","gcode_state":"RUNNING","mc_percent":10,"subtask_name":"DemoPart","gcode_file":"plate_1.gcode"}}"""
+        val emitReady = CompletableDeferred<(String) -> Unit>()
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                emitReady.complete(onMessage)
+                onConnected()
+                onMessage(report)
+                awaitCancellation()
+            }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        }
+        UploadRootCache.set(serial, "/usb")
+        val printer = DirectPrinter(p2s(serial), true, { link }, { countingStorage }, jobRetryMs = 20)
+        try {
+            printer.ws(listOf(buildJsonObject { put("type", "config/entity_registry/list") }))
+            // Wait for the initial lookup (with empty /usb) to complete and publish the missed job (invalidating /usb cache).
+            val firstLookupDone = CompletableDeferred<Unit>()
+            val stream = CoroutineScope(Dispatchers.Default).launch {
+                printer.stream(buildJsonObject {}) { ev ->
+                    if (ev.o("a")?.keys?.any { it.endsWith("cover_image") } == true) firstLookupDone.complete(Unit)
+                }
+            }
+            try {
+                withTimeout(5000) { firstLookupDone.await() }
+            } finally { stream.cancel() }
+            assertEquals(1, usbLists.value)
+            assertEquals("No job picture", assertFailsWith<ApiException> {
+                printer.bytes("/api/image_proxy/image.pandy_p2s_usb_job_cover_image?v=k")
+            }.message)
+
+            // Now the file lands in /usb; a status tick after jobRetryMs must re-list /usb and load the cover.
+            storage.files["/usb/DemoPart.3mf"] = storedZip("Metadata/plate_1.png" to "usb-cover")
+            val emit = emitReady.await()
+            var cover: String? = null
+            withTimeout(5000) {
+                while (cover == null) {
+                    emit(report)
+                    delay(40)
+                    cover = runCatching {
+                        printer.bytes("/api/image_proxy/image.pandy_p2s_usb_job_cover_image?v=k").decodeToString()
+                    }.getOrNull()
+                }
+            }
+            assertEquals("usb-cover", cover)
+            assertTrue(usbLists.value >= 2, "Expected /usb listing cache to be invalidated after cover miss (usbLists=${usbLists.value})")
+        } finally { printer.stop() }
+    }
+
+    @Test fun standardCachedRootsDoNotDuplicateHistoryOrBreakJobLookup() = runBlocking<Unit> {
+        for (root in listOf("/cache", "/")) {
+            val serial = if (root == "/cache") "P2S-STD-CACHE" else "P2S-STD-ROOT"
+            UploadRootCache.set(serial, root)
+            val storage = FakeStorage(mutableSetOf(root))
+            val path = if (root == "/") "/Cube.3mf" else "/cache/Cube.3mf"
+            storage.files[path] = storedZip("Metadata/plate_1.png" to "std-cover")
+            val report = """{"print":{"command":"push_status","gcode_state":"RUNNING","mc_percent":5,"subtask_name":"Cube","gcode_file":"plate_1.gcode"}}"""
+            val link = object : LanLink {
+                override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                    onConnected()
+                    onMessage(report)
+                    awaitCancellation()
+                }
+                override fun publish(payload: String) = Unit
+                override fun close() = Unit
+            }
+            val printer = DirectPrinter(p2s(serial), true, { link }, { storage })
+            try {
+                printer.ws(listOf(buildJsonObject { put("type", "config/entity_registry/list") }))
+                val files = json.parseToJsonElement(printer.get("/api/bambu_lab/print_history")).jsonObject["files"]!!.jsonArray
+                assertEquals(1, files.size, "root=$root should not duplicate history entries")
+                assertEquals("Cube.3mf", files.single().jsonObject.s("filename"))
+
+                val covered = CompletableDeferred<Unit>()
+                val stream = CoroutineScope(Dispatchers.Default).launch {
+                    printer.stream(buildJsonObject {}) { ev ->
+                        if (ev.o("a")?.keys?.any { it.endsWith("cover_image") } == true) covered.complete(Unit)
+                    }
+                }
+                try {
+                    withTimeout(5000) { covered.await() }
+                } finally { stream.cancel() }
+                val entity = "image.pandy_${serial.lowercase().replace('-', '_')}_cover_image"
+                assertEquals("std-cover", printer.bytes("/api/image_proxy/$entity?v=k").decodeToString())
+            } finally { printer.stop() }
+        }
     }
 }

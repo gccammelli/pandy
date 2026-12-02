@@ -176,6 +176,21 @@ class FtpsStorageTest {
             val error = assertFailsWith<ApiException> { peer.storage().write("/full", byteArrayOf(1)) {} }
             assertTrue(error.message!!.contains("Transfer finished"))
         }
+        // Empty payload still reports completion progress (1f).
+        Peer().use { peer ->
+            val progress = mutableListOf<Float>()
+            peer.storage().write("/empty.3mf", byteArrayOf()) { progress += it }
+            assertContentEquals(byteArrayOf(), peer.uploaded)
+            assertEquals(listOf(1f), progress)
+        }
+        // Unexpected completion reply codes (< 200) are rejected as ApiException; 550 is reported as PrinterStorageException.
+        Peer(completion = 150).use { peer ->
+            val error = assertFailsWith<ApiException> { peer.storage().write("/weird.3mf", byteArrayOf(1)) {} }
+            assertTrue(error.message!!.contains("Transfer finished"))
+        }
+        Peer(completion = 550).use { peer ->
+            assertEquals(550, assertFailsWith<PrinterStorageException> { peer.storage().write("/denied.3mf", byteArrayOf(1)) {} }.code)
+        }
     }
 
     @Test fun deletesAFileAndReportsARefusal() = runBlocking {
@@ -202,8 +217,23 @@ class FtpsStorageTest {
         // Rejects control-character injection before opening a connection.
         Peer().use { peer ->
             assertFailsWith<IllegalArgumentException> { peer.storage().mkdir("/cache\r\nDELE /x") }
+            assertFailsWith<IllegalArgumentException> { peer.storage().mkdir("/cache\nDELE /x") }
             assertFailsWith<IllegalArgumentException> { peer.storage().write("/cache/a.3mf\r\nDELE /x", byteArrayOf(1)) }
+            assertFailsWith<IllegalArgumentException> { peer.storage().write("/cache/a.3mf\nDELE /x", byteArrayOf(1)) }
             assertFalse(peer.commands.any { it.startsWith("MKD") || it.startsWith("STOR") })
+        }
+        // Session.cmd also rejects control characters before writing them on the control socket.
+        Peer(connections = 2).use { peer ->
+            val badCr = FtpsStorage(LanConfig("127.0.0.1", "P2S-CR-${peer.port}", "bad\r\ncode", "P2S"), { peer.factory }, peer.port)
+            val badLf = FtpsStorage(LanConfig("127.0.0.1", "P2S-LF-${peer.port}", "bad\ncode", "P2S"), { peer.factory }, peer.port)
+            assertEquals("Invalid FTP command", assertFailsWith<IllegalArgumentException> { badCr.list("/") }.message)
+            assertEquals("Invalid FTP command", assertFailsWith<IllegalArgumentException> { badLf.list("/") }.message)
+            assertFalse(peer.commands.any { it.startsWith("PASS") })
+        }
+        // Successful MKD over real FTPS creates the directory and returns cleanly.
+        Peer().use { peer ->
+            peer.storage().mkdir("/cache")
+            assertTrue(peer.commands.contains("MKD /cache"))
         }
         // P2S simulation: /cache returns 553, MKD /cache returns 550, fallback to / succeeds.
         Peer(
