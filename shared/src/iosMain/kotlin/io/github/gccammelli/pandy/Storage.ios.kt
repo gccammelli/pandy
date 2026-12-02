@@ -28,6 +28,9 @@ import platform.Foundation.writeToFile
 
 actual fun printerStorage(c: LanConfig): PrinterStorage = IosFtpsStorage(c)
 
+/** Notes for Me › Settings › Export diagnostics: in memory, redacted on export. Never logs commands' arguments or the password. */
+private fun ftpLog(message: String) = AppLog.log("D", "PandyFtp", message)
+
 actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
     require(size >= 0)
     if (size == 0) return ByteArray(0)
@@ -123,6 +126,7 @@ private class IosFtpsStorage(private val c: LanConfig) : PrinterStorage {
             require('\r' !in command && '\n' !in command) { "Invalid FTP command" }
             control.writeFully("$command\r\n".encodeToByteArray())
             val (code, line) = reply()
+            ftpLog("${command.substringBefore(' ')} -> $code ${sanitizeFtpReply(command, line)}")
             if (code !in ok) throw PrinterStorageException(code, line.drop(4).ifBlank { command.substringBefore(' ') + " failed" })
             return line
         }
@@ -137,6 +141,7 @@ private class IosFtpsStorage(private val c: LanConfig) : PrinterStorage {
                 if (rest > 0) cmd("REST $rest", 300..399)
                 cmd(command, 100..199)
             } catch (e: Exception) {
+                ftpLog("data connection failed: ${e::class.simpleName} ${"${e.message}".take(120)}")
                 runCatching { platform.posix.close(fd) }
                 throw e
             }
@@ -157,7 +162,7 @@ private class IosFtpsStorage(private val c: LanConfig) : PrinterStorage {
                     s.cmd("PBSZ 0")
                     s.cmd("PROT P")
                     s.cmd("TYPE I")
-                    try { s.block() } finally { runCatching { s.cmd("QUIT") } }
+                    try { s.block() } catch (e: Exception) { ftpLog("failed: ${e::class.simpleName} ${"${e.message}".take(120)}"); throw e } finally { runCatching { s.cmd("QUIT") } }
                 } finally { cancellation?.dispose() }
             } finally { control.dispose() }
         }
@@ -196,23 +201,35 @@ private class IosFtpsStorage(private val c: LanConfig) : PrinterStorage {
         out
     }
 
-    override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = session {
-        val output = data("STOR $path")
-        try {
-            var sent = 0
-            while (sent < data.size) {
-                val n = minOf(256 * 1024, data.size - sent)
-                output.writeFully(data.copyOfRange(sent, sent + n))
-                sent += n
-                progress(sent.toFloat() / data.size)
-            }
-            if (data.isEmpty()) progress(1f)
-        } finally { output.dispose() }
-        val (code, line) = reply()
-        if (code !in 200..299) throw PrinterStorageException(code, line.drop(4))
+    override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) {
+        require('\r' !in path && '\n' !in path) { "Invalid file name" }
+        session {
+            val output = data("STOR $path")
+            try {
+                var sent = 0
+                while (sent < data.size) {
+                    val n = minOf(256 * 1024, data.size - sent)
+                    output.writeFully(data.copyOfRange(sent, sent + n))
+                    sent += n
+                    progress(sent.toFloat() / data.size)
+                }
+                if (data.isEmpty()) progress(1f)
+            } finally { output.dispose() }
+            val (code, line) = reply()
+            ftpLog("STOR complete -> $code ${sanitizeFtpReply("STOR $path", line)}")
+            if (code !in 200..299) throw PrinterStorageException(code, line.drop(4))
+        }
     }
 
-    override suspend fun delete(path: String) = session { cmd("DELE $path", 200..299); Unit }
+    override suspend fun mkdir(dir: String) {
+        require('\r' !in dir && '\n' !in dir) { "Invalid folder name" }
+        session { cmd("MKD $dir", 200..299); Unit }
+    }
+
+    override suspend fun delete(path: String) {
+        require('\r' !in path && '\n' !in path) { "Invalid file name" }
+        session { cmd("DELE $path", 200..299); Unit }
+    }
 
     private fun IosTlsSocket.readAll(): ByteArray {
         val out = GrowingBytes()

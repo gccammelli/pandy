@@ -586,7 +586,11 @@ class DirectPrinter(
             if (jobLoading != key) return@launch // a newer job is being looked for; this result is stale
             job = result
             // A retry must list the folders again: the file may have arrived since.
-            if (result.cover == null) { jobMissAt = Clock.System.now().toEpochMilliseconds(); jobMisses++; listings.remove("/cache"); listings.remove("/") }
+            if (result.cover == null) {
+                jobMissAt = Clock.System.now().toEpochMilliseconds(); jobMisses++
+                listings.remove("/cache"); listings.remove("/")
+                UploadRootCache.get(config.serial)?.let { listings.remove(it) }
+            }
             jobLoading = null
             onReport?.invoke()
         }
@@ -607,7 +611,12 @@ class DirectPrinter(
                 else { add("$g.3mf"); add("$g.gcode.3mf") }
             }
         }
-        val dirs = listOf("/cache/" to listCachedOrMissing("/cache"), "/" to listCached("/"))
+        val extraRoot = UploadRootCache.get(config.serial)?.takeIf { it != "/cache" && it != "/" }
+        val dirs = buildList {
+            add("/cache/" to listCachedOrMissing("/cache"))
+            add("/" to listCached("/"))
+            if (extraRoot != null) add("${extraRoot.trimEnd('/')}/" to listCachedOrMissing(extraRoot))
+        }
         // An exact-case name wins over a case-insensitive one, and an earlier variant over a later one: a printer holding
         // both "Part.3mf" and "part.3mf" must give the file the print was started from (its object ids feed Skip Parts).
         for (exact in listOf(true, false)) for (n in names) for ((d, files) in dirs)
@@ -619,7 +628,13 @@ class DirectPrinter(
     /** Print files on the printer, as the integration's print_history API lists cached prints (newest first). */
     private suspend fun historyJson(): String {
         listings.clear() // a fresh look when the list is opened
-        val files = listOf("" to listCached("/"), "cache/" to listCachedOrMissing("/cache")).flatMap { (d, l) -> l.filter { !it.dir && it.name.endsWith(".3mf") }.map { d to it } }
+        val extraRoot = UploadRootCache.get(config.serial)?.takeIf { it != "/cache" && it != "/" }
+        val roots = buildList {
+            add("" to listCached("/"))
+            add("cache/" to listCachedOrMissing("/cache"))
+            if (extraRoot != null) add("${extraRoot.trim('/')}/" to listCachedOrMissing(extraRoot))
+        }
+        val files = roots.flatMap { (d, l) -> l.filter { !it.dir && it.name.endsWith(".3mf") }.map { d to it } }
             .sortedByDescending { it.second.modified }
         return buildJsonObject {
             putJsonArray("files") {
@@ -701,8 +716,9 @@ class DirectPrinter(
     /** A timelapse copied to the phone, for the player. */
     suspend fun localVideo(cachePath: String): String = cacheFile(cachePath.substringAfterLast('/'), storage.read(printerPath(cachePath)))
 
-    /** Puts a print file on the printer ("/cache/name.3mf") for [print_project_file]. */
-    suspend fun upload(name: String, data: ByteArray, progress: (Float) -> Unit) = storage.write("/cache/$name", data, progress)
+    /** Puts a print file on the printer for [print_project_file] and returns its path there. */
+    suspend fun upload(name: String, data: ByteArray, progress: (Float) -> Unit = {}): String =
+        storage.uploadPrint(config.serial, name, data, progress)
 
     /** The printer's firmware version, from its get_version answer (the "ota" module). */
     private fun firmware(): String? = (report.o("info")?.get("module") as? JsonArray)?.mapNotNull { it as? JsonObject }
@@ -912,7 +928,7 @@ class DirectPrinter(
                 val file = d.s("filepath") ?: throw ApiException("No file")
                 val options = buildJsonObject {
                     put("param", "Metadata/plate_${d.s("plate") ?: "1"}.gcode")
-                    put("url", if ("//" in file) file else "file:///sdcard/$file")
+                    put("url", projectFileUrl(file))
                     put("bed_type", d.s("bed_type") ?: "auto"); put("timelapse", d.s("timelapse") == "true")
                     put("file", file.substringAfterLast('/')); put("md5", ""); put("cfg", "0")
                     // Newer firmware reads these (the start G-code's g29_before_print_flag and extrude_cali_flag);

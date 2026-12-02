@@ -76,9 +76,10 @@ internal class FtpsStorage(
         }
 
         fun cmd(c: String, ok: IntRange = 200..399): String {
+            require('\r' !in c && '\n' !in c) { "Invalid FTP command" }
             w.write("$c\r\n".toByteArray()); w.flush()
             val (code, line) = reply()
-            ftpLog("${c.substringBefore(' ')} -> $code ${line.drop(4).replace(Regex("\\(.*\\)"), "").take(80)}")
+            ftpLog("${c.substringBefore(' ')} -> $code ${sanitizeFtpReply(c, line)}")
             if (code !in ok) throw PrinterStorageException(code, line.drop(4).ifBlank { c.substringBefore(' ') + " failed" })
             return line
         }
@@ -157,20 +158,31 @@ internal class FtpsStorage(
         out.toByteArray()
     }
 
-    override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = session {
-        val d = data("STOR $path")
-        d.use { s ->
-            val o = s.outputStream
-            var sent = 0
-            while (sent < data.size) {
-                val n = minOf(256 * 1024, data.size - sent)
-                o.write(data, sent, n); sent += n
-                progress(sent.toFloat() / data.size)
+    override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) {
+        require('\r' !in path && '\n' !in path) { "Invalid file name" }
+        session {
+            val d = data("STOR $path")
+            d.use { s ->
+                val o = s.outputStream
+                var sent = 0
+                while (sent < data.size) {
+                    val n = minOf(256 * 1024, data.size - sent)
+                    o.write(data, sent, n); sent += n
+                    progress(sent.toFloat() / data.size)
+                }
+                if (data.isEmpty()) progress(1f)
+                o.flush()
             }
-            o.flush()
+            val (code, line) = reply()
+            ftpLog("STOR complete -> $code ${sanitizeFtpReply("STOR $path", line)}")
+            if (code == 553 || code == 550) throw PrinterStorageException(code, line.drop(4))
+            if (code !in 200..299) throw ApiException("Printer storage: ${line.drop(4)}")
         }
-        val (code, line) = reply()
-        if (code !in 200..299) throw ApiException("Printer storage: ${line.drop(4)}")
+    }
+
+    override suspend fun mkdir(dir: String) {
+        require('\r' !in dir && '\n' !in dir) { "Invalid folder name" }
+        session { cmd("MKD $dir", 200..299) }
     }
 
     override suspend fun delete(path: String) {

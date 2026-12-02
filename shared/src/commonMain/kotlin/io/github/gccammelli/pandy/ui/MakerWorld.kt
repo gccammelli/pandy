@@ -78,6 +78,7 @@ import io.github.gccammelli.pandy.download
 import io.github.gccammelli.pandy.filamentKey
 import io.github.gccammelli.pandy.guide
 import io.github.gccammelli.pandy.hexColor
+import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.isSingleSlot
 import io.github.gccammelli.pandy.readPreviewMeshes
 import io.github.gccammelli.pandy.readProject
@@ -332,8 +333,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     }
                     if (current == null || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-                    withContext(Dispatchers.Default) { io.github.gccammelli.pandy.printerStorage(to).write("/cache/$filename", output) }
-                    "cache/$filename" to details
+                    val remotePath = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.printerStorage(to).uploadPrint(to.serial, filename, output) }
+                    remotePath to details
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }
                 step = Step.Starting

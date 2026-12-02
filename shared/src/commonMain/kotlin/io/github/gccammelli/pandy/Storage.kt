@@ -1,5 +1,8 @@
 package io.github.gccammelli.pandy
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
 /*
  * The printer's own storage (SD card or internal), over FTPS on port 990 in direct mode: print files (.3mf) in its
  * root and /cache, timelapses in /timelapse. 3MF files are zips; [zipEntry] reads one file out of one by fetching only
@@ -9,15 +12,161 @@ package io.github.gccammelli.pandy
 /** [modified] is "YYYY-MM-DDTHH:MM" (the printer's local time; the year is guessed for recent files, as `ls` omits it). */
 data class FileEntry(val name: String, val size: Long, val modified: String, val dir: Boolean)
 
-class PrinterStorageException(val code: Int, detail: String) : Exception("Printer storage: $code ${detail.trim()}")
+class PrinterStorageException(val code: Int, detail: String) : Exception("Printer storage: $code ${detail.trim()}") {
+    val detail: String = detail.trim()
+}
 
 interface PrinterStorage {
     suspend fun list(dir: String): List<FileEntry>
     /** [length] -1 reads to the end. */
     suspend fun read(path: String, offset: Long = 0, length: Int = -1): ByteArray
     suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit = {})
+    /** Creates one folder on the printer's storage (FTP `MKD`). */
+    suspend fun mkdir(dir: String): Unit = throw UnsupportedOperationException("This storage can't create folders")
     /** Deletes one file (not a folder). */
     suspend fun delete(path: String): Unit = throw ApiException("This storage can't delete files")
+}
+
+internal val UPLOAD_ROOTS = listOf("/cache", "/", "/sdcard", "/usb")
+
+/** Remembers which upload root worked for each printer serial during this app session. */
+internal object UploadRootCache {
+    private val roots = MutableStateFlow<Map<String, String>>(emptyMap())
+    fun get(serial: String): String? = serial.takeIf { it.isNotBlank() }?.let { roots.value[it] }
+    fun set(serial: String, root: String) {
+        if (serial.isNotBlank()) roots.update { it + (serial to root) }
+    }
+    fun clear(serial: String) {
+        if (serial.isNotBlank()) roots.update { it - serial }
+    }
+    fun clearAll() { roots.value = emptyMap() }
+}
+
+internal fun uploadRemotePath(root: String, name: String): String =
+    if (root == "/") "/$name" else "${root.trimEnd('/')}/$name"
+
+/** Formats a landed upload location for `print_project_file` (matches legacy `"cache/<name>"` when `/cache` works). */
+internal fun uploadPrintPath(root: String, name: String): String = when (root) {
+    "/cache" -> "cache/$name"
+    "/" -> name
+    "/sdcard" -> "file:///sdcard/$name"
+    "/usb" -> "file:///usb/$name"
+    else -> "${root.trim('/')}/$name"
+}
+
+/** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
+internal fun projectFileUrl(file: String): String {
+    if ("//" in file) return file
+    val clean = file.trimStart('/')
+    return when {
+        clean.startsWith("sdcard/") || clean.startsWith("usb/") -> "file:///$clean"
+        else -> "file:///sdcard/$clean"
+    }
+}
+
+private fun PrinterStorageException.isWritePathRefusal(): Boolean = code == 553 || code == 550
+
+private fun PrinterStorageException.isMkdirNonFatal(): Boolean =
+    code in 500..599 && code != 530 && code != 522
+
+/** Sanitizes an FTP server reply for diagnostics logs so PASV addresses, passwords, or echoed filenames are not exposed. */
+internal fun sanitizeFtpReply(command: String, line: String): String {
+    val verb = command.substringBefore(' ')
+    var detail = line.drop(4).replace(Regex("\\(.*\\)"), "")
+    val arg = command.substringAfter(' ', "").trim()
+    if (arg.isNotEmpty() && verb !in setOf("USER", "PBSZ", "PROT", "TYPE", "REST")) {
+        detail = detail.replace(arg, "<path>")
+        val base = arg.substringAfterLast('/')
+        if (base.isNotEmpty() && base != arg) detail = detail.replace(base, "<file>")
+    }
+    return detail.take(80)
+}
+
+private fun sanitizeUploadDetail(detail: String, remotePath: String, fileName: String): String =
+    detail.replace(remotePath, "<path>").replace(fileName, "<file>").take(80)
+
+/**
+ * Uploads a sliced print file [name] to the printer's storage.
+ *
+ * Tries `/cache/<name>` first (standard on X1C/P1/A1). On FTP 553 (or 550) refusal — such as on a P2S where `/cache`
+ * is missing or not writable — tries `MKD /cache` then retries `/cache/<name>`, and then falls back across `/`,
+ * `/sdcard`, and `/usb`. Remembers the working root per printer [serial] for the session so later uploads go straight
+ * there. Returns the path formatted for `print_project_file`, matching where the file actually landed.
+ */
+suspend fun PrinterStorage.uploadPrint(
+    serial: String,
+    name: String,
+    data: ByteArray,
+    progress: (Float) -> Unit = {},
+): String {
+    val fileName = name.trim()
+    require(fileName.isNotEmpty() && '/' !in fileName && '\\' !in fileName && '\r' !in fileName && '\n' !in fileName) {
+        "Invalid file name"
+    }
+    val remembered = UploadRootCache.get(serial)
+    val roots = if (remembered != null) listOf(remembered) + UPLOAD_ROOTS.filter { it != remembered } else UPLOAD_ROOTS
+    val attempts = mutableListOf<String>()
+    val logAttempts = mutableListOf<String>()
+    var triedMkdirCache = false
+
+    for (root in roots) {
+        val remotePath = uploadRemotePath(root, fileName)
+        try {
+            write(remotePath, data, progress)
+            if (attempts.isNotEmpty()) AppLog.log("D", "PandyFtp", "upload STOR $root -> ok")
+            UploadRootCache.set(serial, root)
+            return uploadPrintPath(root, fileName)
+        } catch (e: PrinterStorageException) {
+            if (!e.isWritePathRefusal()) throw e
+            if (root == remembered) UploadRootCache.clear(serial)
+            val reply = "${e.code} ${e.detail}".trim()
+            val logReply = "${e.code} ${sanitizeUploadDetail(e.detail, remotePath, fileName)}".trim()
+            attempts += "STOR $remotePath -> $reply"
+            logAttempts += "STOR $root -> $logReply"
+            AppLog.log("D", "PandyFtp", "upload STOR $root -> $logReply")
+        }
+
+        if (root == "/cache" && !triedMkdirCache) {
+            triedMkdirCache = true
+            val created = try {
+                mkdir("/cache")
+                AppLog.log("D", "PandyFtp", "upload MKD /cache -> ok")
+                true
+            } catch (e: UnsupportedOperationException) {
+                AppLog.log("D", "PandyFtp", "upload MKD /cache -> unsupported")
+                false
+            } catch (e: PrinterStorageException) {
+                if (!e.isMkdirNonFatal()) throw e
+                val reply = "${e.code} ${e.detail}".trim()
+                val logReply = "${e.code} ${sanitizeUploadDetail(e.detail, remotePath, fileName)}".trim()
+                attempts += "MKD /cache -> $reply"
+                logAttempts += "MKD /cache -> $logReply"
+                AppLog.log("D", "PandyFtp", "upload MKD /cache -> $logReply")
+                false
+            }
+            if (created) {
+                try {
+                    write(remotePath, data, progress)
+                    AppLog.log("D", "PandyFtp", "upload STOR /cache (after MKD) -> ok")
+                    UploadRootCache.set(serial, root)
+                    return uploadPrintPath(root, fileName)
+                } catch (e: PrinterStorageException) {
+                    if (!e.isWritePathRefusal()) throw e
+                    val reply = "${e.code} ${e.detail}".trim()
+                    val logReply = "${e.code} ${sanitizeUploadDetail(e.detail, remotePath, fileName)}".trim()
+                    attempts += "STOR $remotePath (after MKD /cache) -> $reply"
+                    logAttempts += "STOR /cache (after MKD) -> $logReply"
+                    AppLog.log("D", "PandyFtp", "upload STOR /cache (after MKD) -> $logReply")
+                }
+            }
+        }
+    }
+
+    AppLog.log("D", "PandyFtp", "upload failed across all roots: ${logAttempts.joinToString("; ")}")
+    throw ApiException(
+        "Couldn't upload print file to the printer (tried: ${attempts.joinToString("; ")}). " +
+            "Check that the printer's storage (USB drive or SD card) is inserted, has free space, and is writable."
+    )
 }
 
 /** What the file manager browses: the printer's own storage (the demo has a pretend one). */

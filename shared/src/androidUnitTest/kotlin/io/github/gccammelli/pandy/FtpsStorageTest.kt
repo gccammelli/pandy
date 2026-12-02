@@ -28,6 +28,9 @@ class FtpsStorageTest {
          * earlier one and gets a new session.
          */
         val neverResumesControl: Boolean = false,
+        val storRefusal: ((String) -> String?)? = null,
+        val storCompletion: ((String) -> Int)? = null,
+        val onMkd: ((String) -> String)? = null,
     ) : AutoCloseable {
         val commands = ConcurrentLinkedQueue<String>()
         val failures = ConcurrentLinkedQueue<Throwable>()
@@ -70,8 +73,10 @@ class FtpsStorageTest {
                                 }
                                 "REST" -> { offset = command.substringAfter(' ').toInt(); reply("350 Restart accepted") }
                                 "LIST", "RETR", "STOR" -> {
-                                    if (rejectTransfer) {
-                                        reply("550 File unavailable")
+                                    val refusal = if (rejectTransfer) "550 File unavailable"
+                                        else if (command.startsWith("STOR ")) storRefusal?.invoke(command.substringAfter(' ')) else null
+                                    if (refusal != null) {
+                                        reply(refusal)
                                         (data!!.accept() as SSLSocket).use { unused ->
                                             unused.soTimeout = 2000
                                             dataClosedAfterRefusal = try { unused.inputStream.read(); true }
@@ -97,9 +102,11 @@ class FtpsStorageTest {
                                         true
                                     }
                                     data.close(); data = null
-                                    if (resumed) reply("$completion Transfer finished")
+                                    val replyCode = if (command.startsWith("STOR ")) storCompletion?.invoke(command.substringAfter(' ')) ?: completion else completion
+                                    if (resumed) reply("$replyCode Transfer finished")
                                     else { reuseRefused++; reply("522 SSL connection failed: session reuse required") }
                                 }
+                                "MKD" -> reply(onMkd?.invoke(command.substringAfter(' ')) ?: "257 \"${command.substringAfter(' ')}\" created")
                                 "DELE" -> reply(if (command.contains("missing")) "550 No such file" else "250 Deleted")
                                 "QUIT" -> break
                                 else -> error("Unexpected command: $command")
@@ -186,6 +193,50 @@ class FtpsStorageTest {
             assertFailsWith<IllegalArgumentException> { peer.storage().delete("/cache/a.3mf\r\nDELE /cache/b.3mf") }
             assertFailsWith<IllegalArgumentException> { peer.storage().delete("/cache/a.3mf\nDELE /cache/b.3mf") }
             assertFalse(peer.commands.any { it.startsWith("DELE") })
+        }
+    }
+
+    @Test fun mkdirCreatesFoldersRejectsCommandSmugglingAndSupports553FallbackOverRealFtps() = runBlocking {
+        UploadRootCache.clearAll()
+        AppLog.clear()
+        // Rejects control-character injection before opening a connection.
+        Peer().use { peer ->
+            assertFailsWith<IllegalArgumentException> { peer.storage().mkdir("/cache\r\nDELE /x") }
+            assertFailsWith<IllegalArgumentException> { peer.storage().write("/cache/a.3mf\r\nDELE /x", byteArrayOf(1)) }
+            assertFalse(peer.commands.any { it.startsWith("MKD") || it.startsWith("STOR") })
+        }
+        // P2S simulation: /cache returns 553, MKD /cache returns 550, fallback to / succeeds.
+        Peer(
+            connections = 3,
+            neverResumesControl = true,
+            storRefusal = { path -> if (path.startsWith("/cache/")) "553 Could not create file." else null },
+            onMkd = { "550 Create directory operation failed." },
+        ).use { peer ->
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "P2S-FTPS-${peer.port}", "test-access-code", "P2S"), { testTlsContext().socketFactory }, peer.port)
+            val landed = storage.uploadPrint("P2S-FTPS-${peer.port}", "part.gcode.3mf", byteArrayOf(10, 20, 30))
+            assertEquals("part.gcode.3mf", landed)
+            assertContentEquals(byteArrayOf(10, 20, 30), peer.uploaded)
+            assertTrue(peer.commands.contains("STOR /cache/part.gcode.3mf"))
+            assertTrue(peer.commands.contains("MKD /cache"))
+            assertTrue(peer.commands.contains("STOR /part.gcode.3mf"))
+            val log = AppLog.snapshot().filter { "PandyFtp" in it }.joinToString("\n")
+            assertTrue("STOR -> 553 Could not create file." in log, log)
+            assertTrue("MKD -> 550 Create directory operation failed." in log, log)
+            assertTrue("STOR complete -> 226" in log, log)
+            assertTrue("test-access-code" !in log, log)
+        }
+        // Post-transfer 553 completion refusal also triggers fallback on Android.
+        Peer(
+            connections = 3,
+            neverResumesControl = true,
+            storCompletion = { path -> if (path.startsWith("/cache/")) 553 else 226 },
+            onMkd = { "550 Create directory operation failed." },
+        ).use { peer ->
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "P2S-POST-${peer.port}", "test-access-code", "P2S"), { testTlsContext().socketFactory }, peer.port)
+            val landed = storage.uploadPrint("P2S-POST-${peer.port}", "post.gcode.3mf", byteArrayOf(1, 2))
+            assertEquals("post.gcode.3mf", landed)
+            assertContentEquals(byteArrayOf(1, 2), peer.uploaded)
+            assertTrue(peer.commands.contains("STOR /post.gcode.3mf"))
         }
     }
 
