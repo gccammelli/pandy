@@ -710,4 +710,74 @@ class LanBoundaryTest {
         val nonArrayOld = obj("""{"print":{"ams":{"ams":null}}}""")
         assertEquals(deltaOmit, deepMerge(nonArrayOld, deltaOmit))
     }
+
+    @Test fun ams2ProLiveDryingTelemetryAndCommandFields() {
+        val start = amsDryingCommand("201", 0, 55, 6, true)["print"]!!.jsonObject
+        assertEquals("", start.s("filament"))
+        assertEquals("false", start.s("close_power_conflict"))
+        assertEquals("0", start.s("humidity"))
+
+        val stop = amsStopDryingCommand("202", 0)["print"]!!.jsonObject
+        assertEquals("", stop.s("filament"))
+        assertEquals("0", stop.s("humidity"))
+        assertEquals("false", stop.s("rotate_tray"))
+        assertEquals("0", stop.s("cooling_temp"))
+        assertEquals("false", stop.s("close_power_conflict"))
+
+        fun rowsOf(report: String, dev: String = "ams0") =
+            lanEntities(config, obj(report), true, null).filter { it.first.device == dev }
+
+        // 1. Live AMS 2 Pro active drying via dry_time + dry_setting, detected via module product_name
+        val liveActive = rowsOf("""{
+            "print":{"ams":{"ams":[{"id":"0","dry_time":180,"dry_setting":{"dry_temperature":55,"dry_duration":6},"tray":[]}]}},
+            "info":{"module":[{"name":"ams/0","product_name":"AMS 2 Pro"}]}
+        }""")
+        assertEquals("AMS 2 Pro", liveActive.first().first.deviceModel)
+        assertEquals("on", liveActive.first { it.first.key == "drying" }.second.state)
+        assertEquals("3.0", liveActive.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("55.0", liveActive.first { it.first.key == "drying_target_temp" }.second.state)
+
+        // 2. Idle dry_time=0 + dry_temperature=0 preserves explicit 0 values and reports drying=off; module matched by name fallback
+        val liveIdle = rowsOf("""{
+            "print":{"ams":{"ams":[{"id":"0","dry_time":0,"dry_setting":{"dry_temperature":0,"dry_duration":4},"tray":[]}]}},
+            "info":{"module":[{"name":"n3f/0"}]}
+        }""")
+        assertEquals("AMS 2 Pro", liveIdle.first().first.deviceModel)
+        assertEquals("off", liveIdle.first { it.first.key == "drying" }.second.state)
+        assertEquals("0.0", liveIdle.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("0.0", liveIdle.first { it.first.key == "drying_target_temp" }.second.state)
+
+        // 3. Active drying via info hex nibble (1..3) with dry_time=0 falls back to dry_setting.dry_duration and target_temp when dry_temperature=0
+        val infoHexActive = rowsOf("""{
+            "print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"0x0010","dry_time":0,"dry_setting":{"dry_temperature":0,"dry_duration":6},"target_temp":60,"tray":[]}]}}
+        }""")
+        assertEquals("on", infoHexActive.first { it.first.key == "drying" }.second.state)
+        assertEquals("6.0", infoHexActive.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("60.0", infoHexActive.first { it.first.key == "drying_target_temp" }.second.state)
+
+        // 4. info hex nibble 0 or non-hex with no drying keys omits binary_sensor.drying rather than reporting off
+        val infoIdleNoKeys = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"0x0000","tray":[]}]}}}""")
+        assertFalse(infoIdleNoKeys.any { it.first.key == "drying" })
+        val infoBadHex = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"not-hex","tray":[]}]}}}""")
+        assertFalse(infoBadHex.any { it.first.key == "drying" })
+
+        // 5. _dry_status string/int and dry_status int variants + active fallback to remain_time when dry_setting lacks duration
+        val strStatus = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","_dry_status":"DRYING","dry_setting":{},"remain_time":120,"drying_temp":52,"tray":[]}]}}}""")
+        assertEquals("on", strStatus.first { it.first.key == "drying" }.second.state)
+        assertEquals("2.0", strStatus.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("52.0", strStatus.first { it.first.key == "drying_target_temp" }.second.state)
+
+        val numStatusActive = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_status":2,"tray":[]}]}}}""")
+        assertEquals("on", numStatusActive.first { it.first.key == "drying" }.second.state)
+        assertFalse(numStatusActive.any { it.first.key == "remaining_drying_time" })
+        assertFalse(numStatusActive.any { it.first.key == "drying_target_temp" })
+
+        val numStatusIdle = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","_dry_status":0,"tray":[]}]}}}""")
+        assertEquals("off", numStatusIdle.first { it.first.key == "drying" }.second.state)
+
+        // 6. dry_setting alone emits drying=off and target temp
+        val settingOnly = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_setting":{"dry_temperature":55},"tray":[]}]}}}""")
+        assertEquals("off", settingOnly.first { it.first.key == "drying" }.second.state)
+        assertEquals("55.0", settingOnly.first { it.first.key == "drying_target_temp" }.second.state)
+    }
 }

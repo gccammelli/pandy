@@ -390,7 +390,8 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             val name = it.str("name").orEmpty().lowercase()
             name == "ams/$ai" || name == "ams$ai" || name == "ams_f1/$ai" || name == "ams_f1_$ai" || name == "n3f/$ai" || name == "n3s/$ai" || name == "ams_${ai + 1}"
         }
-        val deviceModel = amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), (amsModule?.str("project_name") ?: amsModule?.str("name")).orEmpty(), trays.size)
+        val amsProduct = (amsModule?.str("product_name") ?: amsModule?.str("project_name") ?: amsModule?.str("name")).orEmpty()
+        val deviceModel = amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
         val isHt = deviceModel == "AMS HT"
         val htId = if (isHt) ai.takeIf { it >= 128 } ?: (128 + htFallback++) else ai
         (ams?.flag("power_on_flag") ?: a.flag("startup_read_option"))?.let { add("switch", "ams_read_on_startup", if (it) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_ams_read_on_startup", deviceModel = deviceModel) }
@@ -414,12 +415,28 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             }
         }
         if (deviceModel == "AMS 2 Pro" || deviceModel == "AMS HT") {
-            if (a.get("is_drying") != null || a.get("drying_status") != null) {
-                val isDrying = a.flag("is_drying") == true || a.str("drying_status") == "drying"
+            val rawStatus = (a.str("drying_status") ?: a.str("_dry_status"))?.lowercase()
+            val numStatus = a.int("_dry_status") ?: a.int("dry_status")
+            val infoCode = a.str("info")?.let { it.removePrefix("0x").removePrefix("0X").toLongOrNull(16) }?.let { ((it shr 4) and 0xFL).toInt() }
+            val dryTime = a.dbl("dry_time")
+            val drySetting = a.o("dry_setting")
+            val hasDrying = a["is_drying"] != null || rawStatus != null || numStatus != null || dryTime != null || drySetting != null || infoCode in 1..3
+            val isDrying = (dryTime ?: 0.0) > 0.0 ||
+                a.flag("is_drying") == true ||
+                rawStatus in DRYING_STATUS_ACTIVE ||
+                numStatus in 1..3 ||
+                infoCode in 1..3
+            if (hasDrying) {
                 add("binary_sensor", "drying", if (isDrying) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_drying", deviceModel = deviceModel)
             }
-            a.dbl("remain_time")?.let { add("sensor", "remaining_drying_time", it / 60.0, device = dev, uid = "AMS_${amsIndex + 1}_remaining_drying_time", deviceModel = deviceModel) }
-            (a.dbl("target_temp") ?: a.dbl("drying_temp"))?.let { add("sensor", "drying_target_temp", it, device = dev, uid = "AMS_${amsIndex + 1}_drying_target_temp", deviceModel = deviceModel) }
+            val remainMins = dryTime?.takeIf { it > 0.0 || !isDrying }
+                ?: (if (isDrying) drySetting?.dbl("dry_duration")?.times(60.0) else null)
+                ?: a.dbl("remain_time")
+            remainMins?.let { add("sensor", "remaining_drying_time", it / 60.0, device = dev, uid = "AMS_${amsIndex + 1}_remaining_drying_time", deviceModel = deviceModel) }
+            val targetTemp = drySetting?.dbl("dry_temperature")?.takeIf { it > 0.0 || !isDrying }
+                ?: a.dbl("target_temp")
+                ?: a.dbl("drying_temp")
+            targetTemp?.let { add("sensor", "drying_target_temp", it, device = dev, uid = "AMS_${amsIndex + 1}_drying_target_temp", deviceModel = deviceModel) }
         }
         (0 until if (deviceModel == "AMS HT") 1 else 4).forEach { ti ->
             val t = trays.firstOrNull { it.int("id") == ti } ?: JsonObject(emptyMap())
@@ -545,15 +562,20 @@ fun amsUserSettingCommand(sequenceId: String, amsId: Int, startup: Boolean, inse
         put("ams_id", amsId); put("startup_read_option", startup); put("tray_read_option", insertion); put("calibrate_remain_flag", remaining)
     })
 
+private val DRYING_STATUS_ACTIVE = setOf("drying", "checking", "cooling")
+
 fun amsDryingCommand(sequenceId: String, amsId: Int, temp: Int, durationHours: Int, rotateTray: Boolean) =
     printCommand(sequenceId, "ams_filament_drying", buildJsonObject {
-        put("ams_id", amsId); put("temp", temp); put("cooling_temp", 45); put("duration", durationHours)
-        put("mode", 1); put("rotate_tray", rotateTray); put("humidity", 0)
+        put("ams_id", amsId); put("mode", 1); put("filament", ""); put("temp", temp)
+        put("duration", durationHours); put("humidity", 0); put("rotate_tray", rotateTray)
+        put("cooling_temp", 45); put("close_power_conflict", false)
     })
 
 fun amsStopDryingCommand(sequenceId: String, amsId: Int) =
     printCommand(sequenceId, "ams_filament_drying", buildJsonObject {
-        put("ams_id", amsId); put("mode", 0); put("temp", 0); put("duration", 0)
+        put("ams_id", amsId); put("mode", 0); put("filament", ""); put("temp", 0)
+        put("duration", 0); put("humidity", 0); put("rotate_tray", false)
+        put("cooling_temp", 0); put("close_power_conflict", false)
     })
 
 private fun amsModel(ai: Int, a: JsonObject, modHw: String, modName: String, traysCount: Int): String {
