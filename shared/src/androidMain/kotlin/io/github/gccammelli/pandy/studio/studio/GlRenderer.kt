@@ -69,15 +69,25 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
     @Volatile var frame: Frame? = null
     private var meshProgram = 0
     private var lineProgram = 0
+    private var tubeProgram = 0
     private val meshCache = HashMap<Mesh, Pair<Int, Int>>() // mesh -> (vbo, vertex count)
     private var previewFor: GcodeModel? = null
     private var previewVbo = 0
+    private var tubeVbo = 0; private var tubeIbo = 0
     private var layerStarts = IntArray(0)
     private var bedVbo = 0; private var bedLines = 0; private var bedTris = 0; private var bedFor: Pair<Bed, Boolean>? = null
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         meshProgram = program(MESH_VS, MESH_FS)
         lineProgram = program(LINE_VS, LINE_FS)
+        tubeProgram = program(TUBE_VS, TUBE_FS)
+        // One tube template shared by every extrusion; the vertex shader places it from each segment's instance data.
+        tubeVbo = buffer(TUBE_VERTICES)
+        tubeIbo = IntArray(1).also { glGenBuffers(1, it, 0) }[0]
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tubeIbo)
+        val ib = ByteBuffer.allocateDirect(TUBE_INDICES.size * 2).order(ByteOrder.nativeOrder()).asShortBuffer().put(TUBE_INDICES)
+        ib.position(0)
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, TUBE_INDICES.size * 2, ib, GL_STATIC_DRAW)
         meshCache.clear(); previewFor = null; bedFor = null
         glEnable(GL_DEPTH_TEST)
         glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -170,36 +180,50 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
         glDrawArrays(GL_LINES, bedTris, bedLines)
     }
 
+    /**
+     * The sliced toolpaths as solid extrusions, like Bambu Studio's preview: every segment is an elliptical tube as wide
+     * as its line width and as tall as its layer, with rounded ends so corners close. One instance per segment
+     * ([INSTANCE_BYTES] each: start, end, width, height, colour), so a big print costs no more memory than plain lines.
+     */
     private fun drawPreview(f: Frame, vp: Mat4) {
         val model = f.preview!!
         if (previewFor !== model) {
             if (previewVbo != 0) glDeleteBuffers(1, intArrayOf(previewVbo), 0)
-            val total = model.layers.sumOf { it.segments.size / 6 }
-            val data = FloatArray(total * 2 * 7)
+            val data = previewInstances(model)
             layerStarts = IntArray(model.layers.size + 1)
-            var k = 0
-            model.layers.forEachIndexed { li, layer ->
-                layerStarts[li] = k / 7
-                for (s in 0 until layer.segments.size / 6) {
-                    val c = FEATURE_COLORS[layer.features[s].toInt().coerceIn(0, FEATURE_COLORS.size - 1)]
-                    for (e in 0..1) {
-                        data[k++] = layer.segments[s * 6 + e * 3]; data[k++] = layer.segments[s * 6 + e * 3 + 1]; data[k++] = layer.segments[s * 6 + e * 3 + 2]
-                        data[k++] = c[0]; data[k++] = c[1]; data[k++] = c[2]; data[k++] = 1f
-                    }
-                }
-            }
-            layerStarts[model.layers.size] = k / 7
-            previewVbo = buffer(data); previewFor = model
+            model.layers.forEachIndexed { li, layer -> layerStarts[li + 1] = layerStarts[li] + layer.features.size }
+            val ids = IntArray(1); glGenBuffers(1, ids, 0)
+            glBindBuffer(GL_ARRAY_BUFFER, ids[0])
+            glBufferData(GL_ARRAY_BUFFER, data.capacity(), data, GL_STATIC_DRAW)
+            previewVbo = ids[0]; previewFor = model
         }
         val lo = (f.layerLow - 1).coerceIn(0, model.layers.size)
         val hi = f.layerHigh.coerceIn(lo, model.layers.size)
-        glUseProgram(lineProgram)
-        glUniformMatrix4fv(glGetUniformLocation(lineProgram, "uMvp"), 1, false, vp.m, 0)
+        val count = layerStarts[hi] - layerStarts[lo]
+        if (count <= 0) return
+        val eye = camera.eye()
+        glUseProgram(tubeProgram)
+        glUniformMatrix4fv(glGetUniformLocation(tubeProgram, "uMvp"), 1, false, vp.m, 0)
+        glUniform3f(glGetUniformLocation(tubeProgram, "uEye"), eye.x, eye.y, eye.z)
+        glBindBuffer(GL_ARRAY_BUFFER, tubeVbo)
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 4, GL_FLOAT, false, 16, 0)
+        glDisableVertexAttribArray(1)
+        // GLES 3.0 has no base instance, so the visible layer range starts by offsetting the instance attributes.
+        // The buffer holds the top layer first (see previewInstances), so layers lo until hi end at total - starts[lo].
+        val base = (layerStarts[model.layers.size] - layerStarts[hi]) * INSTANCE_BYTES
         glBindBuffer(GL_ARRAY_BUFFER, previewVbo)
-        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, false, 28, 0)
-        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_FLOAT, false, 28, 12)
-        glLineWidth(2f)
-        glDrawArrays(GL_LINES, layerStarts[lo], layerStarts[hi] - layerStarts[lo])
+        for (a in 2..5) { glEnableVertexAttribArray(a); glVertexAttribDivisor(a, 1) }
+        glVertexAttribPointer(2, 3, GL_FLOAT, false, INSTANCE_BYTES, base)
+        glVertexAttribPointer(3, 3, GL_FLOAT, false, INSTANCE_BYTES, base + 12)
+        glVertexAttribPointer(4, 2, GL_FLOAT, false, INSTANCE_BYTES, base + 24)
+        glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, true, INSTANCE_BYTES, base + 32)
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tubeIbo)
+        // The beads are opaque and closed: skip blending and the hidden half of every tube.
+        glDisable(GL_BLEND); glEnable(GL_CULL_FACE); glCullFace(GL_BACK)
+        glDrawElementsInstanced(GL_TRIANGLES, TUBE_INDICES.size, GL_UNSIGNED_SHORT, 0, count)
+        glDisable(GL_CULL_FACE); glEnable(GL_BLEND)
+        for (a in 2..5) { glVertexAttribDivisor(a, 0); glDisableVertexAttribArray(a) }
+        glEnableVertexAttribArray(1)
     }
 
     private fun buffer(data: FloatArray): Int {
@@ -224,6 +248,61 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
     }
 
     companion object {
+        /** Bytes per extrusion instance: start xyz, end xyz, width and height (floats), then RGBA as bytes. */
+        const val INSTANCE_BYTES = 36
+        /**
+         * Points around the tube's cross-section. Six gives the bead a flat top and smooth shading; every extra side
+         * costs two vertices per segment, which is what limits a big print on a phone GPU.
+         */
+        const val TUBE_SIDES = 6
+
+        /**
+         * The tube template: per vertex (along 0..1, cos, sin, cap). A ring of
+         * [TUBE_SIDES] points at each end, then a tip beyond each end that rounds the joint with the next segment.
+         */
+        val TUBE_VERTICES: FloatArray = buildList {
+            for (end in 0..1) for (i in 0 until TUBE_SIDES) {
+                val a = 2.0 * Math.PI * i / TUBE_SIDES
+                addAll(listOf(end.toFloat(), cos(a).toFloat(), sin(a).toFloat(), 0f))
+            }
+            addAll(listOf(0f, 0f, 0f, -1f)) // tip behind the start
+            addAll(listOf(1f, 0f, 0f, 1f)) // tip past the end
+        }.toFloatArray()
+
+        val TUBE_INDICES: ShortArray = buildList {
+            val n = TUBE_SIDES; val startTip = 2 * n; val endTip = 2 * n + 1
+            for (i in 0 until n) {
+                val j = (i + 1) % n
+                // Counter-clockwise seen from outside, so the back faces can be culled.
+                addAll(listOf(i, n + j, j, i, n + i, n + j)) // side
+                addAll(listOf(startTip, i, j)) // start cap
+                addAll(listOf(endTip, n + j, n + i)) // end cap
+            }
+        }.map { it.toShort() }.toShortArray()
+
+        /**
+         * Packs every layer's segments into instances, top layer first: seen from above the nearest beads are drawn
+         * first, so the depth test skips the hidden ones below instead of shading them and painting over them.
+         */
+        fun previewInstances(model: GcodeModel): ByteBuffer {
+            val total = model.layers.sumOf { it.features.size }
+            val out = ByteBuffer.allocateDirect(maxOf(total, 1) * INSTANCE_BYTES).order(ByteOrder.nativeOrder())
+            val fallback = (model.nozzleDiameter ?: 0.4f) * 1.05f
+            for (layer in model.layers.asReversed()) {
+                for (s in 0 until layer.features.size) {
+                    for (k in 0..5) out.putFloat(layer.segments[s * 6 + k])
+                    val feature = layer.features[s].toInt().coerceIn(0, FEATURE_COLORS.size - 1)
+                    val travel = feature == Feature.TRAVEL.ordinal
+                    val w = layer.widths.getOrElse(s) { 0f }.takeIf { it > 0f } ?: fallback
+                    out.putFloat(if (travel) 0.08f else w); out.putFloat(if (travel) 0.08f else layer.height.takeIf { it > 0f } ?: 0.2f)
+                    FEATURE_COLORS[feature].forEach { out.put((it * 255f + .5f).toInt().coerceIn(0, 255).toByte()) }
+                }
+            }
+            out.position(0)
+            return out
+        }
+
+
         /** Bambu Studio's preview colours for each feature (GCodeViewer), in [Feature] order. */
         val FEATURE_COLORS: List<FloatArray> = listOf(
             "#FF7D38", "#FFE64D", "#0000FF", "#B03029", "#9654CC", "#F05C5C", "#4D5054", "#4D80BA", "#FFFFFF", "#00876E",
@@ -253,6 +332,43 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
                 float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
                 base += uSelected * (vec3(1.0, 0.85, 0.95) * rim * 0.9 + vec3(0.06));
                 color = vec4(base, uColor.a);
+            }"""
+        /**
+         * Places the tube template along one segment: the cross-section is an ellipse width x height whose top sits at
+         * the nozzle's Z, so the extrusion fills the layer below the move like the real bead.
+         */
+        private const val TUBE_VS = """#version 300 es
+            layout(location=0) in vec4 aCorner;
+            layout(location=2) in vec3 aStart; layout(location=3) in vec3 aEnd; layout(location=4) in vec2 aSize; layout(location=5) in vec4 aColor;
+            uniform mat4 uMvp;
+            out vec3 vNormal; out vec3 vWorld; out vec4 vColor;
+            void main() {
+                vec3 d = aEnd - aStart; float len = max(length(d), 1e-5); vec3 dir = d / len;
+                vec3 side = cross(dir, vec3(0.0, 0.0, 1.0));
+                side = length(side) < 1e-4 ? vec3(1.0, 0.0, 0.0) : normalize(side);
+                vec3 up = cross(side, dir);
+                float hw = aSize.x * 0.5; float hh = aSize.y * 0.5;
+                vec3 centre = mix(aStart, aEnd, aCorner.x) - vec3(0.0, 0.0, hh);
+                vec3 pos; vec3 n;
+                if (aCorner.w != 0.0) {
+                    pos = centre + dir * aCorner.w * hw; n = dir * aCorner.w;
+                } else {
+                    pos = centre + side * aCorner.y * hw + up * aCorner.z * hh;
+                    n = normalize(side * aCorner.y / hw + up * aCorner.z / hh);
+                }
+                gl_Position = uMvp * vec4(pos, 1.0); vNormal = n; vWorld = pos; vColor = aColor;
+            }"""
+        /** The mesh shader's lighting, with each extrusion's own feature colour. */
+        private const val TUBE_FS = """#version 300 es
+            precision mediump float;
+            in vec3 vNormal; in vec3 vWorld; in vec4 vColor; uniform vec3 uEye;
+            out vec4 color;
+            void main() {
+                vec3 n = normalize(vNormal);
+                float key = max(dot(n, normalize(vec3(-0.4, -0.6, 0.9))), 0.0);
+                float fill = max(dot(n, normalize(vec3(0.7, 0.4, 0.3))), 0.0) * 0.35;
+                float sky = 0.5 + 0.5 * n.z;
+                color = vec4(vColor.rgb * (0.30 + 0.55 * key + fill + 0.15 * sky), 1.0);
             }"""
         private const val LINE_VS = """#version 300 es
             layout(location=0) in vec3 aPos; layout(location=1) in vec4 aAttr; uniform mat4 uMvp; out vec4 vColor;

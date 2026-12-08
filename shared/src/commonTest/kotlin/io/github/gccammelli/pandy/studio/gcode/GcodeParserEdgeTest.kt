@@ -36,7 +36,9 @@ G1 X1 Y0 Z0.3 E1
 G1 X2 Y0 E1
 """)
         val layer = model.layers.single()
-        assertEquals(0.3f, layer.z); assertEquals(0f, layer.height); assertEquals(0f, layer.widths[0]); assertEquals(0f, layer.widths[1])
+        // Unreadable height and width comments fall back: the height to the gap below, the width to the flow model
+        // (1 mm of filament per mm of move is far too much, so it stops at three nozzle widths).
+        assertEquals(0.3f, layer.z); assertEquals(0.3f, layer.height); assertEquals(1.2f, layer.widths[0], 1e-4f); assertEquals(1.2f, layer.widths[1], 1e-4f)
         assertNull(model.stats.layerCount)
     }
 
@@ -155,5 +157,60 @@ G1 X2 Y0 E1
         )
         val code = "M83\n" + names.mapIndexed { i, (n, _) -> "; FEATURE: $n\nG1 X${i + 1} E1\n" }.joinToString("")
         assertEquals(names.map { it.second.ordinal.toByte() }, parse(code).layers.single().features.toList())
+    }
+
+    @Test fun extrusionSizeComesFromTheCommentsAndTheConfigBlock() {
+        val model = parse("""; CONFIG_BLOCK_START
+; nozzle_diameter = 0.6 ; hardened steel
+; filament_diameter = 1.75
+; CONFIG_BLOCK_END
+M83
+; CHANGE_LAYER
+; Z_HEIGHT: 0.3
+; LAYER_HEIGHT: 0.3
+; LINE_WIDTH: 0.62
+G1 X10 Y0 Z0.3 E0.5
+""")
+        val layer = model.layers.single()
+        assertEquals(0.6f, model.nozzleDiameter); assertEquals(0.3f, layer.height); assertEquals(0.62f, layer.widths[0])
+    }
+
+    @Test fun aMoveWithoutALineWidthIsSizedFromTheFilamentItPushes() {
+        // A 0.45 mm bead 0.2 mm tall: (0.45 - 0.2) * 0.2 + pi * 0.1^2 = 0.081416 mm^2, i.e. 0.033849 mm of 1.75 mm filament per mm.
+        val layer = parse("M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X10 Y0 Z0.2 E0.33849\n").layers.single()
+        assertEquals(0.45f, layer.widths[0], 1e-3f)
+    }
+
+    @Test fun anArcWithoutALineWidthIsSizedByItsLengthNotItsChord() {
+        // A half circle of radius 5 is 15.708 mm long; the same filament per mm as the straight move above.
+        val layer = parse("M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X0 Y0 Z0.2\nG2 X10 Y0 I5 J0 E${0.033849f * 15.70796f}\n").layers.single()
+        assertTrue(layer.features.size > 10)
+        layer.widths.forEach { assertEquals(0.45f, it, 1e-3f) }
+    }
+
+    @Test fun absoluteExtrusionIsMeasuredFromThePreviousE() {
+        val layer = parse("M82\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X0 Y0 Z0.2 E5\nG1 X10 Y0 E5.33849\n").layers.single()
+        assertEquals(0.45f, layer.widths.last(), 1e-3f)
+    }
+
+    @Test fun eachToolUsesItsOwnNozzleForTheLimits() {
+        val layer = parse("; nozzle_diameter = 0.4,0.8\nM83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nT0\nG1 X1 Y0 Z0.2 E5\nT1\nG1 X2 Y0 E5\n").layers.single()
+        assertEquals(1.2f, layer.widths[0], 1e-4f); assertEquals(2.4f, layer.widths[1], 1e-4f)
+    }
+
+    @Test fun layersWithoutAHeightCommentAreAsThickAsTheGapBelow() {
+        val layers = parse("M83\nG1 X1 Y0 Z0.24 E0.05\nG1 X2 Y0 Z0.4 E0.05\nG1 X3 Y0 Z0.52 E0.05\n").layers
+        assertEquals(listOf(0.24f, 0.16f, 0.12f), layers.map { kotlin.math.round(it.height * 1000) / 1000f })
+    }
+
+    @Test fun travelMovesGetTheNozzleWidthButAreNotExtrusions() {
+        val layer = parse("; nozzle_diameter = 0.6\nM83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG0 X5 Y0 Z0.2\n", travel = true).layers.single()
+        assertEquals(Feature.TRAVEL.ordinal.toByte(), layer.features[0]); assertEquals(0.63f, layer.widths[0], 1e-4f)
+    }
+
+    @Test fun theStartGcodeLayerIsNoThickerThanTheNozzle() {
+        // Bambu's start G-code lifts to Z15 first and then purges low, all before the first CHANGE_LAYER.
+        val model = parse("; nozzle_diameter = 0.4\nM83\nG1 Z15\nG1 X10 Y0 Z0.3 E2\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X30 Y0 Z0.2 E0.5\n")
+        assertEquals(0.4f, model.layers.first().height); assertEquals(0.2f, model.layers.last().height)
     }
 }

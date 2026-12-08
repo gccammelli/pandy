@@ -108,7 +108,7 @@ G1 X0 Y2 Z0.4 E0.5
         val r = renderer(); r.frame = frame(preview = true)
         r.onDrawFrame(null)
         val starts = field(r, "layerStarts") as IntArray
-        assertEquals(listOf(0, 6, 8), starts.toList())
+        assertEquals(listOf(0, 3, 4), starts.toList()) // segments, one tube instance each
         val model = field(r, "previewFor"); assertNotNull(model)
         r.onDrawFrame(null)
         assertTrue(model === field(r, "previewFor"))
@@ -153,5 +153,41 @@ G1 X0 Y2 Z0.4 E0.5
     @Test fun aPlaneParallelToTheViewNeverHits() {
         val cam = OrbitCamera(); cam.width = 400; cam.height = 300; cam.pitch = 0f; cam.target = Vec3(0f, 0f, 100f)
         assertNull(cam.onPlane(200f, 150f))
+    }
+
+    @Test fun previewInstancesCarryEachSegmentsEndsSizeAndColour() {
+        val model = GcodeParser.parse(gcode.replace("; FEATURE: Outer wall", "; LINE_WIDTH: 0.45\n; FEATURE: Outer wall"))
+        val b = GlRenderer.previewInstances(model)
+        assertEquals(4 * GlRenderer.INSTANCE_BYTES, b.capacity())
+        // The top layer comes first: layer 2's top surface ends at Z 0.4.
+        assertEquals(.4f, b.getFloat(20))
+        // Then layer 1 from instance 1: (0,0,0) -> (1,0,0.2) (the fixture climbs to the layer), 0.45 wide, 0.2 tall, the outer wall's orange.
+        val first = GlRenderer.INSTANCE_BYTES
+        assertEquals(listOf(0f, 0f, 0f, 1f, 0f, .2f, .45f, .2f), (0 until 8).map { b.getFloat(first + it * 4) })
+        val orange = GlRenderer.hex("#FF7D38").take(3).map { (it * 255f + .5f).toInt() }
+        assertEquals(orange, (first + 32 until first + 35).map { b.get(it).toInt() and 255 })
+    }
+
+    @Test fun travelInstancesAreThinThreads() {
+        val model = GcodeParser.parse("M83\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG0 X5 Y0 Z0.2\n", includeTravel = true)
+        val b = GlRenderer.previewInstances(model)
+        assertEquals(.08f, b.getFloat(24)); assertEquals(.08f, b.getFloat(28))
+    }
+
+    @Test fun anEmptyPreviewStillGetsAValidBuffer() {
+        assertEquals(GlRenderer.INSTANCE_BYTES, GlRenderer.previewInstances(io.github.gccammelli.pandy.studio.gcode.GcodeModel(emptyList(), io.github.gccammelli.pandy.studio.gcode.Stats(null, null, null, null))).capacity())
+    }
+
+    @Test fun theTubeTemplateIsClosed() {
+        val n = GlRenderer.TUBE_SIDES; val vertices = GlRenderer.TUBE_VERTICES.size / 4
+        assertEquals(2 * n + 2, vertices)
+        assertEquals(n * 12, GlRenderer.TUBE_INDICES.size) // two side triangles and one per cap, for each side
+        assertTrue(GlRenderer.TUBE_INDICES.all { it in 0 until vertices })
+        // Every side edge is shared by exactly two triangles: no holes in the surface.
+        val edges = HashMap<Pair<Int, Int>, Int>()
+        GlRenderer.TUBE_INDICES.toList().chunked(3).forEach { t ->
+            for (k in 0..2) { val a = t[k].toInt(); val c = t[(k + 1) % 3].toInt(); edges.merge(minOf(a, c) to maxOf(a, c), 1, Int::plus) }
+        }
+        assertTrue(edges.values.all { it == 2 }, edges.filterValues { it != 2 }.toString())
     }
 }

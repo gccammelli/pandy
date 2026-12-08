@@ -7,14 +7,17 @@ import kotlin.math.*
 /** Bambu/Marlin print feature categories in preview order. */
 enum class Feature { OUTER_WALL, INNER_WALL, OVERHANG_WALL, SPARSE_INFILL, INTERNAL_SOLID_INFILL, TOP_SURFACE, BOTTOM_SURFACE, BRIDGE, GAP_FILL, SKIRT, BRIM, SUPPORT, SUPPORT_INTERFACE, SUPPORT_TRANSITION, PRIME_TOWER, IRONING, CUSTOM, TRAVEL, OTHER }
 
-/** A layer's line segments and the feature, width, and tool associated with each segment. */
+/**
+ * A layer's line segments and the feature, width, and tool associated with each segment. [height] is the layer's
+ * thickness and every width is in millimetres and positive, so the preview can draw each extrusion at its real size.
+ */
 class Layer(val z: Float, val height: Float, val segments: FloatArray, val features: ByteArray, val widths: FloatArray, val tools: ByteArray)
 
 /** Header estimates and material statistics, when supplied by the slicer. */
 data class Stats(val estimatedSeconds: Int?, val filamentLengthMm: Float?, val filamentGrams: Float?, val layerCount: Int?)
 
-/** Parsed preview geometry with print metadata. */
-class GcodeModel(val layers: List<Layer>, val stats: Stats)
+/** Parsed preview geometry with print metadata; [nozzleDiameter] is the first extruder's, from the slicer's config block. */
+class GcodeModel(val layers: List<Layer>, val stats: Stats, val nozzleDiameter: Float? = null)
 
 /** Single-pass parser for Bambu Studio plate G-code previews. */
 object GcodeParser {
@@ -30,7 +33,12 @@ object GcodeParser {
     }
     private class BuildingLayer(var z:Float=0f,var height:Float=0f) {
         val segments=Floats();val features=Bytes();val widths=Floats();val tools=Bytes()
-        fun finish()=Layer(z,height,segments.result(),features.result(),widths.result(),tools.result())
+        /** Widths are final here: a negative one is a move without a LINE_WIDTH comment, stored as -(E per mm). */
+        fun finish(height:Float,resolve:(Float,Float,Int)->Float):Layer {
+            val w=widths.result();val t=tools.result()
+            for(i in w.indices)if(w[i]<=0f)w[i]=resolve(-w[i],height,t[i].toInt())
+            return Layer(z,height,segments.result(),features.result(),w,t)
+        }
         fun append(a:FloatArray,b:FloatArray,feature:Feature,width:Float,tool:Int){for(v in a)segments.add(v);for(v in b)segments.add(v);features.add(feature.ordinal.toByte());widths.add(width);tools.add(tool.toByte())}
         val count get()=features.size
     }
@@ -40,6 +48,7 @@ object GcodeParser {
         var feature=Feature.OTHER;var current=BuildingLayer();val layers=ArrayList<BuildingLayer>();layers.add(current)
         var explicitLayers=false;var currentLayerZ:Float?=null;var pendingChange=false
         var estimated:Int?=null;var filamentLength:Float?=null;var filamentGrams:Float?=null;var layerCount:Int?=null
+        var nozzles=FloatArray(0);var filaments=FloatArray(0)
         var lineStart=0
         while(lineStart<text.length) {
             var end=lineStart;while(end<text.length&&text[end]!='\n'&&text[end]!='\r')end++
@@ -52,6 +61,9 @@ object GcodeParser {
                     low.startsWith("layer_height:")->raw.substringAfter(':').trim().toFloatOrNull()?.let { current.height=it }
                     low.startsWith("line_width:")->raw.substringAfter(':').trim().toFloatOrNull()?.takeIf { it>=0f }?.let { width=it }
                     low.startsWith("feature:")->feature=featureFrom(raw.substringAfter(':').trim())
+                    // The config block: "; nozzle_diameter = 0.4" (one value per extruder, "0.4,0.4" on an H2D).
+                    low.startsWith("nozzle_diameter =")->nozzles=listAfterEquals(raw)
+                    low.startsWith("filament_diameter =")->filaments=listAfterEquals(raw)
                     // Bambu writes "; model printing time: 1h 33m 18s; total estimated time: 1h 41m 21s" on one line, or
                     // "; estimated printing time (normal mode) = 1h 37m 48s".
                     low.contains("total estimated time:")->estimated=parseDuration(raw.substring(low.indexOf("total estimated time:")+21).substringBefore(';'))
@@ -95,6 +107,12 @@ object GcodeParser {
                     val nz=if(hasZ){if(xyzAbsolute)vz else z+vz}else z
                     val ne=if(hasE)ve else e
                     val extrusion=code!=0f&&hasE&&(if(eAbsolute)ne>e else ne>0f)
+                    // Without a LINE_WIDTH comment the width comes from the filament pushed per millimetre, once the
+                    // layer height and filament diameter are known (see finish); carried as a negative number until then.
+                    val segmentWidth=if(width>0f||!extrusion)width else {
+                        val length=if(code==2f||code==3f)arcLength(x,y,z,nx,ny,nz,if(hasI)vi else 0f,if(hasJ)vj else 0f,code==2f) else sqrt((nx-x)*(nx-x)+(ny-y)*(ny-y)+(nz-z)*(nz-z))
+                        if(length>1e-6f)-((if(eAbsolute)ne-e else ne)/length) else 0f
+                    }
                     val selected=if(extrusion)feature else if(includeTravel)Feature.TRAVEL else null
                     if(hasZ&&pendingChange){current.z=nz;currentLayerZ=nz;pendingChange=false}
                     else if(hasZ&&!explicitLayers&&currentLayerZ!=null&&nz>currentLayerZ!!+0.0001f) { if(current.count>0){current=BuildingLayer();layers.add(current)};current.z=nz;currentLayerZ=nz }
@@ -102,9 +120,9 @@ object GcodeParser {
                     if(selected!=null) {
                         val start=floatArrayOf(x,y,z);val finish=floatArrayOf(nx,ny,nz)
                         if(code==2f||code==3f) {
-                            if(hasI||hasJ)appendArc(current,start,finish,if(hasI)vi else 0f,if(hasJ)vj else 0f,code==2f,selected,width,tool)
-                            else current.append(start,finish,selected,width,tool)
-                        } else if(x!=nx||y!=ny||z!=nz) current.append(start,finish,selected,width,tool)
+                            if(hasI||hasJ)appendArc(current,start,finish,if(hasI)vi else 0f,if(hasJ)vj else 0f,code==2f,selected,segmentWidth,tool)
+                            else current.append(start,finish,selected,segmentWidth,tool)
+                        } else if(x!=nx||y!=ny||z!=nz) current.append(start,finish,selected,segmentWidth,tool)
                     }
                     x=nx;y=ny;z=nz;if(hasE)e=ne
                 }
@@ -112,8 +130,35 @@ object GcodeParser {
             lineStart=end
             while(lineStart<text.length&&(text[lineStart]=='\r'||text[lineStart]=='\n'))lineStart++
         }
-        val completed=layers.filter { it.count>0 }.map { it.finish() }
-        return GcodeModel(completed,Stats(estimated,filamentLength,filamentGrams,layerCount))
+        // A layer without a LAYER_HEIGHT comment is as thick as the gap to the layer below it, but never thicker than
+        // the nozzle: the start G-code's purge ends with the nozzle lifted well clear of the plate.
+        val nozzle=nozzles.firstOrNull()?.takeIf { it>0f }
+        fun nozzleFor(tool:Int)=(nozzles.getOrNull(tool)?:nozzle)?.takeIf { it>0f }?:DEFAULT_NOZZLE
+        fun resolve(ePerMm:Float,height:Float,tool:Int):Float {
+            val n=nozzleFor(tool);val fd=(filaments.getOrNull(tool)?:filaments.firstOrNull())?.takeIf { it>0f }?:DEFAULT_FILAMENT
+            if(ePerMm<=0f||height<=0f)return n*1.05f
+            // The slicers' flow model: a rectangle with semicircular ends, area = (w - h) * h + pi * (h / 2)^2.
+            val area=ePerMm*PI.toFloat()*fd*fd/4f
+            return (area/height+height*(1f-PI.toFloat()/4f)).coerceIn(n*0.25f,n*3f)
+        }
+        var below=0f
+        val completed=layers.filter { it.count>0 }.map { b ->
+            val h=if(b.height>0f)b.height else (b.z-below).takeIf { it>0.001f }?.coerceAtMost(nozzle?:DEFAULT_NOZZLE)?:(nozzle?:DEFAULT_NOZZLE)/2f
+            below=b.z;b.finish(h,::resolve)
+        }
+        return GcodeModel(completed,Stats(estimated,filamentLength,filamentGrams,layerCount),nozzle)
+    }
+
+    private const val DEFAULT_NOZZLE=0.4f
+    private const val DEFAULT_FILAMENT=1.75f
+
+    private fun arcLength(x:Float,y:Float,z:Float,nx:Float,ny:Float,nz:Float,oi:Float,oj:Float,clockwise:Boolean):Float {
+        val cx=x+oi;val cy=y+oj;val radius=sqrt(oi*oi+oj*oj)
+        if(radius<=0f)return sqrt((nx-x)*(nx-x)+(ny-y)*(ny-y)+(nz-z)*(nz-z))
+        var sweep=atan2(ny-cy,nx-cx)-atan2(y-cy,x-cx)
+        if(clockwise){while(sweep>=0f)sweep-=2f*PI.toFloat()}else{while(sweep<=0f)sweep+=2f*PI.toFloat()}
+        if(abs(nx-x)<1e-6f&&abs(ny-y)<1e-6f)sweep=2f*PI.toFloat()
+        val planar=radius*abs(sweep);return sqrt(planar*planar+(nz-z)*(nz-z))
     }
 
     private fun featureFrom(value:String):Feature=when(value.trim().lowercase()) {
@@ -158,6 +203,7 @@ object GcodeParser {
     }
 
     private fun valueAfterColon(s:String):Float? { val i=s.indexOf(':');return if(i<0)null else s.substring(i+1).trim().substringBefore(' ').toFloatOrNull() }
+    private fun listAfterEquals(s:String):FloatArray=s.substringAfter('=',"").substringBefore(';').split(',').mapNotNull { it.trim().substringBefore(' ').toFloatOrNull() }.toFloatArray()
     private fun sumAfterEquals(s:String):Float? {
         val values=s.substringAfter('=',"").split(',').map { it.trim().toFloatOrNull()?:return null }
         return values.sum()
