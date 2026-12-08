@@ -148,7 +148,9 @@ class DirectPrinterStorageTest {
             }
         }, { error("no storage") })
         try {
-            assertFailsWith<ApiException> { printer.printers() }
+            // The first ask normally hears the failure, but on a slow runner it can arrive after the failed attempt
+            // was replaced and wait for the retry instead: either way the printer must end up used.
+            runCatching { printer.printers() }
             withTimeout(10_000) { while (runCatching { printer.printers() }.isFailure) delay(200) }
             assertEquals("TEST", printer.printers().single().serial)
             assertTrue(attempts >= 2)
