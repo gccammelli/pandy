@@ -139,21 +139,25 @@ class DirectPrinterCoverageTest {
     }
 
     @Test fun aDirectPrinterThatCannotBeReachedIsStoppedAndHomeAssistantTakesOver() = runBlocking<Unit> {
-        var closed = 0
+        val closed = Closes()
         val unreachable = DirectPrinter(config, true, { object : LanLink {
             override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { throw ApiException("Bad access code") }
             override fun publish(payload: String) = Unit
-            override fun close() { closed++ }
+            override fun close() { closed.count++ }
         } })
         val remote = FakeHomeAssistant()
         val both = PreferPrimaryBackend(unreachable, remote)
         assertTrue(both.usingPrimary)
         assertEquals(1, both.printers().size) // the direct attempt fails; the remote registry answers
         assertFalse(both.usingPrimary)
-        assertTrue(closed >= 1)
+        // The failure is signalled before the link's finally block closes it on the printer's own thread.
+        withTimeout(5000) { while (closed.count < 1) delay(10) }
         assertEquals(remote.base, both.base)
         both.printers() // later reads go straight to the fallback
     }
+
+    /** Counts link closes made on the printer's own thread, read from the test's. */
+    private class Closes { @kotlin.concurrent.Volatile var count = 0 }
 
     private class Throwing(val onList: Boolean = false, val onRead: Boolean = false, val files: Map<String, ByteArray> = emptyMap(), val dirs: List<String> = emptyList()) : PrinterStorage {
         override suspend fun list(dir: String): List<FileEntry> {
