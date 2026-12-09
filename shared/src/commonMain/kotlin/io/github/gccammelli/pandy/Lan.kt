@@ -491,7 +491,10 @@ class LanJob(
     val lengthMeters: Double? = null,
     val path: String? = null,
     val size: Long = 0L,
-)
+) {
+    /** The job and the file found for it: what a mesh read from it belongs to. */
+    val file get() = "$key|$path|$size"
+}
 
 data class LanRow(val device: String, val domain: String, val key: String, val uid: String, val id: String, val deviceModel: String = "", val trayAmsId: Int? = null)
 
@@ -623,13 +626,15 @@ class DirectPrinter(
     // Written by the job lookup and the mesh reader on background threads, read by the screens.
     @kotlin.concurrent.Volatile private var job: LanJob? = null
     /** The mesh read from the job's file, or that it has none. Kept while later looks find the same file; a file found later is read afresh. */
-    private class JobMesh(val key: String, val path: String?, val size: Long, val mesh: PreviewMesh?) {
-        fun of(j: LanJob?) = j != null && j.key == key && j.path == path && j.size == size
-    }
+    private class JobMesh(val file: String, val found: Boolean, val mesh: PreviewMesh?)
     @kotlin.concurrent.Volatile private var jobMesh: JobMesh? = null
-    val currentMesh: PreviewMesh? get() = jobMesh?.takeIf { it.of(job) }?.mesh
+    private fun jobMeshNow(): JobMesh? {
+        val j = job ?: return null
+        return jobMesh?.takeIf { it.file == j.file }
+    }
+    val currentMesh: PreviewMesh? get() = jobMeshNow()?.mesh
     /** The job has no 3D model to show: its file was read and has none, or the looks for the file have ended without one. */
-    val jobMeshUnavailable: Boolean get() = jobMesh?.let { it.of(job) && it.mesh == null && (it.path != null || jobMisses >= JOB_LOOKUPS) } == true
+    val jobMeshUnavailable: Boolean get() = jobMeshNow()?.let { it.mesh == null && (it.found || jobMisses >= JOB_LOOKUPS) } == true
     private var jobLoading: String? = null
     private var jobMissAt = 0L
     @kotlin.concurrent.Volatile private var jobMisses = 0
@@ -638,12 +643,12 @@ class DirectPrinter(
     /** Lazily reads and parses the active job's 3D preview geometry off the main thread, caching hits and misses. */
     suspend fun loadJobMesh(plate: Int?): PreviewMesh? {
         val j = job ?: return null
-        jobMesh?.takeIf { it.of(j) }?.let { return it.mesh }
+        jobMesh?.takeIf { it.file == j.file }?.let { return it.mesh }
         val p = j.path
-        val parsed = if (p == null || j.size <= 0L || j.size > MAX_PREVIEW_3MF_BYTES) null else kotlinx.coroutines.withContext(Dispatchers.Default) {
+        val parsed = if (p == null || j.size > MAX_PREVIEW_3MF_BYTES) null else kotlinx.coroutines.withContext(Dispatchers.Default) {
             runCatching { readPreviewMesh(j.size, plate) { o, l -> storage.read(p, o, l) } }.getOrNull()
         }
-        jobMesh = JobMesh(j.key, p, j.size, parsed)
+        jobMesh = JobMesh(j.file, p != null, parsed)
         return parsed
     }
 

@@ -228,15 +228,14 @@ fun JobDetailsScreen(p: Printer) {
         } else {
             // "No 3D" only once the printer's file was read and has no model, or was looked for to the end. While it is
             // still being looked for (a print that just started, a busy printer), the button stays for a later tap.
-            val pending = direct != null && !direct.jobMeshUnavailable && extraJobData?.modelPath == null
-            meshState = if (pending) MeshLoadState.Idle else MeshLoadState.Unavailable
+            meshState = if (direct?.jobMeshUnavailable == false) MeshLoadState.Idle else MeshLoadState.Unavailable
             show3d = false
         }
     }
     // A later look that finds the job's file replaces the miss: offer the 3D view again.
-    val directHasNoMesh = direct?.jobMeshUnavailable == true
+    val directHasNoMesh = direct?.jobMeshUnavailable
     LaunchedEffect(directHasNoMesh) {
-        if (direct != null && !directHasNoMesh && meshState is MeshLoadState.Unavailable && extraJobData?.modelPath == null) meshState = MeshLoadState.Idle
+        if (directHasNoMesh == false && meshState is MeshLoadState.Unavailable) meshState = MeshLoadState.Idle
     }
 
     val mesh = (meshState as? MeshLoadState.Ready)?.mesh ?: p.mesh
