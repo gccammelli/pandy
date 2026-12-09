@@ -298,11 +298,10 @@ object Repo {
         writeSetting("filament_currency", currency?.trim()?.ifBlank { null })
     }
 
-    fun spoolPricePerKg(spool: Spool?): Double? {
-        val id = spool?.entityId?.takeIf { it.isNotBlank() }
-        val override = id?.let { readSetting("spool_price_$it")?.toDoubleOrNull()?.takeIf { p -> p > 0.0 } }
-        return override ?: filamentPricePerKg
-    }
+    /** The price set for this spool alone, without the default. */
+    fun spoolPriceOverride(spool: Spool?): Double? =
+        spool?.entityId?.takeIf { it.isNotBlank() }?.let { readSetting("spool_price_$it")?.toDoubleOrNull()?.takeIf { p -> p > 0.0 } }
+    fun spoolPricePerKg(spool: Spool?): Double? = spoolPriceOverride(spool) ?: filamentPricePerKg
 
     fun setSpoolPricePerKg(entityId: String, price: Double?) {
         writeSetting("spool_price_$entityId", price?.takeIf { it > 0.0 }?.toString())
