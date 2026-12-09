@@ -60,7 +60,7 @@ object GcodeParser {
     fun parse(text:CharSequence,includeTravel:Boolean=false):GcodeModel {
         var x=0f;var y=0f;var z=0f;var e=0f;var xyzAbsolute=true;var eAbsolute=true;var tool=0;var width=0f
         var feature=Feature.OTHER;var current=BuildingLayer();val layers=ArrayList<BuildingLayer>();layers.add(current)
-        var explicitLayers=false;var currentLayerZ:Float?=null;var pendingChange=false
+        var explicitLayers=false;var currentLayerZ:Float?=null;var pendingChange=false;var firstMarker=-1
         var estimated:Int?=null;var filamentLength:Float?=null;var filamentGrams:Float?=null;var layerCount:Int?=null
         var nozzles=FloatArray(0);var filaments=FloatArray(0)
         var lineStart=0
@@ -70,7 +70,7 @@ object GcodeParser {
             if(comment<end) {
                 val raw=text.subSequence(comment+1,end).toString().trim();val low=raw.lowercase()
                 when {
-                    low=="change_layer"->{ explicitLayers=true;pendingChange=true;current=BuildingLayer();layers.add(current);currentLayerZ=null }
+                    low=="change_layer"->{ explicitLayers=true;pendingChange=true;current=BuildingLayer();layers.add(current);currentLayerZ=null;if(firstMarker<0)firstMarker=layers.size-1 }
                     low.startsWith("z_height:")->raw.substringAfter(':').trim().toFloatOrNull()?.let { current.z=it;currentLayerZ=it;pendingChange=false }
                     low.startsWith("layer_height:")->raw.substringAfter(':').trim().toFloatOrNull()?.let { current.height=it }
                     low.startsWith("line_width:")->raw.substringAfter(':').trim().toFloatOrNull()?.takeIf { it>=0f }?.let { width=it }
@@ -155,9 +155,18 @@ object GcodeParser {
             val area=ePerMm*PI.toFloat()*fd*fd/4f
             return (area/height+height*(1f-PI.toFloat()/4f)).coerceIn(n*0.25f,n*3f)
         }
-        // Bambu's start G-code (the purge line) runs before the first CHANGE_LAYER; like Bambu Studio, show it as part
-        // of layer 1 rather than as a layer of its own, so the layer numbers and count match the slicer's.
-        if(explicitLayers&&layers.size>1&&layers[0].count>0){val first=layers.indexOfFirst { it!==layers[0]&&it.count>0 };if(first>0){layers[first]=layers[first].prepend(layers[0]);layers.removeAt(0)}}
+        // Bambu's start G-code (the purge line, possibly at several heights) runs before the first CHANGE_LAYER; like
+        // Bambu Studio, show it as part of layer 1 rather than as layers of its own, so the layer numbers and count
+        // match the slicer's. Unless the header's layer count says the marked layers are not all of them, which means
+        // the file marks only the changes between layers and what came first is a real layer.
+        if(firstMarker>0) {
+            val before=layers.subList(0,firstMarker).filter { it.count>0 }
+            val marked=layers.subList(firstMarker,layers.size).count { it.count>0 }
+            if(before.isNotEmpty()&&marked>0&&(layerCount==null||layerCount==marked)) {
+                var first=layers[firstMarker];for(l in before.asReversed())first=first.prepend(l)
+                layers[firstMarker]=first;layers.subList(0,firstMarker).clear()
+            }
+        }
         var below=0f
         val completed=layers.filter { it.count>0 }.map { b ->
             val h=if(b.height>0f)b.height else (b.z-below).takeIf { it>0.001f }?.coerceAtMost(nozzle?:DEFAULT_NOZZLE)?:(nozzle?:DEFAULT_NOZZLE)/2f

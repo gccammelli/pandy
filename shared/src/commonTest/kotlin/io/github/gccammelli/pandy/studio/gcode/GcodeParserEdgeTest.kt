@@ -218,6 +218,24 @@ G1 X10 Y0 Z0.3 E0.5
         assertEquals(Feature.OUTER_WALL.ordinal.toByte(), first.features[1]); assertEquals(0.2f, first.height)
     }
 
+    @Test fun startGcodeAtSeveralHeightsAllGoesIntoLayerOne() {
+        // A purge at Z0.3 and a wipe at Z5, both before the first CHANGE_LAYER: still one layer 1, in print order.
+        val model = parse("M83\nG1 Z0.3\nG1 X10 Y0 E2\nG1 Z5\nG1 X20 Y0 E2\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X30 Y0 Z0.2 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\nG1 X40 Y0 Z0.4 E0.5\n")
+        assertEquals(listOf(0.2f, 0.4f), model.layers.map { it.z })
+        assertEquals(listOf(10f, 20f, 30f), (0 until 3).map { model.layers[0].segments[it * 6 + 3] })
+    }
+
+    @Test fun whenTheHeaderCountsTheFirstUnmarkedLayerItStaysALayer() {
+        // An exporter that marks only the changes between layers: the header's 2 layers include the unmarked first one.
+        val model = parse("; total layer number: 2\nM83\nG1 X10 Y0 Z0.2 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\nG1 X20 Y0 Z0.4 E0.5\n")
+        assertEquals(listOf(0.2f, 0.4f), model.layers.map { it.z })
+    }
+
+    @Test fun aFileOfOnlyStartGcodeKeepsItsSegments() {
+        val model = parse("M83\nG1 Z0.3\nG1 X10 Y0 E2\n; CHANGE_LAYER\n")
+        assertEquals(1, model.layers.size); assertEquals(1, model.layers[0].features.size)
+    }
+
     @Test fun withoutLayerCommentsAStartLayerIsNoThickerThanTheNozzle() {
         val model = parse("; nozzle_diameter = 0.4\nM83\nG1 Z15\nG1 X10 Y0 Z15 E2\nG1 X20 Y0 Z15.4 E1\n")
         assertEquals(0.4f, model.layers.first().height)
