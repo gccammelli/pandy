@@ -40,8 +40,20 @@ class Schema(val options: Map<String, OptionDef>, val layout: Layout) {
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
         fun load(source: ProfileSource) = Schema(
-            json.decodeFromString(source.read("pandy/schema.json") ?: "{}"),
+            json.decodeFromString<Map<String, OptionDef>>(source.read("pandy/schema.json") ?: "{}").mapValues { (_, d) ->
+                d.copy(label = utf8Repaired(d.label), full_label = utf8Repaired(d.full_label), category = utf8Repaired(d.category),
+                    tooltip = utf8Repaired(d.tooltip), sidetext = utf8Repaired(d.sidetext))
+            },
             json.decodeFromString(source.read("pandy/layout.json") ?: """{"process":[],"filament":[]}"""),
         )
     }
+}
+
+/**
+ * Engines built so far carry a schema whose texts had their UTF-8 bytes read one character each: "°" arrives as "Â°",
+ * "mm²" as "mmÂ²". Text that is such bytes, and valid UTF-8 as a whole, is read back; anything else is left as it is.
+ */
+internal fun utf8Repaired(text: String?): String? {
+    if (text == null || text.none { it.code in 0x80..0xFF } || text.any { it.code > 0xFF }) return text
+    return runCatching { ByteArray(text.length) { text[it].code.toByte() }.decodeToString(throwOnInvalidSequence = true) }.getOrDefault(text)
 }
