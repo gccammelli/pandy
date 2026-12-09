@@ -4,8 +4,16 @@ package io.github.gccammelli.pandy.studio.gcode
 
 import kotlin.math.*
 
-/** Bambu/Marlin print feature categories in preview order. */
-enum class Feature { OUTER_WALL, INNER_WALL, OVERHANG_WALL, SPARSE_INFILL, INTERNAL_SOLID_INFILL, TOP_SURFACE, BOTTOM_SURFACE, BRIDGE, GAP_FILL, SKIRT, BRIM, SUPPORT, SUPPORT_INTERFACE, SUPPORT_TRANSITION, PRIME_TOWER, IRONING, CUSTOM, TRAVEL, OTHER }
+/**
+ * Bambu/Marlin print feature categories in preview order, each with the colour Bambu Studio's and OrcaSlicer's
+ * line-type preview give it (OrcaSlicer's libvgcode table; the ones on a sliced Bambu plate checked against Bambu Studio 2.8).
+ */
+enum class Feature(val color: String) {
+    OUTER_WALL("#FF7D38"), INNER_WALL("#FFE64D"), OVERHANG_WALL("#1F1FFF"), SPARSE_INFILL("#B03029"), INTERNAL_SOLID_INFILL("#9654CC"),
+    TOP_SURFACE("#F04040"), BOTTOM_SURFACE("#665CC7"), BRIDGE("#4D80BA"), GAP_FILL("#FFFFFF"), SKIRT("#00876E"), BRIM("#003B6E"),
+    SUPPORT("#00FF00"), SUPPORT_INTERFACE("#008000"), SUPPORT_TRANSITION("#004000"), PRIME_TOWER("#B3E3AB"), IRONING("#FF8C69"),
+    CUSTOM("#5ED194"), TRAVEL("#38489B"), OTHER("#E6B3B3"),
+}
 
 /**
  * A layer's line segments and the feature, width, and tool associated with each segment. [height] is the layer's
@@ -38,6 +46,12 @@ object GcodeParser {
             val w=widths.result();val t=tools.result()
             for(i in w.indices)if(w[i]<=0f)w[i]=resolve(-w[i],height,t[i].toInt())
             return Layer(z,height,segments.result(),features.result(),w,t)
+        }
+        /** Puts [before]'s segments ahead of this layer's own. */
+        fun prepend(before:BuildingLayer):BuildingLayer {
+            val merged=BuildingLayer(z,height)
+            for(l in listOf(before,this)){for(i in 0 until l.segments.size)merged.segments.add(l.segments.data[i]);for(i in 0 until l.count){merged.features.add(l.features.data[i]);merged.widths.add(l.widths.data[i]);merged.tools.add(l.tools.data[i])}}
+            return merged
         }
         fun append(a:FloatArray,b:FloatArray,feature:Feature,width:Float,tool:Int){for(v in a)segments.add(v);for(v in b)segments.add(v);features.add(feature.ordinal.toByte());widths.add(width);tools.add(tool.toByte())}
         val count get()=features.size
@@ -141,6 +155,9 @@ object GcodeParser {
             val area=ePerMm*PI.toFloat()*fd*fd/4f
             return (area/height+height*(1f-PI.toFloat()/4f)).coerceIn(n*0.25f,n*3f)
         }
+        // Bambu's start G-code (the purge line) runs before the first CHANGE_LAYER; like Bambu Studio, show it as part
+        // of layer 1 rather than as a layer of its own, so the layer numbers and count match the slicer's.
+        if(explicitLayers&&layers.size>1&&layers[0].count>0){val first=layers.indexOfFirst { it!==layers[0]&&it.count>0 };if(first>0){layers[first]=layers[first].prepend(layers[0]);layers.removeAt(0)}}
         var below=0f
         val completed=layers.filter { it.count>0 }.map { b ->
             val h=if(b.height>0f)b.height else (b.z-below).takeIf { it>0.001f }?.coerceAtMost(nozzle?:DEFAULT_NOZZLE)?:(nozzle?:DEFAULT_NOZZLE)/2f

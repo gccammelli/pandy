@@ -208,9 +208,26 @@ G1 X10 Y0 Z0.3 E0.5
         assertEquals(Feature.TRAVEL.ordinal.toByte(), layer.features[0]); assertEquals(0.63f, layer.widths[0], 1e-4f)
     }
 
-    @Test fun theStartGcodeLayerIsNoThickerThanTheNozzle() {
-        // Bambu's start G-code lifts to Z15 first and then purges low, all before the first CHANGE_LAYER.
-        val model = parse("; nozzle_diameter = 0.4\nM83\nG1 Z15\nG1 X10 Y0 Z0.3 E2\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\nG1 X30 Y0 Z0.2 E0.5\n")
-        assertEquals(0.4f, model.layers.first().height); assertEquals(0.2f, model.layers.last().height)
+    @Test fun bambusStartGcodeIsDrawnAsPartOfLayerOne() {
+        // Bambu's start G-code lifts to Z15 and purges low, all before the first CHANGE_LAYER: Bambu Studio counts it
+        // in layer 1, so the layer numbers match the slicer's (40 layers, not 41, and no layer labelled 15 mm).
+        val model = parse("; nozzle_diameter = 0.4\nM83\nG1 Z15\nG1 X10 Y0 Z0.3 E2\n; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; LAYER_HEIGHT: 0.2\n; FEATURE: Outer wall\nG1 X30 Y0 Z0.2 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\nG1 X40 Y0 Z0.4 E0.5\n")
+        assertEquals(listOf(0.2f, 0.4f), model.layers.map { it.z })
+        val first = model.layers.first()
+        assertEquals(2, first.features.size); assertEquals(10f, first.segments[3]); assertEquals(30f, first.segments[9])
+        assertEquals(Feature.OUTER_WALL.ordinal.toByte(), first.features[1]); assertEquals(0.2f, first.height)
+    }
+
+    @Test fun withoutLayerCommentsAStartLayerIsNoThickerThanTheNozzle() {
+        val model = parse("; nozzle_diameter = 0.4\nM83\nG1 Z15\nG1 X10 Y0 Z15 E2\nG1 X20 Y0 Z15.4 E1\n")
+        assertEquals(0.4f, model.layers.first().height)
+    }
+
+    @Test fun featureColoursAreTheSlicersLineTypeColours() {
+        // Checked against Bambu Studio 2.8's legend on a sliced X1C plate and OrcaSlicer's libvgcode table.
+        assertEquals("#F04040", Feature.TOP_SURFACE.color); assertEquals("#665CC7", Feature.BOTTOM_SURFACE.color)
+        assertEquals("#5ED194", Feature.CUSTOM.color); assertEquals("#38489B", Feature.TRAVEL.color)
+        assertEquals(Feature.entries.size, Feature.entries.map { it.color }.size)
+        assertTrue(Feature.entries.all { Regex("#[0-9A-F]{6}").matches(it.color) })
     }
 }

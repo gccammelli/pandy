@@ -352,5 +352,4 @@ private fun Stat(label: String, value: String) = Column {
 
 fun duration(s: Int) = if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
 
-fun featureColor(f: Feature): Color = hexColor(listOf("#FF7D38", "#FFE64D", "#0000FF", "#B03029", "#9654CC", "#F05C5C", "#4D5054", "#4D80BA", "#FFFFFF", "#00876E",
-    "#00876E", "#00FF00", "#008000", "#00C8A0", "#B3E3AB", "#FF8C69", "#5E5E5E", "#38D4FF", "#A0A0A0")[f.ordinal])
+fun featureColor(f: Feature): Color = hexColor(f.color)
