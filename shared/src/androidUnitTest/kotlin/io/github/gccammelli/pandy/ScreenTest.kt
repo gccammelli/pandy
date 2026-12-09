@@ -4559,6 +4559,105 @@ class ScreenTest {
         compose.onNodeWithText("2D Photo").assertDoesNotExist()
     }
 
+    @Test fun jobDetailsOffersView3dAgainWhenTheFileIsFoundAfterNo3d() {
+        // Every look for the job's file ended without one ("No 3D"); the print is then paused, which looks again, and finds it.
+        val archive = test3mfWithCube(includeModel = true)
+        val present = java.util.concurrent.atomic.AtomicBoolean(false)
+        val state = java.util.concurrent.atomic.AtomicReference("RUNNING")
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                onConnected()
+                while (true) {
+                    onMessage("""{"print":{"command":"push_status","subtask_name":"SlicedPart","gcode_file":"Metadata/plate_1.gcode","gcode_state":"${state.get()}"}}""")
+                    kotlinx.coroutines.delay(20)
+                }
+            }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        }
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) =
+                if (dir == "/cache" && present.get()) listOf(FileEntry("SlicedPart.gcode.3mf", archive.size.toLong(), "2026-12-01T10:00", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int): ByteArray =
+                archive.copyOfRange(offset.toInt(), if (length < 0) archive.size else (offset + length).toInt().coerceAtMost(archive.size))
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = Unit
+        }
+        val direct = DirectPrinter(LanConfig("192.0.2.11", printer.serial, "code", "P1S"), true, { link }, { storage }, jobRetryMs = 20)
+        val directField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val extrasField = Repo::class.java.getDeclaredField("extras").apply { isAccessible = true }
+        val origDirect = directField.get(Repo)
+        val origExtras = extrasField.get(Repo)
+        restorePrintSettings = {
+            direct.stop()
+            directField.set(Repo, origDirect)
+            extrasField.set(Repo, origExtras)
+        }
+        runBlocking {
+            direct.printers()
+            kotlinx.coroutines.withTimeout(5000) { while (!(direct.loadJobMesh(1) == null && direct.jobMeshUnavailable)) kotlinx.coroutines.delay(20) }
+        }
+        directField.set(Repo, direct)
+        extrasField.set(Repo, direct)
+        fun running() = variant(set = arrayOf(
+            "sensor.print_status" to entity("running"),
+            "sensor.subtask_name" to entity("SlicedPart"),
+            "sensor.gcode_file" to entity("Metadata/plate_1.gcode"),
+        ))
+        // The printer's reports redraw the screen with a new Printer; here a counter does.
+        val reports = androidx.compose.runtime.mutableStateOf(0)
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { JobDetailsScreen(androidx.compose.runtime.remember(reports.value) { running() }) } } }
+        compose.waitForIdle()
+        compose.onNodeWithText("No 3D").assertExists()
+
+        present.set(true)
+        state.set("PAUSE")
+        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (direct.jobMeshUnavailable) kotlinx.coroutines.delay(20) } }
+        reports.value++
+        compose.waitUntil(5000) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText("View 3D").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("No 3D").assertDoesNotExist()
+        compose.onNodeWithText("View 3D").performClick()
+        compose.waitUntil(5000) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText("2D Photo").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test fun jobDetailsSaysNo3dWhenHomeAssistantsFileHasNoModel() {
+        // Through Home Assistant there is no later look to wait for: a file without a model is "No 3D" at once.
+        val archive = test3mfWithCube(includeModel = false)
+        val demo = FakeHomeAssistant()
+        val haExtras = object : HaBackend by demo {
+            override suspend fun get(path: String): String = when {
+                path.contains("print_history") -> """{"files":[{"filename":"Benchy.3mf","path":"${printer.serial}/prints/cache/Benchy.3mf","size":${archive.size},"modified":"2026-12-01T10:00"}]}"""
+                else -> demo.get(path)
+            }
+            override suspend fun bytes(path: String): ByteArray = if (path.endsWith(".3mf")) archive else demo.bytes(path)
+        }
+        val extrasField = Repo::class.java.getDeclaredField("extras").apply { isAccessible = true }
+        val origExtras = extrasField.get(Repo)
+        restorePrintSettings = { extrasField.set(Repo, origExtras) }
+        extrasField.set(Repo, haExtras)
+        val running = variant(set = arrayOf(
+            "sensor.print_status" to entity("running"),
+            "sensor.subtask_name" to entity("Benchy"),
+            "sensor.gcode_file" to entity("Metadata/plate_1.gcode"),
+        ))
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { JobDetailsScreen(running) } } }
+        compose.waitUntil(5000) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText("View 3D").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("View 3D").performClick()
+        compose.waitUntil(5000) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText("No 3D").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("2D Photo").assertDoesNotExist()
+    }
+
     @Test fun jobDetailsControlsShareCostSettingsAndHaCacheWorkCleanly() {
         val archive = test3mfWithCube(includeModel = true)
         val sliceXml = """<config><plate><metadata key="index" value="1"/><metadata key="weight" value="25.0"/><metadata key="length" value="8000"/><object identify_id="1" name="Part1"/><object identify_id="2" name="Part2"/></plate></config>"""
