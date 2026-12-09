@@ -107,27 +107,26 @@ fun mergeReport(old: JsonObject, msg: JsonObject): JsonObject {
     if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
     val units = print.o("ams")?.get("ams") as? JsonArray ?: return merged
     val oldUnits = old.o("print")?.o("ams")?.get("ams") as? JsonArray ?: return merged
-    val mergedPrint = merged.o("print") ?: return merged
-    val mergedAms = mergedPrint.o("ams") ?: return merged
     val list = mergeById(oldUnits, units) { prev, unit ->
-        val trays = unit["tray"] as? JsonArray
-        val prevTrays = prev["tray"] as? JsonArray
         val u = deepMerge(prev, unit)
-        if (trays == null || prevTrays == null) u
+        val prevTrays = prev["tray"] as? JsonArray ?: return@mergeById u
+        val trays = unit["tray"] as? JsonArray ?: return@mergeById u
         // A tray named by its id alone (or id and state) was emptied: its old filament must not survive.
-        else JsonObject(u + ("tray" to mergeById(prevTrays, trays) { pt, t -> if (t.keys.all { it == "id" || it == "state" }) t else deepMerge(pt, t) }))
+        JsonObject(u + ("tray" to mergeById(prevTrays, trays) { pt, t -> if (t.keys.all { it == "id" || it == "state" }) t else deepMerge(pt, t) }))
     }
-    return JsonObject(merged + ("print" to JsonObject(mergedPrint + ("ams" to JsonObject(mergedAms + ("ams" to list))))))
+    // The message had print.ams.ams, so the merged report has them too.
+    val mergedPrint = merged.getValue("print").jsonObject
+    return JsonObject(merged + ("print" to JsonObject(mergedPrint + ("ams" to JsonObject(mergedPrint.getValue("ams").jsonObject + ("ams" to list))))))
 }
 
 /** [old] with each entry of [new] merged into the one with its id, or added after them. Entries without an id are left out. */
 private fun mergeById(old: JsonArray, new: JsonArray, merge: (JsonObject, JsonObject) -> JsonObject): JsonArray {
     val byId = LinkedHashMap<Int, JsonObject>()
-    old.forEach { el -> (el as? JsonObject)?.let { o -> o.int("id")?.let { byId[it] = o } } }
-    new.forEach { el ->
-        val n = el as? JsonObject ?: return@forEach
-        val id = n.int("id") ?: return@forEach
-        byId[id] = byId[id]?.let { merge(it, n) } ?: n
+    for (o in old.filterIsInstance<JsonObject>()) byId[o.int("id") ?: continue] = o
+    for (n in new.filterIsInstance<JsonObject>()) {
+        val id = n.int("id") ?: continue
+        val prev = byId[id]
+        byId[id] = if (prev != null) merge(prev, n) else n
     }
     return JsonArray(byId.values.toList())
 }
@@ -426,7 +425,8 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             val drySetting = a.o("dry_setting")
             val status = listOfNotNull(a.str("drying_status"), a.str("_dry_status"), a.str("dry_status")).firstOrNull { it.isNotBlank() }?.lowercase()
             val isDrying = when {
-                dryTime != null || infoCode in 1..3 -> (dryTime ?: 0.0) > 0.0 || infoCode in 1..3
+                infoCode in 1..3 -> true
+                dryTime != null -> dryTime > 0.0
                 a["is_drying"] != null || status != null -> a.flag("is_drying") == true || status in DRYING_STATUS_ACTIVE || status?.toDoubleOrNull()?.toInt() in 1..3
                 else -> null // a setting alone doesn't say whether it is drying: unknown must not read as "off"
             }

@@ -690,6 +690,16 @@ class LanBoundaryTest {
         assertNull(trays(units(emptied)[0])[0].s("tray_color"))
         assertEquals("PETG", trays(units(emptied)[0])[1].s("tray_type"))
 
+        // A unit that had no trays takes the delta's; ids are matched whatever junk the old list held.
+        val noTrays = full("""["raw",{"temp":"1"},{"id":"0","humidity":"3"}]""")
+        val firstTrays = mergeReport(noTrays, delta("""[{"id":"0","tray":[{"id":"2","tray_type":"PLA"}]}]"""))
+        assertEquals(listOf("0"), units(firstTrays).map { it.s("id") })
+        assertEquals("3", units(firstTrays)[0].s("humidity"))
+        assertEquals("PLA", trays(units(firstTrays)[0]).single().s("tray_type"))
+        // Trays without an id, or that aren't objects, are passed over too.
+        val junkTrays = mergeReport(initial, delta("""[{"id":"0","tray":["raw",{"tray_type":"ASA"}]}]"""))
+        assertEquals(listOf("PLA", "PETG"), trays(units(junkTrays)[0]).map { it.s("tray_type") })
+
         // A unit first heard of in a delta is added after the known ones; an empty list changes nothing.
         assertEquals(listOf("0", "128", "1"), units(mergeReport(initial, delta("""[{"id":"1","temp":"25.0"}]"""))).map { it.s("id") })
         assertEquals(units(initial), units(mergeReport(initial, delta("[]"))))
@@ -766,6 +776,10 @@ class LanBoundaryTest {
         assertEquals("on", infoHexActive.first { it.first.key == "drying" }.second.state)
         assertEquals("0.0", infoHexActive.first { it.first.key == "remaining_drying_time" }.second.state)
         assertEquals("60.0", infoHexActive.first { it.first.key == "drying_target_temp" }.second.state)
+        // The stage alone, with no timer, says so too
+        val stageOnly = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"0x0020","tray":[]}]}}}""")
+        assertEquals("on", stageOnly.first { it.first.key == "drying" }.second.state)
+        assertFalse(stageOnly.any { it.first.key == "remaining_drying_time" })
         // The live timer wins over remain_time and the configured duration
         val liveOverLegacy = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_time":90,"remain_time":180,"dry_setting":{"dry_temperature":55,"dry_duration":6},"tray":[]}]}}}""")
         assertEquals("1.5", liveOverLegacy.first { it.first.key == "remaining_drying_time" }.second.state)
