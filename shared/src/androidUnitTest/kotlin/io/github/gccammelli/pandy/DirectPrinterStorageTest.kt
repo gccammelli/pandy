@@ -200,6 +200,16 @@ class DirectPrinterStorageTest {
         override fun close() = Unit
     }
 
+    /** A printer that keeps reporting the running job, so a missed file is looked for again. */
+    private fun repeatingLink(task: String) = object : LanLink {
+        override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+            onConnected()
+            while (true) { onMessage("""{"print":{"command":"push_status","subtask_name":"$task","gcode_state":"RUNNING"}}"""); delay(20) }
+        }
+        override fun publish(payload: String) = Unit
+        override fun close() = Unit
+    }
+
     private fun zipOf(marker: Byte) = ByteArrayOutputStream().apply {
         ZipOutputStream(this).use { z -> z.putNextEntry(ZipEntry("Metadata/plate_1.png")); z.write(byteArrayOf(marker)); z.closeEntry() }
     }.toByteArray()
@@ -258,6 +268,34 @@ class DirectPrinterStorageTest {
             }
         }
     }.toByteArray()
+
+    @Test fun loadJobMeshReadsAFileFoundOnALaterLook() = runBlocking<Unit> {
+        // The printer can be too busy to list its files as a print starts: the first look misses, a retry finds the 3MF.
+        val bytes = meshArchive()
+        val present = java.util.concurrent.atomic.AtomicBoolean(false)
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) =
+                if (dir == "/cache" && present.get()) listOf(FileEntry("bracket.3mf", bytes.size.toLong(), "2026-12-01T10:00", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int) =
+                bytes.copyOfRange(offset.toInt(), if (length < 0) bytes.size else (offset + length).toInt().coerceAtMost(bytes.size))
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = Unit
+        }
+        val printer = DirectPrinter(LanConfig("192.0.2.1", "SN-LATE", "code", "X1C"), true, { repeatingLink("bracket") }, { storage }, jobRetryMs = 50)
+        try {
+            printer.printers()
+            withTimeout(3000) { while (!printer.printers().first().ids.containsKey("image.cover_image")) delay(10) }
+            // Not found yet, and still being looked for: that is no "this job has no model".
+            assertNull(printer.loadJobMesh(1))
+            assertFalse(printer.jobMeshUnavailable)
+            present.set(true)
+            val mesh = withTimeout(3000) { var m = printer.loadJobMesh(1); while (m == null) { delay(10); m = printer.loadJobMesh(1) }; m }
+            assertEquals(mesh, printer.currentMesh)
+            assertFalse(printer.jobMeshUnavailable)
+            // Later looks at the same file keep the mesh.
+            delay(150)
+            assertEquals(mesh, printer.currentMesh)
+        } finally { printer.stop() }
+    }
 
     @Test fun loadJobMeshCachesHitsAndMissesAndChecksSizeBeforeReading() = runBlocking<Unit> {
         // 1. Valid archive loads mesh lazily and caches the parsed mesh on repeat calls
@@ -340,8 +378,16 @@ class DirectPrinterStorageTest {
             assertFalse(noFilePrinter.jobMeshUnavailable)
             noFilePrinter.printers()
             withTimeout(3000) { while (!noFilePrinter.printers().first().ids.containsKey("image.cover_image")) delay(10) }
+            // One look found no file, and two more will follow: not "no model" yet.
             assertNull(noFilePrinter.loadJobMesh(1))
-            assertTrue(noFilePrinter.jobMeshUnavailable)
+            assertFalse(noFilePrinter.jobMeshUnavailable)
         } finally { noFilePrinter.stop() }
+        // Once every look has ended without a file, the job has no model.
+        val gaveUp = DirectPrinter(LanConfig("192.0.2.1", "SN-GONE", "code", "X1C"), true, { repeatingLink("missing") }, { emptyStorage }, jobRetryMs = 20)
+        try {
+            gaveUp.printers()
+            withTimeout(5000) { while (!(gaveUp.loadJobMesh(1) == null && gaveUp.jobMeshUnavailable)) delay(20) }
+            assertNull(gaveUp.currentMesh)
+        } finally { gaveUp.stop() }
     }
 }

@@ -56,7 +56,7 @@ import io.github.gccammelli.pandy.activePlate
 import io.github.gccammelli.pandy.activeSpool
 import io.github.gccammelli.pandy.button
 import io.github.gccammelli.pandy.printHistory
-import io.github.gccammelli.pandy.readPreviewMeshes
+import io.github.gccammelli.pandy.readPreviewMesh
 import io.github.gccammelli.pandy.setSpeed
 import io.github.gccammelli.pandy.slicePlateInfo
 import kotlinx.coroutines.Dispatchers
@@ -169,8 +169,7 @@ internal suspend fun loadJobPreviewMesh(
     if (haExtras == null || modelPath == null) return@withContext null
     runCatching {
         val modelBytes = haExtras.bytes("/api/bambu_lab/file_cache/$modelPath")
-        val meshes = readPreviewMeshes(modelBytes)
-        plate?.let { meshes[it] } ?: meshes.values.firstOrNull()
+        readPreviewMesh(modelBytes, plate)
     }.getOrNull()
 }
 
@@ -227,9 +226,17 @@ fun JobDetailsScreen(p: Printer) {
         if (found != null) {
             meshState = MeshLoadState.Ready(found)
         } else {
-            meshState = MeshLoadState.Unavailable
+            // "No 3D" only once the printer's file was read and has no model, or was looked for to the end. While it is
+            // still being looked for (a print that just started, a busy printer), the button stays for a later tap.
+            val pending = direct != null && !direct.jobMeshUnavailable && extraJobData?.modelPath == null
+            meshState = if (pending) MeshLoadState.Idle else MeshLoadState.Unavailable
             show3d = false
         }
+    }
+    // A later look that finds the job's file replaces the miss: offer the 3D view again.
+    val directHasNoMesh = direct?.jobMeshUnavailable == true
+    LaunchedEffect(directHasNoMesh) {
+        if (direct != null && !directHasNoMesh && meshState is MeshLoadState.Unavailable && extraJobData?.modelPath == null) meshState = MeshLoadState.Idle
     }
 
     val mesh = (meshState as? MeshLoadState.Ready)?.mesh ?: p.mesh

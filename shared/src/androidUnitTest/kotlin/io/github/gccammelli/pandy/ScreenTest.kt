@@ -4517,6 +4517,48 @@ class ScreenTest {
         assertEquals(listsBeforeOpen, listCalls.get())
     }
 
+    @Test fun jobDetailsKeepsView3dWhileThePrintersFileIsStillBeingLookedFor() {
+        // Just connected: no status yet, so the job's file hasn't been looked for. A tap must not end in "No 3D".
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        }
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = Unit
+        }
+        val direct = DirectPrinter(LanConfig("192.0.2.11", printer.serial, "code", "P1S"), true, { link }, { storage })
+        val directField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val extrasField = Repo::class.java.getDeclaredField("extras").apply { isAccessible = true }
+        val origDirect = directField.get(Repo)
+        val origExtras = extrasField.get(Repo)
+        restorePrintSettings = {
+            direct.stop()
+            directField.set(Repo, origDirect)
+            extrasField.set(Repo, origExtras)
+        }
+        directField.set(Repo, direct)
+        extrasField.set(Repo, direct)
+        val running = variant(set = arrayOf(
+            "sensor.print_status" to entity("running"),
+            "sensor.subtask_name" to entity("SlicedPart"),
+            "sensor.gcode_file" to entity("Metadata/plate_1.gcode"),
+        ))
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { JobDetailsScreen(running) } } }
+        compose.waitForIdle()
+        compose.onNodeWithText("View 3D").performClick()
+        compose.waitUntil(5000) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText("View 3D").fetchSemanticsNodes().isNotEmpty() || compose.onAllNodesWithText("No 3D").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(false, direct.jobMeshUnavailable)
+        compose.onNodeWithText("View 3D").assertExists()
+        compose.onNodeWithText("No 3D").assertDoesNotExist()
+        compose.onNodeWithText("2D Photo").assertDoesNotExist()
+    }
+
     @Test fun jobDetailsControlsShareCostSettingsAndHaCacheWorkCleanly() {
         val archive = test3mfWithCube(includeModel = true)
         val sliceXml = """<config><plate><metadata key="index" value="1"/><metadata key="weight" value="25.0"/><metadata key="length" value="8000"/><object identify_id="1" name="Part1"/><object identify_id="2" name="Part2"/></plate></config>"""

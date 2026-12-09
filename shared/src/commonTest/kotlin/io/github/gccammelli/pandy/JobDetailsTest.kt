@@ -265,7 +265,18 @@ class JobDetailsTest {
         assertNotNull(mesh)
         assertEquals(1, mesh.triangles.size)
 
-        // Fallback when plate is null or not found in meshes, and missing component path is skipped cleanly
+        // With several plates, an unknown or missing plate number shows no model rather than another plate's.
+        assertEquals(mesh, pickPlateMesh(mapOf(1 to mesh, 2 to mesh), 2, 2))
+        assertNull(pickPlateMesh(mapOf(1 to mesh, 2 to mesh), null, 2))
+        assertNull(pickPlateMesh(mapOf(1 to mesh, 2 to mesh), 99, 2))
+        // Also when only one of the plates has anything to draw: it is still another plate's model.
+        assertNull(pickPlateMesh(mapOf(1 to mesh), 2, 2))
+        assertNull(pickPlateMesh(mapOf(1 to mesh), null, 2))
+        assertEquals(mesh, pickPlateMesh(mapOf(1 to mesh), 99, 1))
+        assertEquals(mesh, pickPlateMesh(mapOf(1 to mesh), null, 0))
+        assertNull(pickPlateMesh(emptyMap(), 1, 1))
+        assertEquals(mesh, readPreviewMesh(archive, 2))
+        // A file with one plate is that plate, whatever number is asked for; a missing component path is skipped cleanly
         val fallbackMesh = readPreviewMesh(archive.size.toLong(), plate = null) { o, l ->
             archive.copyOfRange(o.toInt(), (o.toInt() + l).coerceAtMost(archive.size))
         }

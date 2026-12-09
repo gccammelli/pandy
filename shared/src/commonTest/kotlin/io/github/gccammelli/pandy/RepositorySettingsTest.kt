@@ -66,7 +66,10 @@ class RepositorySettingsTest {
         assertEquals(24.0, Repo.spoolPricePerKg(spool))
         settings["spool_price_${spool.entityId}"] = "bad"; assertEquals(24.0, Repo.spoolPricePerKg(spool))
         settings["spool_price_${spool.entityId}"] = "-2"; assertEquals(24.0, Repo.spoolPricePerKg(spool))
+        // The spool's own price is apart from the default, so the price sheet can't save the default as an override.
+        assertNull(Repo.spoolPriceOverride(spool)); assertNull(Repo.spoolPriceOverride(null))
         Repo.setSpoolPricePerKg(spool.entityId, 30.0); assertEquals(30.0, Repo.spoolPricePerKg(spool))
+        assertEquals(30.0, Repo.spoolPriceOverride(spool))
         Repo.setSpoolPricePerKg(spool.entityId, 0.0); assertEquals(24.0, Repo.spoolPricePerKg(spool))
         assertEquals(24.0, Repo.spoolPricePerKg(spool.copy(entityId = "")))
         assertEquals(24.0, Repo.spoolPricePerKg(null))

@@ -620,31 +620,30 @@ class DirectPrinter(
     // ---------- The printer's storage (FTPS) ----------
 
     private val storage by lazy { storageFactory(config) }
-    private var job: LanJob? = null
-    private var meshLoadedKey: String? = null
-    private var cachedMesh: PreviewMesh? = null
-    val currentMesh: PreviewMesh? get() = cachedMesh?.takeIf { job?.key == meshLoadedKey }
-    val jobMeshUnavailable: Boolean get() = job != null && job?.key == meshLoadedKey && cachedMesh == null
+    // Written by the job lookup and the mesh reader on background threads, read by the screens.
+    @kotlin.concurrent.Volatile private var job: LanJob? = null
+    /** The mesh read from the job's file, or that it has none. Kept while later looks find the same file; a file found later is read afresh. */
+    private class JobMesh(val key: String, val path: String?, val size: Long, val mesh: PreviewMesh?) {
+        fun of(j: LanJob?) = j != null && j.key == key && j.path == path && j.size == size
+    }
+    @kotlin.concurrent.Volatile private var jobMesh: JobMesh? = null
+    val currentMesh: PreviewMesh? get() = jobMesh?.takeIf { it.of(job) }?.mesh
+    /** The job has no 3D model to show: its file was read and has none, or the looks for the file have ended without one. */
+    val jobMeshUnavailable: Boolean get() = jobMesh?.let { it.of(job) && it.mesh == null && (it.path != null || jobMisses >= JOB_LOOKUPS) } == true
     private var jobLoading: String? = null
     private var jobMissAt = 0L
-    private var jobMisses = 0
+    @kotlin.concurrent.Volatile private var jobMisses = 0
     private var jobState: String? = null
 
     /** Lazily reads and parses the active job's 3D preview geometry off the main thread, caching hits and misses. */
     suspend fun loadJobMesh(plate: Int?): PreviewMesh? {
         val j = job ?: return null
-        if (j.key == meshLoadedKey) return cachedMesh
+        jobMesh?.takeIf { it.of(j) }?.let { return it.mesh }
         val p = j.path
-        if (p == null || j.size <= 0L || j.size > MAX_PREVIEW_3MF_BYTES) {
-            meshLoadedKey = j.key
-            cachedMesh = null
-            return null
-        }
-        val parsed = kotlinx.coroutines.withContext(Dispatchers.Default) {
+        val parsed = if (p == null || j.size <= 0L || j.size > MAX_PREVIEW_3MF_BYTES) null else kotlinx.coroutines.withContext(Dispatchers.Default) {
             runCatching { readPreviewMesh(j.size, plate) { o, l -> storage.read(p, o, l) } }.getOrNull()
         }
-        meshLoadedKey = j.key
-        cachedMesh = parsed
+        jobMesh = JobMesh(j.key, p, j.size, parsed)
         return parsed
     }
 

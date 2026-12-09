@@ -334,9 +334,20 @@ suspend fun readPreviewMesh(totalSize: Long, plate: Int?, fetch: suspend (offset
     componentPaths(model3d).forEach { path ->
         entry(Regex.escape(path))?.let { modelSources[path] = xmlObjects(it) }
     }
-    val meshes = previewMeshes(model3d, modelSources, plateObjectIds(modelSettings), objectExtruders(modelSettings))
-    return (plate?.let { meshes[it] } ?: meshes.values.firstOrNull())
+    val plates = plateObjectIds(modelSettings)
+    return pickPlateMesh(previewMeshes(model3d, modelSources, plates, objectExtruders(modelSettings)), plate, plates.size)
 }
+
+/** The same from a 3MF already in memory. */
+suspend fun readPreviewMesh(data: ByteArray, plate: Int?): PreviewMesh? =
+    readPreviewMesh(data.size.toLong(), plate) { o, l -> data.copyOfRange(o.toInt().coerceIn(0, data.size), (o + l).coerceIn(0L, data.size.toLong()).toInt()) }
+
+/**
+ * The plate's mesh. Without a plate number that names one, only a file with a single plate ([plates] of them have
+ * parts) is unambiguous: another plate's model is never shown as this print.
+ */
+internal fun pickPlateMesh(meshes: Map<Int, PreviewMesh>, plate: Int?, plates: Int): PreviewMesh? =
+    plate?.let { meshes[it] } ?: meshes.values.singleOrNull()?.takeIf { plates <= 1 }
 
 internal const val MAX_PREVIEW_3MF_BYTES = 16L * 1024 * 1024
 private const val MAX_PREVIEW_TRIANGLES = 20_000

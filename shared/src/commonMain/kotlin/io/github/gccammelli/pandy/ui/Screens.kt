@@ -357,7 +357,7 @@ fun FilamentScreen(p: Printer) {
         }
     }
     priceSpool?.let { s ->
-        var text by remember(s.entityId) { mutableStateOf(Repo.spoolPricePerKg(s)?.toString().orEmpty()) }
+        var text by remember(s.entityId) { mutableStateOf(Repo.spoolPriceOverride(s)?.toString().orEmpty()) }
         Sheet({ priceSpool = null }, "Spool price (${Repo.filamentCurrency}/kg)", centeredTitle = true, confirm = "Save", onConfirm = {
             Repo.setSpoolPricePerKg(s.entityId, text.trim().replace(',', '.').toDoubleOrNull())
             priceSpool = null
