@@ -58,6 +58,22 @@ class StudioLogicTest {
         assertTrue(empty.options.isEmpty()); assertTrue(empty.layout.process.isEmpty() && empty.layout.filament.isEmpty())
     }
 
+    @Test fun theSchemaReadsBackTextsWhoseUtf8BytesCameAsOneCharacterEach() {
+        // What the engines shipped so far carry: "°" as "Â°", "mm²" as "mmÂ²", "∆" as "â\u0088\u0086".
+        val files = mapOf("pandy/schema.json" to """{
+            "angle":{"type":"coFloat","label":"Threshold angle","sidetext":"\u00c2\u00b0","tooltip":"Below 30\u00c2\u00b0 it needs support"},
+            "temp":{"type":"coInt","sidetext":"\u00c2\u00b0C","full_label":"Nozzle \u00c2\u00b0C","category":"Temp \u00e2\u0088\u0086"},
+            "area":{"type":"coFloat","sidetext":"mm\u00c2\u00b2 or %"},
+            "good":{"type":"coFloat","sidetext":"\u00b0","label":"Caf\u00e9 \u2206","tooltip":"plain","category":"\u2206T"}
+        }""")
+        val s = Schema.load { files[it] }
+        assertEquals("°", s["angle"]!!.sidetext); assertEquals("Below 30° it needs support", s["angle"]!!.tooltip); assertEquals("Threshold angle", s["angle"]!!.label)
+        assertEquals("°C", s["temp"]!!.sidetext); assertEquals("Nozzle °C", s["temp"]!!.full_label); assertEquals("Temp ∆", s["temp"]!!.category); assertNull(s["temp"]!!.label)
+        assertEquals("mm² or %", s["area"]!!.sidetext)
+        // Text that is already right stays: a lone "°" or "é" is no UTF-8 sequence, and "∆" is no byte.
+        assertEquals("°", s["good"]!!.sidetext); assertEquals("Café ∆", s["good"]!!.label); assertEquals("plain", s["good"]!!.tooltip); assertEquals("∆T", s["good"]!!.category)
+    }
+
     // ---------- Scene ----------
 
     @Test fun theBedComesFromThePrinterAreaAndFallsBackToTheDefault() {
