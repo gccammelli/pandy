@@ -90,44 +90,46 @@ fun modelName(code: String?, serial: String = ""): String = when {
 /** X1 and H2 cameras stream RTSP; P1 and A1 send JPEG frames. */
 fun rtspCamera(model: String) = model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
 
-/**
- * Merges a report into the last one: printers (P1, A1) send only what changed.
- * Objects merge; values and most arrays replace. For the `"ams"` array, full lists (where every entry carries
- * `"tray"`, or an empty array when all units are unplugged) replace removed units while keeping per-unit fields
- * merged by id in the reported order; partial delta entries merge by id while preserving omitted units and order.
- */
+/** Merges a report into the last one: printers (P1, A1) send only what changed. Objects merge; arrays and values replace. */
 fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + new.mapValues { (k, v) ->
     val o = old[k]
-    if (o is JsonObject && v is JsonObject) deepMerge(o, v)
-    else if (k == "ams" && o is JsonArray && v is JsonArray) mergeAmsArray(o, v)
-    else v
+    if (o is JsonObject && v is JsonObject) deepMerge(o, v) else v
 })
 
-private fun mergeAmsArray(old: JsonArray, new: JsonArray): JsonArray {
-    val newEntries = ArrayList<Pair<Int, JsonObject>>(new.size)
-    for (el in new) {
-        val o = el as? JsonObject ?: return new
-        val id = o.int("id") ?: return new
-        newEntries.add(id to o)
+/**
+ * Merges a printer message into the last report. A full status (`push_status` with `msg` 0 or absent, as the X1
+ * always sends) lists every AMS unit, so its list replaces the old one: unplugged units and fields the firmware
+ * stopped sending go. Anything else is a delta that names only what changed: its units and their trays merge by id.
+ */
+fun mergeReport(old: JsonObject, msg: JsonObject): JsonObject {
+    val merged = deepMerge(old, msg)
+    val print = msg.o("print") ?: return merged
+    if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
+    val units = print.o("ams")?.get("ams") as? JsonArray ?: return merged
+    val oldUnits = old.o("print")?.o("ams")?.get("ams") as? JsonArray ?: return merged
+    val mergedPrint = merged.o("print") ?: return merged
+    val mergedAms = mergedPrint.o("ams") ?: return merged
+    val list = mergeById(oldUnits, units) { prev, unit ->
+        val trays = unit["tray"] as? JsonArray
+        val prevTrays = prev["tray"] as? JsonArray
+        val u = deepMerge(prev, unit)
+        if (trays == null || prevTrays == null) u
+        // A tray named by its id alone (or id and state) was emptied: its old filament must not survive.
+        else JsonObject(u + ("tray" to mergeById(prevTrays, trays) { pt, t -> if (t.keys.all { it == "id" || it == "state" }) t else deepMerge(pt, t) }))
     }
-    val oldById = LinkedHashMap<Int, JsonObject>(old.size)
-    for (el in old) {
-        val o = el as? JsonObject ?: return new
-        val id = o.int("id") ?: return new
-        oldById[id] = o
+    return JsonObject(merged + ("print" to JsonObject(mergedPrint + ("ams" to JsonObject(mergedAms + ("ams" to list))))))
+}
+
+/** [old] with each entry of [new] merged into the one with its id, or added after them. Entries without an id are left out. */
+private fun mergeById(old: JsonArray, new: JsonArray, merge: (JsonObject, JsonObject) -> JsonObject): JsonArray {
+    val byId = LinkedHashMap<Int, JsonObject>()
+    old.forEach { el -> (el as? JsonObject)?.let { o -> o.int("id")?.let { byId[it] = o } } }
+    new.forEach { el ->
+        val n = el as? JsonObject ?: return@forEach
+        val id = n.int("id") ?: return@forEach
+        byId[id] = byId[id]?.let { merge(it, n) } ?: n
     }
-    if (newEntries.isEmpty()) return new
-    if (newEntries.all { it.second.containsKey("tray") }) {
-        return JsonArray(newEntries.map { (id, n) ->
-            val prev = oldById[id]
-            if (prev != null) deepMerge(prev, n) else n
-        })
-    }
-    for ((id, n) in newEntries) {
-        val prev = oldById[id]
-        oldById[id] = if (prev != null) deepMerge(prev, n) else n
-    }
-    return JsonArray(oldById.values.toList())
+    return JsonArray(byId.values.toList())
 }
 
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
@@ -390,7 +392,8 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             val name = it.str("name").orEmpty().lowercase()
             name == "ams/$ai" || name == "ams$ai" || name == "ams_f1/$ai" || name == "ams_f1_$ai" || name == "n3f/$ai" || name == "n3s/$ai" || name == "ams_${ai + 1}"
         }
-        val amsProduct = (amsModule?.str("product_name") ?: amsModule?.str("project_name") ?: amsModule?.str("name")).orEmpty()
+        // The first name the module really gives: a blank one must not hide the others.
+        val amsProduct = listOfNotNull(amsModule?.str("product_name"), amsModule?.str("project_name"), amsModule?.str("name")).firstOrNull { it.isNotBlank() }.orEmpty()
         val deviceModel = amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
         val isHt = deviceModel == "AMS HT"
         val htId = if (isHt) ai.takeIf { it >= 128 } ?: (128 + htFallback++) else ai
@@ -415,27 +418,25 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             }
         }
         if (deviceModel == "AMS 2 Pro" || deviceModel == "AMS HT") {
-            val rawStatus = (a.str("drying_status") ?: a.str("_dry_status"))?.lowercase()
-            val numStatus = a.int("_dry_status") ?: a.int("dry_status")
+            // What the firmware sends: dry_time (minutes left), dry_setting, and the drying stage in bits 4-7 of info
+            // (1 checking, 2 drying, 3 cooling). They decide alone when present: deltas merge, so an older field
+            // the firmware no longer repeats (is_drying, a status) must not keep the unit "drying".
             val infoCode = a.str("info")?.let { it.removePrefix("0x").removePrefix("0X").toLongOrNull(16) }?.let { ((it shr 4) and 0xFL).toInt() }
-            val dryTime = a.dbl("dry_time")
+            val dryTime = a.dbl("dry_time")?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) // below zero is no timer: idle
             val drySetting = a.o("dry_setting")
-            val hasDrying = a["is_drying"] != null || rawStatus != null || numStatus != null || dryTime != null || drySetting != null || infoCode in 1..3
-            val isDrying = (dryTime ?: 0.0) > 0.0 ||
-                a.flag("is_drying") == true ||
-                rawStatus in DRYING_STATUS_ACTIVE ||
-                numStatus in 1..3 ||
-                infoCode in 1..3
-            if (hasDrying) {
+            val status = listOfNotNull(a.str("drying_status"), a.str("_dry_status"), a.str("dry_status")).firstOrNull { it.isNotBlank() }?.lowercase()
+            val isDrying = when {
+                dryTime != null || infoCode in 1..3 -> (dryTime ?: 0.0) > 0.0 || infoCode in 1..3
+                a["is_drying"] != null || status != null -> a.flag("is_drying") == true || status in DRYING_STATUS_ACTIVE || status?.toDoubleOrNull()?.toInt() in 1..3
+                else -> null // a setting alone doesn't say whether it is drying: unknown must not read as "off"
+            }
+            if (isDrying != null) {
                 add("binary_sensor", "drying", if (isDrying) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_drying", deviceModel = deviceModel)
             }
-            val remainMins = dryTime?.takeIf { it > 0.0 || !isDrying }
-                ?: (if (isDrying) drySetting?.dbl("dry_duration")?.times(60.0) else null)
-                ?: a.dbl("remain_time")
-            remainMins?.let { add("sensor", "remaining_drying_time", it / 60.0, device = dev, uid = "AMS_${amsIndex + 1}_remaining_drying_time", deviceModel = deviceModel) }
-            val targetTemp = drySetting?.dbl("dry_temperature")?.takeIf { it > 0.0 || !isDrying }
-                ?: a.dbl("target_temp")
-                ?: a.dbl("drying_temp")
+            (dryTime ?: a.dbl("remain_time"))?.let { add("sensor", "remaining_drying_time", it / 60.0, device = dev, uid = "AMS_${amsIndex + 1}_remaining_drying_time", deviceModel = deviceModel) }
+            // An idle unit reports -1 for its setting: no target, whatever an older field still says.
+            val setTemp = drySetting?.dbl("dry_temperature")
+            val targetTemp = if (setTemp != null && setTemp < 0.0) 0.0 else setTemp?.takeIf { it > 0.0 } ?: a.dbl("target_temp") ?: a.dbl("drying_temp") ?: setTemp
             targetTemp?.let { add("sensor", "drying_target_temp", it, device = dev, uid = "AMS_${amsIndex + 1}_drying_target_temp", deviceModel = deviceModel) }
         }
         (0 until if (deviceModel == "AMS HT") 1 else 4).forEach { ti ->
@@ -882,7 +883,7 @@ class DirectPrinter(
                     }) { text ->
                         val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
                         if (msg.o("print") == null && msg.o("info") == null) return@run
-                        report = deepMerge(report, msg)
+                        report = mergeReport(report, msg)
                         lastReport = Clock.System.now().toEpochMilliseconds()
                         if (msg.o("print")?.str("command") == "push_status") { first.complete(Unit); checkJob() }
                         onReport?.invoke()

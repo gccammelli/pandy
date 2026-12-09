@@ -658,57 +658,68 @@ class LanBoundaryTest {
         assertNull(fallbackNozzles["ams2"])
     }
 
-    @Test fun deepMergeMergesAmsByIdAcrossDeltasUnplugsMissingIdsAndOrdering() {
-        fun amsList(r: JsonObject) = (r.o("print")?.o("ams")?.a("ams") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+    @Test fun deltasMergeAmsUnitsAndTraysByIdWhileFullReportsReplaceThem() {
+        fun units(r: JsonObject) = (r.o("print")?.o("ams")?.a("ams") ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+        fun trays(u: JsonObject) = u.a("tray").orEmpty().mapNotNull { it as? JsonObject }
+        fun delta(ams: String) = obj("""{"print":{"command":"push_status","msg":1,"ams":{"ams":$ams}}}""")
+        fun full(ams: String, msg: String = "\"msg\":0,") = obj("""{"print":{"command":"push_status",$msg"ams":{"ams":$ams}}}""")
 
-        val initial = obj("""{"print":{"ams":{"ams":[
-            {"id":"0","model":"AMS 2 Pro","dry_setting":{"dry_temperature":55,"dry_duration":6},"tray":[{"id":0,"tray_type":"PLA"}]},
-            {"id":"1","model":"AMS","temp":28.0,"tray":[{"id":0,"tray_type":"PETG"}]}
-        ]}}}""")
+        val initial = full("""[
+            {"id":"0","model":"AMS 2 Pro","dry_time":180,"dry_setting":{"dry_temperature":55,"dry_duration":6},
+             "tray":[{"id":"0","tray_type":"PLA","tray_color":"FF0000FF"},{"id":"1","tray_type":"PETG"}]},
+            {"id":"128","temp":"28.0","tray":[{"id":"0","tray_type":"ABS"}]}
+        ]""")
 
-        // 1. Delta omitting unit 0 preserves unit 0, merges unit 1 fields, and keeps [0, 1] order
-        val deltaOmit = obj("""{"print":{"ams":{"ams":[{"id":"1","humidity":2}]}}}""")
-        val afterDeltaOmit = deepMerge(initial, deltaOmit)
-        val deltaList = amsList(afterDeltaOmit)
-        assertEquals(listOf("0", "1"), deltaList.map { it.s("id") })
-        assertEquals("55", deltaList[0].o("dry_setting")?.s("dry_temperature"))
-        assertEquals("28.0", deltaList[1].s("temp"))
-        assertEquals("2", deltaList[1].s("humidity"))
+        // A delta names only what changed: the other unit, and the fields and trays it leaves out, stay.
+        val humid = mergeReport(initial, delta("""[{"id":"128","humidity":"2"}]"""))
+        assertEquals(listOf("0", "128"), units(humid).map { it.s("id") })
+        assertEquals("28.0", units(humid)[1].s("temp"))
+        assertEquals("2", units(humid)[1].s("humidity"))
+        assertEquals("ABS", trays(units(humid)[1]).single().s("tray_type"))
 
-        // Delta adding a brand-new unit appends it at the end while keeping existing order
-        val deltaNewUnit = obj("""{"print":{"ams":{"ams":[{"id":"128","temp":45.0}]}}}""")
-        val afterDeltaNew = deepMerge(afterDeltaOmit, deltaNewUnit)
-        assertEquals(listOf("0", "1", "128"), amsList(afterDeltaNew).map { it.s("id") })
+        // A spool change carries the unit's "tray": it is still a delta, so the other unit and the other trays stay.
+        val spool = mergeReport(initial, delta("""[{"id":"0","tray":[{"id":"1","tray_type":"TPU"}]}]"""))
+        assertEquals(listOf("0", "128"), units(spool).map { it.s("id") })
+        assertEquals(listOf("PLA", "TPU"), trays(units(spool)[0]).map { it.s("tray_type") })
+        assertEquals("FF0000FF", trays(units(spool)[0])[0].s("tray_color"))
+        assertEquals("55", units(spool)[0].o("dry_setting")?.s("dry_temperature"))
 
-        // 2. Full status report drops unplugged unit 1 while preserving unit 0's prior fields and adds new unit 2
-        val fullAfterUnplug = obj("""{"print":{"ams":{"ams":[
-            {"id":"2","model":"AMS","tray":[]},
-            {"id":"0","temp":31.5,"tray":[{"id":0,"tray_type":"PLA"}]}
-        ]}}}""")
-        val afterUnplug = deepMerge(afterDeltaOmit, fullAfterUnplug)
-        val unplugList = amsList(afterUnplug)
-        // 3. Unit ordering in full reports follows the firmware's reported order [2, 0]
-        assertEquals(listOf("2", "0"), unplugList.map { it.s("id") })
-        assertEquals("55", unplugList[1].o("dry_setting")?.s("dry_temperature"))
-        assertEquals("31.5", unplugList[1].s("temp"))
+        // A tray named by its id (and state) alone was emptied: nothing of its old spool is kept.
+        val emptied = mergeReport(initial, delta("""[{"id":"0","tray":[{"id":"0","state":9}]}]"""))
+        assertNull(trays(units(emptied)[0])[0].s("tray_type"))
+        assertNull(trays(units(emptied)[0])[0].s("tray_color"))
+        assertEquals("PETG", trays(units(emptied)[0])[1].s("tray_type"))
 
-        // Empty full array drops all unplugged units
-        val emptyFull = obj("""{"print":{"ams":{"ams":[]}}}""")
-        assertEquals(emptyList(), amsList(deepMerge(initial, emptyFull)))
+        // A unit first heard of in a delta is added after the known ones; an empty list changes nothing.
+        assertEquals(listOf("0", "128", "1"), units(mergeReport(initial, delta("""[{"id":"1","temp":"25.0"}]"""))).map { it.s("id") })
+        assertEquals(units(initial), units(mergeReport(initial, delta("[]"))))
+        // Entries without an id, or that aren't objects, are passed over rather than wiping what is known.
+        assertEquals(units(initial), units(mergeReport(initial, delta("""[{"temp":"25.0"},"raw",null]"""))))
+        // A command's answer is no full status either.
+        val answer = obj("""{"print":{"command":"ams_filament_setting","ams":{"ams":[{"id":"128","humidity":"4"}]}}}""")
+        assertEquals(listOf("0", "128"), units(mergeReport(initial, answer)).map { it.s("id") })
 
-        // 4. Entries without an id, non-object entries, or non-array values replace cleanly rather than failing
-        val noIdNew = obj("""{"print":{"ams":{"ams":[{"temp":25.0}]}}}""")
-        assertEquals(noIdNew, deepMerge(initial, noIdNew))
-        val nonObjNew = obj("""{"print":{"ams":{"ams":["raw"]}}}""")
-        assertEquals(nonObjNew, deepMerge(initial, nonObjNew))
-        val noIdOld = obj("""{"print":{"ams":{"ams":[{"temp":22.0}]}}}""")
-        assertEquals(deltaOmit, deepMerge(noIdOld, deltaOmit))
-        val nonObjOld = obj("""{"print":{"ams":{"ams":["raw"]}}}""")
-        assertEquals(deltaOmit, deepMerge(nonObjOld, deltaOmit))
-        val nonArrayNew = obj("""{"print":{"ams":{"ams":null}}}""")
-        assertEquals(nonArrayNew, deepMerge(initial, nonArrayNew))
-        val nonArrayOld = obj("""{"print":{"ams":{"ams":null}}}""")
-        assertEquals(deltaOmit, deepMerge(nonArrayOld, deltaOmit))
+        // A full status lists every unit, in the firmware's order: an unplugged unit goes, and so does every field
+        // the firmware stopped sending (drying must not stay on, a swapped unit must not inherit the old one's).
+        val fullAfter = mergeReport(humid, full("""[{"id":"1","tray":[]},{"id":"0","temp":"31.5","tray":[{"id":"0","tray_type":"PLA"}]}]"""))
+        assertEquals(listOf("1", "0"), units(fullAfter).map { it.s("id") })
+        assertNull(units(fullAfter)[1].s("dry_time"))
+        assertNull(units(fullAfter)[1].o("dry_setting"))
+        assertEquals(1, trays(units(fullAfter)[1]).size)
+        // The X1 sends no "msg" at all: its statuses are full. A unit without "tray" in one is still that unit, whole.
+        val x1 = mergeReport(initial, full("""[{"id":"0","humidity":"3"}]""", msg = ""))
+        assertEquals(listOf("0"), units(x1).map { it.s("id") })
+        assertNull(units(x1)[0].a("tray"))
+        assertEquals(emptyList(), units(mergeReport(initial, full("[]"))))
+
+        // Without a list to merge into, or when the new value is no list, the new value stands.
+        assertEquals(listOf("128"), units(mergeReport(obj("""{"print":{"ams":{"ams":null}}}"""), delta("""[{"id":"128","humidity":"2"}]"""))).map { it.s("id") })
+        assertEquals(listOf("128"), units(mergeReport(obj("{}"), delta("""[{"id":"128","humidity":"2"}]"""))).map { it.s("id") })
+        val nonArray = obj("""{"print":{"command":"push_status","msg":1,"ams":{"ams":null}}}""")
+        assertEquals(nonArray.o("print")?.o("ams"), mergeReport(initial, nonArray).o("print")?.o("ams"))
+        // Anything that is not a print report merges as before.
+        assertEquals("1", mergeReport(initial, obj("""{"info":{"command":"get_version","x":1}}""")).o("info")?.s("x"))
+        assertEquals(2, units(mergeReport(initial, obj("""{"info":{"command":"get_version"}}"""))).size)
     }
 
     @Test fun ams2ProLiveDryingTelemetryAndCommandFields() {
@@ -747,13 +758,17 @@ class LanBoundaryTest {
         assertEquals("0.0", liveIdle.first { it.first.key == "remaining_drying_time" }.second.state)
         assertEquals("0.0", liveIdle.first { it.first.key == "drying_target_temp" }.second.state)
 
-        // 3. Active drying via info hex nibble (1..3) with dry_time=0 falls back to dry_setting.dry_duration and target_temp when dry_temperature=0
+        // 3. Checking, drying or cooling (bits 4-7 of info) with dry_time=0 is drying; the time left is the timer's 0,
+        // never the configured duration, and a 0 setting falls back to target_temp
         val infoHexActive = rowsOf("""{
             "print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"0x0010","dry_time":0,"dry_setting":{"dry_temperature":0,"dry_duration":6},"target_temp":60,"tray":[]}]}}
         }""")
         assertEquals("on", infoHexActive.first { it.first.key == "drying" }.second.state)
-        assertEquals("6.0", infoHexActive.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("0.0", infoHexActive.first { it.first.key == "remaining_drying_time" }.second.state)
         assertEquals("60.0", infoHexActive.first { it.first.key == "drying_target_temp" }.second.state)
+        // The live timer wins over remain_time and the configured duration
+        val liveOverLegacy = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_time":90,"remain_time":180,"dry_setting":{"dry_temperature":55,"dry_duration":6},"tray":[]}]}}}""")
+        assertEquals("1.5", liveOverLegacy.first { it.first.key == "remaining_drying_time" }.second.state)
 
         // 4. info hex nibble 0 or non-hex with no drying keys omits binary_sensor.drying rather than reporting off
         val infoIdleNoKeys = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","info":"0x0000","tray":[]}]}}}""")
@@ -775,9 +790,36 @@ class LanBoundaryTest {
         val numStatusIdle = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","_dry_status":0,"tray":[]}]}}}""")
         assertEquals("off", numStatusIdle.first { it.first.key == "drying" }.second.state)
 
-        // 6. dry_setting alone emits drying=off and target temp
+        // 6. dry_setting alone gives the target but no drying state: unknown is not "off"
         val settingOnly = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_setting":{"dry_temperature":55},"tray":[]}]}}}""")
-        assertEquals("off", settingOnly.first { it.first.key == "drying" }.second.state)
+        assertFalse(settingOnly.any { it.first.key == "drying" })
         assertEquals("55.0", settingOnly.first { it.first.key == "drying_target_temp" }.second.state)
+
+        // 7. An idle unit's -1 setting and a senseless timer are not shown as readings
+        val idleSentinel = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_time":0,"dry_setting":{"dry_temperature":-1,"dry_duration":-1},"tray":[]}]}}}""")
+        assertEquals("off", idleSentinel.first { it.first.key == "drying" }.second.state)
+        assertEquals("0.0", idleSentinel.first { it.first.key == "remaining_drying_time" }.second.state)
+        assertEquals("0.0", idleSentinel.first { it.first.key == "drying_target_temp" }.second.state)
+        val idleOverOlderTarget = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_time":0,"dry_setting":{"dry_temperature":-1},"target_temp":60,"tray":[]}]}}}""")
+        assertEquals("0.0", idleOverOlderTarget.first { it.first.key == "drying_target_temp" }.second.state)
+        // A timer below zero is an idle one, and still outranks an older is_drying; one that is no number is no reading
+        val negativeTimer = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","is_drying":true,"dry_time":-5,"tray":[]}]}}}""")
+        assertEquals("off", negativeTimer.first { it.first.key == "drying" }.second.state)
+        assertEquals("0.0", negativeTimer.first { it.first.key == "remaining_drying_time" }.second.state)
+        val badTimer = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","dry_time":"NaN","tray":[]}]}}}""")
+        assertFalse(badTimer.any { it.first.key == "drying" || it.first.key == "remaining_drying_time" })
+
+        // 8. The firmware's own fields decide: once the timer says 0, an older is_drying or status left in the
+        // merged report must not keep it "on", and a blank status doesn't hide the next one
+        val stale = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","is_drying":true,"drying_status":"drying","dry_time":0,"info":"1003","tray":[]}]}}}""")
+        assertEquals("off", stale.first { it.first.key == "drying" }.second.state)
+        val blankStatus = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","drying_status":"","_dry_status":"cooling","tray":[]}]}}}""")
+        assertEquals("on", blankStatus.first { it.first.key == "drying" }.second.state)
+        val numericStatus = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","model":"AMS 2 Pro","drying_status":2,"tray":[]}]}}}""")
+        assertEquals("on", numericStatus.first { it.first.key == "drying" }.second.state)
+
+        // 9. A blank product_name doesn't hide the module's other names
+        val blankProduct = rowsOf("""{"print":{"ams":{"ams":[{"id":"0","tray":[]}]}},"info":{"module":[{"name":"ams/0","product_name":"","project_name":"AMS 2 Pro"}]}}""")
+        assertEquals("AMS 2 Pro", blankProduct.first().first.deviceModel)
     }
 }
