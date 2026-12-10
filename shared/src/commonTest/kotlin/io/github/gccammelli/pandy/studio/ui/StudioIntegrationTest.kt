@@ -29,6 +29,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -150,11 +151,60 @@ class StudioIntegrationTest {
         val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
         s.addSample("leftover", cube)
         // Opened twice, as from the print sheet's "Open in Studio" on another plate: the plates never pile up on one bed.
-        repeat(2) { StudioSession.open("project.3mf", project, project = false, plate = 2); StudioSession.takePending() }
+        repeat(2) {
+            StudioSession.open("project.3mf", project, project = false, plate = 2); StudioSession.takePending()
+            assertEquals(if (it == 0) listOf("leftover") else listOf("one", "two"), s.scene.allObjects.map { o -> o.name }) // untouched until answered
+            StudioSession.answer(true)
+        }
         assertEquals(listOf(listOf("one"), listOf("two")), s.scene.plates.map { p -> p.objects.map { it.name } })
         assertEquals(1, s.scene.current)
-        StudioSession.open("cube.stl", stl); StudioSession.takePending() // a model joins the plate being edited
+        assertNull(StudioSession.asking)
+        StudioSession.open("cube.stl", stl); StudioSession.takePending(); StudioSession.answer(false) // added: the model joins the plate being edited
         assertEquals(listOf("two", "cube"), s.scene.objects.map { it.name })
+        StudioSession.open("project.3mf", project, project = false, plate = 2); StudioSession.takePending(); StudioSession.answer(false) // added: its plates follow, on its plate 2
+        assertEquals(listOf(listOf("one"), listOf("two", "cube"), listOf("one"), listOf("two")), s.scene.plates.map { p -> p.objects.map { it.name } })
+        assertEquals(3, s.scene.current)
+    }
+
+    @Test fun openingAModelOverAnotherAsksAndReplacesIt() {
+        val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
+        StudioSession.open("first.stl", stl); StudioSession.takePending() // an empty editor just opens it
+        assertNull(StudioSession.asking)
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name })
+        StudioSession.nav.back()
+
+        StudioSession.open("second.stl", stl); StudioSession.takePending()
+        assertNotNull(StudioSession.asking)
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name })
+        assertEquals(StudioScreen.Home, StudioSession.nav.current)
+        StudioSession.answer(null) // closed: nothing opens, nothing is lost
+        assertNull(StudioSession.asking)
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name })
+        assertEquals(StudioScreen.Home, StudioSession.nav.current)
+
+        StudioSession.open("second.stl", stl); StudioSession.takePending(); StudioSession.answer(true)
+        assertEquals(listOf("second"), s.scene.allObjects.map { it.name })
+        assertEquals(1, s.scene.plates.size)
+        assertEquals(StudioScreen.Plate, StudioSession.nav.current)
+
+        // A file that can't be read replaces nothing; of several, the first that opens replaces and the rest join it.
+        StudioSession.nav.back()
+        StudioSession.open("broken.stl", byteArrayOf(1, 2, 3)); StudioSession.takePending(); StudioSession.answer(true)
+        assertEquals(listOf("second"), s.scene.allObjects.map { it.name })
+        assertTrue(StudioSession.notice!!.startsWith("Couldn't open broken.stl"))
+        assertEquals(StudioScreen.Home, StudioSession.nav.current) // nothing opened: they stay where they were
+        StudioSession.open("broken.stl", byteArrayOf(1, 2, 3)); StudioSession.open("third.stl", stl); StudioSession.takePending()
+        StudioSession.nav.go(StudioScreen.Plate); StudioSession.nav.go(StudioScreen.Settings()) // from the plate's settings, back to the plate
+        StudioSession.open("fourth.stl", stl); StudioSession.takePending() // arrives while the question waits: goes with its answer
+        StudioSession.answer(true)
+        assertEquals(listOf("third", "fourth"), s.scene.allObjects.map { it.name })
+        assertEquals(listOf(StudioScreen.Home, StudioScreen.Plate), StudioSession.nav.stack.toList())
+
+        // A sample is opened the same way.
+        StudioSession.offer(s, StudioSession.nav) { replace -> s.addSample("Cube", Shapes.box(10f, 10f, 10f), replace); true }
+        assertEquals(2, s.scene.allObjects.size)
+        StudioSession.answer(true)
+        assertEquals(listOf("Cube"), s.scene.allObjects.map { it.name })
     }
 
     @Test fun pickedFilesAreAddedAndFailuresReported() = runBlocking {
