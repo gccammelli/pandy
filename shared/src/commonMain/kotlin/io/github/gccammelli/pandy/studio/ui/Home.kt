@@ -59,7 +59,7 @@ fun Home(studio: Studio, nav: StudioNav) {
             T("Open an STL or 3MF, arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
             Gap(18.dp)
             Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Color.White).clickable {
-                scope.launch { if (pickModels(platform, studio)) nav.go(StudioScreen.Plate) }
+                scope.launch { openModels(platform, studio, nav) }
             }, contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.FileOpen, null, tint = C.Accent, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
@@ -78,7 +78,7 @@ fun Home(studio: Studio, nav: StudioNav) {
         Gap(8.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Shapes.samples.forEach { (name, make) ->
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(C.Card).clickable { studio.addSample(name, make()); nav.go(StudioScreen.Plate) }
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(C.Card).clickable { StudioSession.offer(studio, nav) { replace -> studio.addSample(name, make(), replace); true } }
                     .padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     SampleIcon(name, Modifier.size(38.dp))
                     Gap(6.dp); T(name, 13.sp)

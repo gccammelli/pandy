@@ -222,8 +222,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         scene.preview = null
     }
 
-    /** Adds the models in a picked file (STL or 3MF) to the plate. */
-    fun addSample(name: String, mesh: io.github.gccammelli.pandy.studio.model.Mesh) {
+    /** Puts a sample model on the plate being edited, or, with [replace], in place of everything in the editor. */
+    fun addSample(name: String, mesh: io.github.gccammelli.pandy.studio.model.Mesh, replace: Boolean = false) {
+        if (replace) scene.replacePlates(listOf(ScenePlate()))
         val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
         po.x = scene.bed.centerX; po.y = scene.bed.centerY
         scene.add(po)
@@ -238,20 +239,26 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     /**
      * Puts a file's models on the plate being edited. A 3MF project (its own plates and print settings, as MakerWorld's)
-     * adds its plates after the others, geometry and placement only: Studio slices them with its own settings.
+     * adds its plates after the others, geometry and placement only: Studio slices them with its own settings; its
+     * plate [plate] (plater id) becomes the one being edited. With [replace] the file takes the place of everything in
+     * the editor instead. A file that can't be read throws before anything changes.
      */
-    fun addFile(name: String, bytes: ByteArray) {
+    fun addFile(name: String, bytes: ByteArray, plate: Int = 1, replace: Boolean = false) {
         if (isProject(name, bytes)) {
-            val plates = projectScenePlates(bytes, projectPlates(bytes))
+            val project = projectPlates(bytes)
+            val plates = projectScenePlates(bytes, project)
+            val edit = project.orEmpty().indexOfFirst { it.id == plate }.coerceAtLeast(0)
+            if (replace) { scene.replacePlates(plates, edit); invalidate(); return }
             // The project's first plate fills the plate being edited when that one is empty and last, so the plates stay in order.
             val first = if (scene.objects.isEmpty() && scene.current == scene.plates.lastIndex) scene.current else scene.addPlate()
             scene.plates[first].name = plates[0].name; scene.plates[first].objects.addAll(plates[0].objects)
             plates.drop(1).forEach { scene.plates.add(it) }
-            scene.selectPlate(first); scene.touch(); invalidate()
+            scene.selectPlate(first + edit); scene.touch(); invalidate()
             return
         }
         val objects = if (name.lowercase().endsWith(".3mf")) ThreeMf.read(bytes).also { require(it.isNotEmpty()) { "This file has no objects." } }
         else listOf(SceneObject(name.substringBeforeLast('.'), Stl.read(bytes), Mat4.identity()))
+        if (replace) scene.replacePlates(listOf(ScenePlate()))
         objects.forEach { o ->
             PlateObject.of(scene.newId(), o).also { po ->
                 // Drop new models in the middle of the bed when they come from a file with no placement of their own.

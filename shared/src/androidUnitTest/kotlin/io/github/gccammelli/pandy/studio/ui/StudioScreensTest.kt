@@ -236,6 +236,24 @@ class StudioScreensTest {
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(null, StudioSession.notice) }
     }
 
+    @Test fun homeAsksBeforeOpeningOverThePlateAndReplacesOrAdds() {
+        val n = StudioNav(); studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        show { Home(studio, n); OpenChoiceSheet(studio) }
+        picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
+        text("Open a model").performClick()
+        compose.waitUntil(5000) { StudioSession.asking != null }
+        text("Replace what's on the plate?").assertExists()
+        text("Studio already has 1 model open. Replacing removes it: plates can't be saved yet.").assertExists()
+        compose.runOnIdle { assertEquals(listOf("old"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
+        text("Replace").performClick()
+        compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); assertEquals(null, StudioSession.asking) }
+        text("Replace what's on the plate?").assertDoesNotExist()
+        compose.runOnIdle { n.back() }
+        text("Gear").performClick()
+        text("Add to the plate").performClick()
+        compose.runOnIdle { assertEquals(listOf("cube", "Gear"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
+    }
+
     @Test fun homeLetsYouReturnToThePlateAndChangePrinter() {
         val n = StudioNav(); studio.addSample("cube", Shapes.box(10f, 10f, 10f))
         show { Home(studio, n) }
