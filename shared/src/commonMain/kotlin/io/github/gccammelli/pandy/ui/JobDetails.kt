@@ -127,6 +127,9 @@ internal fun matchHistoryFile(history: List<CachedFile>, task: String?, gcodeFil
     }
 }
 
+/** The first of [values] that is a real amount: Home Assistant's, its file cache's, then the printer's own file. */
+internal fun firstPositive(vararg values: Double?): Double? = values.firstOrNull { it != null && it > 0.0 }
+
 private fun formatDec(v: Double, decimals: Int = 1): String {
     val factor = if (decimals == 2) 100.0 else 10.0
     return ((v * factor).roundToInt() / factor).toString()
@@ -242,8 +245,8 @@ fun JobDetailsScreen(p: Printer) {
     val meshUnavailable = meshState is MeshLoadState.Unavailable
     val canShow3d = !meshUnavailable && (mesh != null || extraJobData?.modelPath != null || direct != null)
     val coverImg = p.coverImage ?: extraJobData?.coverUrl
-    val totalG = (p.printWeight ?: extraJobData?.weightGrams ?: direct?.jobWeightGrams)?.takeIf { it > 0.0 }
-    val totalM = (p.printLength ?: extraJobData?.lengthMeters ?: direct?.jobLengthMeters)?.takeIf { it > 0.0 }
+    val totalG = firstPositive(p.printWeight, extraJobData?.weightGrams, direct?.jobWeightGrams)
+    val totalM = firstPositive(p.printLength, extraJobData?.lengthMeters, direct?.jobLengthMeters)
     val isExtraLoaded = extraJobData?.loaded == true
 
     fun sharePrint() {

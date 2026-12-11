@@ -329,6 +329,63 @@ class DirectPrinterStorageTest {
         } finally { printer.stop() }
     }
 
+    @Test fun loadJobMeshReadsALargeFileEntryByEntryRemembersAFailedReadAndForgetsACancelledOne() = runBlocking<Unit> {
+        // Over 4 MiB: padded with an entry that doesn't compress, and read entry by entry, never whole.
+        val big = ByteArrayOutputStream().also { out -> ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("Metadata/padding.bin")); zip.write(java.util.Random(7).let { r -> ByteArray(4 * 1024 * 1024 + 4096).also(r::nextBytes) }); zip.closeEntry()
+            java.util.zip.ZipInputStream(meshArchive().inputStream()).use { src ->
+                generateSequence { src.nextEntry }.forEach { e -> zip.putNextEntry(ZipEntry(e.name)); zip.write(src.readBytes()); zip.closeEntry() }
+            }
+        } }.toByteArray()
+        assertTrue(big.size > WHOLE_PREVIEW_3MF_BYTES)
+        val lengths = mutableListOf<Int>()
+        var mode = "ok"
+        fun storage(bytes: ByteArray, name: String) = object : PrinterStorage {
+            override suspend fun list(dir: String) = if (dir == "/cache") listOf(FileEntry(name, bytes.size.toLong(), "2026-12-01T10:00", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int): ByteArray {
+                lengths += length
+                if (mode == "fail" && length < 0) throw PrinterStorageException(550, "busy")
+                if (mode == "hang" && length < 0) awaitCancellation()
+                return bytes.copyOfRange(offset.toInt(), if (length < 0) bytes.size else (offset + length).toInt().coerceAtMost(bytes.size))
+            }
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = Unit
+        }
+        val large = DirectPrinter(LanConfig("192.0.2.1", "SN-BIG", "code", "X1C"), true, { runningLink("bracket") }, { storage(big, "bracket.3mf") })
+        try {
+            assertNull(large.jobWeightGrams); assertNull(large.jobLengthMeters) // no job yet
+            large.printers()
+            withTimeout(5000) { while (runCatching { large.bytes("/api/image_proxy/job") }.getOrNull() == null) delay(10) }
+            lengths.clear()
+            assertEquals(2, assertNotNull(large.loadJobMesh(1)).triangles.size)
+            assertTrue(lengths.isNotEmpty() && lengths.none { it < 0 })
+        } finally { large.stop() }
+
+        val small = meshArchive()
+        val failing = DirectPrinter(LanConfig("192.0.2.1", "SN-FAIL", "code", "X1C"), true, { runningLink("bracket") }, { storage(small, "bracket.3mf") })
+        try {
+            failing.printers()
+            withTimeout(3000) { while (runCatching { failing.bytes("/api/image_proxy/job") }.getOrNull() == null) delay(10) }
+            mode = "fail"
+            assertNull(failing.loadJobMesh(1))
+            assertTrue(failing.jobMeshUnavailable) // read and refused: "No 3D", not asked for again
+            // Leaving the screen mid-read cancels it, and nothing is remembered about the file.
+            mode = "hang"
+        } finally { failing.stop() }
+        val left = DirectPrinter(LanConfig("192.0.2.1", "SN-LEFT", "code", "X1C"), true, { runningLink("bracket") }, { storage(small, "bracket.3mf") })
+        try {
+            mode = "ok"
+            left.printers()
+            withTimeout(3000) { while (runCatching { left.bytes("/api/image_proxy/job") }.getOrNull() == null) delay(10) }
+            mode = "hang"
+            val look = launch { left.loadJobMesh(1) }
+            delay(100); look.cancelAndJoin()
+            assertTrue(look.isCancelled)
+            assertFalse(left.jobMeshUnavailable)
+            mode = "ok"
+            assertNotNull(left.loadJobMesh(1))
+        } finally { left.stop() }
+    }
+
     @Test fun loadJobMeshCachesHitsAndMissesAndChecksSizeBeforeReading() = runBlocking<Unit> {
         // 1. Valid archive loads mesh lazily and caches the parsed mesh on repeat calls
         val bytes = meshArchive()

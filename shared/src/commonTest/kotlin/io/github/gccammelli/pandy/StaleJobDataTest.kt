@@ -14,9 +14,10 @@ import kotlin.test.assertTrue
 class StaleJobDataTest {
     private val began = 1_797_014_940.0 // 2026-12-11T18:49:00Z
     private val keys = listOf("sensor.subtask_name", "sensor.start_time", "sensor.gcode_file_downloaded", "sensor.print_weight",
-        "sensor.print_length", "image.cover_image", "image.pick_image", "image.top_image", "sensor.printable_objects")
+        "sensor.print_length", "image.cover_image", "image.pick_image", "image.top_image", "sensor.printable_objects", "sensor.gcode_file")
 
-    private fun printer(task: String, fetched: String?, fetchedAt: Double?, start: String = "2026-12-11T18:49:00+00:00"): Printer {
+    private fun printer(task: String, fetched: String?, fetchedAt: Double?, start: String = "2026-12-11T18:49:00+00:00",
+                        gcode: String? = null, top: String = "2026-12-11T18:49:41"): Printer {
         val objects = Json.parseToJsonElement("""{"objects":{"12":"lid"}}""").jsonObject
         val states = buildMap {
             put("sensor.subtask_name", Entity("sensor.subtask_name", task, JsonObject(emptyMap())))
@@ -24,7 +25,9 @@ class StaleJobDataTest {
             if (fetched != null) put("sensor.gcode_file_downloaded", Entity("sensor.gcode_file_downloaded", fetched, JsonObject(emptyMap()), fetchedAt))
             put("sensor.print_weight", Entity("sensor.print_weight", "42.66", JsonObject(emptyMap())))
             put("sensor.print_length", Entity("sensor.print_length", "14.9", JsonObject(emptyMap())))
-            for (i in listOf("image.cover_image", "image.pick_image", "image.top_image")) put(i, Entity(i, "2026-12-11T18:49:41", JsonObject(emptyMap())))
+            for (i in listOf("image.cover_image", "image.pick_image")) put(i, Entity(i, "2026-12-11T18:49:41", JsonObject(emptyMap())))
+            put("image.top_image", Entity("image.top_image", top, JsonObject(emptyMap())))
+            if (gcode != null) put("sensor.gcode_file", Entity("sensor.gcode_file", gcode, JsonObject(emptyMap())))
             put("sensor.printable_objects", Entity("sensor.printable_objects", "1", objects))
         }
         return Printer(PrinterInfo("p", "SN", "Printer", "X1C", null, keys.associateWith { it }, emptyList(), emptyList()), states)
@@ -69,6 +72,21 @@ class StaleJobDataTest {
         assertFalse(printer("", "other.3mf", began - 9000).jobDataStale) // no job name to compare
     }
 
+    @Test fun aPlateFileNameIsNoJobNameAndAmountsFallBackInOrder() {
+        // "plate_1.gcode" names every print: only the task counts, and without one nothing is compared.
+        val p = printer("", "other.3mf", began - 9000, gcode = "Metadata/plate_1.gcode")
+        assertFalse(p.jobDataStale)
+        assertTrue(printer("tolerance_pei", "other.3mf", began - 9000, gcode = "Metadata/plate_1.gcode").jobDataStale)
+        assertFalse(printer("lid", "other.3mf", began - 9000, gcode = "cache/other.gcode.3mf").jobDataStale) // the file's own name counts too
+        assertFalse(printer("tolerance_pei", "other.3mf", began - 9000, start = "soon").jobDataStale) // a start that is no time
+        assertNull(printer("Benchy", "9-benchy.3mf", began + 5, top = "unavailable").topImage)
+        assertNull(printer("Benchy", "9-benchy.3mf", began + 5, top = " ").topImage)
+        assertNotNull(printer("Benchy", "9-benchy.3mf", began + 5).topImage)
+        assertFalse(namesJobFile("lid", "9-.3mf")); assertTrue(namesJobFile("lid", "lid"))
+        assertEquals(17.9, io.github.gccammelli.pandy.ui.firstPositive(null, 0.0, 17.9)); assertEquals(3.0, io.github.gccammelli.pandy.ui.firstPositive(3.0, 17.9))
+        assertNull(io.github.gccammelli.pandy.ui.firstPositive(null, 0.0)); assertNull(io.github.gccammelli.pandy.ui.firstPositive())
+    }
+
     @Test fun entityEventsCarryWhenTheStateChanged() {
         val states = mutableMapOf<String, Entity>()
         fun ev(s: String) = applyEntityEvent(states, Json.parseToJsonElement(s).jsonObject)
@@ -80,5 +98,9 @@ class StaleJobDataTest {
         assertEquals(300.0, states["sensor.a"]!!.changed); assertEquals("two", states["sensor.a"]!!.state)
         ev("""{"c":{"sensor.a":{"+":{"s":"three","lu":400.0}}}}""") // changed and updated at the same moment: only "lu" is sent
         assertEquals(400.0, states["sensor.a"]!!.changed)
+        ev("""{"c":{"sensor.a":{"-":{"a":["k"]}}}}""") // an attribute removed, nothing added
+        assertEquals(400.0, states["sensor.a"]!!.changed); assertTrue(states["sensor.a"]!!.attrs.isEmpty())
+        ev("""{"c":{"sensor.new":{"+":{"s":"x"}}}}""") // a change for an entity never seen, with no time at all
+        assertNull(states["sensor.new"]!!.changed)
     }
 }
