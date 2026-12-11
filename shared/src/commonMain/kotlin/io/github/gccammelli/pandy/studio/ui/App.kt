@@ -110,9 +110,7 @@ object StudioSession {
      * adding. Models opened while a question waits go with its answer.
      */
     fun offer(s: Studio, nav: StudioNav, put: (replace: Boolean) -> Boolean) {
-        val open = { replace: Boolean ->
-            if (put(replace) && nav.current != StudioScreen.Plate) { nav.stack.clear(); nav.stack += listOf(StudioScreen.Home, StudioScreen.Plate) }
-        }
+        val open = { replace: Boolean -> if (put(replace)) showPlate(nav) }
         val before = asking
         val both: (Boolean) -> Unit = { replace -> before?.invoke(replace); open(false) }
         if (before != null) asking = both
@@ -120,14 +118,26 @@ object StudioSession {
         else open(false)
     }
 
-    /** Offers files (name, content, the plate to edit of a project): one that can't be opened is reported, the rest still open. */
-    fun offer(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) = offer(s, nav) { replace ->
-        var opened = false // the first file that opens replaces what was there; the others join it
+    /** The plate, with the tab's first screen behind it, wherever in the tab the user was. */
+    fun showPlate(nav: StudioNav) {
+        if (nav.current != StudioScreen.Plate) { nav.stack.clear(); nav.stack += listOf(StudioScreen.Home, StudioScreen.Plate) }
+    }
+
+    /**
+     * Puts files (name, content, the plate to edit of a project) in the editor: as a new project with [replace], where
+     * the first file that opens takes the place of what was there and the others join it, else added to the project
+     * that is open. One that can't be opened is reported and changes nothing; true when any opened.
+     */
+    fun put(s: Studio, files: List<Triple<String, ByteArray, Int>>, replace: Boolean): Boolean {
+        var opened = false
         files.forEach { (name, bytes, plate) ->
             runCatching { s.addFile(name, bytes, plate, replace && !opened); opened = true }.onFailure { notice = "Couldn't open $name: ${it.message ?: it}" }
         }
-        opened
+        return opened
     }
+
+    /** Offers files that arrived from outside the tab, where nothing says whether they are a new project or join this one. */
+    fun offer(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) = offer(s, nav) { replace -> put(s, files, replace) }
 
     /** The user's answer to [asking]; null leaves the editor as it was and drops what was being opened. */
     fun answer(replace: Boolean?) { val put = asking; asking = null; if (replace != null) put?.invoke(replace) }
@@ -147,23 +157,43 @@ suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
     return added
 }
 
-/** Lets the user pick models to open: in an empty editor straight away, else once they say whether to replace what is there. */
-suspend fun openModels(platform: Platform, studio: Studio, nav: StudioNav) {
+/**
+ * Lets the user pick a model or project and opens it as the project: what was open is replaced, and only once a file
+ * has opened (a closed picker or an unreadable file leaves it as it was). The plate is shown.
+ */
+suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
     val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return }
     if (files.isEmpty()) return
     StudioSession.notice = null
-    StudioSession.offer(studio, nav, files.map { (name, bytes) -> Triple(name, bytes, 1) })
+    if (StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = true)) {
+        StudioSession.answer(null) // a question still waiting was about the project this one replaced
+        StudioSession.showPlate(nav)
+    }
 }
 
-/** Asks what opening a model does to the models already in the editor: replace them, join them, or nothing. */
+/** Lets the user pick models and adds them to the open project, then shows the plate they went on. */
+suspend fun addToProject(platform: Platform, studio: Studio, nav: StudioNav) {
+    if (pickModels(platform, studio)) StudioSession.showPlate(nav)
+}
+
+/** "3 models on 2 plates": what a project holds, for the screens that offer to keep or replace it. */
+fun projectSummary(studio: Studio): String {
+    val models = studio.scene.allObjects.size
+    val plates = studio.scene.plates.count { it.objects.isNotEmpty() }.coerceAtLeast(1)
+    return "$models model${if (models == 1) "" else "s"} on $plates plate${if (plates == 1) "" else "s"}"
+}
+
+/**
+ * Asks what a file that arrived from another app (or the print sheet) does to the project that is open: replace it,
+ * be added to it, or nothing.
+ */
 @Composable
 fun OpenChoiceSheet(studio: Studio) {
     if (StudioSession.asking == null) return
-    val count = studio.scene.allObjects.size
-    Sheet({ StudioSession.answer(null) }, "Replace what's on the plate?", confirm = "Replace", onConfirm = { StudioSession.answer(true) }) {
-        T("Studio already has $count model${if (count == 1) "" else "s"} open. Replacing removes ${if (count == 1) "it" else "them"}: plates can't be saved yet.", 15.sp, C.Sub, lh = 20.sp)
+    Sheet({ StudioSession.answer(null) }, "A project is already open", confirm = "Replace the project", onConfirm = { StudioSession.answer(true) }) {
+        T("It has ${projectSummary(studio)}. Replacing removes ${if (studio.scene.allObjects.size == 1) "it" else "them"}: projects can't be saved yet.", 15.sp, C.Sub, lh = 20.sp)
         Gap(16.dp)
-        OutlineButton("Add to the plate", C.Accent) { StudioSession.answer(false) }
+        OutlineButton("Add to the project", C.Accent) { StudioSession.answer(false) }
     }
 }
 

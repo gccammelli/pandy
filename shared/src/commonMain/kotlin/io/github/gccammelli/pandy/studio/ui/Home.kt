@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Verified
@@ -40,6 +42,7 @@ fun Home(studio: Studio, nav: StudioNav) {
     val scope = rememberCoroutineScope()
     var engineSheet by remember { mutableStateOf(false) }
     var printerSheet by remember { mutableStateOf(false) }
+    var replaceSheet by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(C.Bg).verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp)) {
         Gap(20.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -51,34 +54,37 @@ fun Home(studio: Studio, nav: StudioNav) {
             }
         }
         Gap(24.dp)
-        // Start: the hero card.
+        // The project: none yet (open one), or the one being worked on (continue, add to it, or open another in its place).
+        val open = studio.scene.allObjects.isNotEmpty()
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(Brush.linearGradient(listOf(C.Accent, C.Accent.copy(alpha = .78f), Color(0xFF6A1B9A).copy(alpha = .85f)))).padding(20.dp)) {
-            T("New plate", 22.sp, Color.White, FontWeight.Bold)
+            T(if (open) "Current project" else "New project", 22.sp, Color.White, FontWeight.Bold)
             Gap(4.dp)
-            T("Open an STL or 3MF, arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
+            T(if (open) projectSummary(studio) else "Open an STL or a 3MF project, arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
             Gap(18.dp)
             Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Color.White).clickable {
-                scope.launch { openModels(platform, studio, nav) }
+                if (open) nav.go(StudioScreen.Plate) else scope.launch { openProject(platform, studio, nav) }
             }, contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.FileOpen, null, tint = C.Accent, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-                    T("Open a model", 16.sp, C.Accent, FontWeight.Medium)
+                    Icon(if (open) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.FileOpen, null, tint = C.Accent, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
+                    T(if (open) "Continue" else "Open a model or project", 16.sp, C.Accent, FontWeight.Medium)
                 }
             }
-            if (studio.scene.allObjects.isNotEmpty()) {
+            if (open) {
                 Gap(10.dp)
-                Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .18f)).clickable { nav.go(StudioScreen.Plate) },
-                    contentAlignment = Alignment.Center) { T("Back to the plate (${studio.scene.allObjects.size})", 15.sp, Color.White, FontWeight.Medium) }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HeroAction("Add a model", Icons.Default.Add, Modifier.weight(1f)) { scope.launch { addToProject(platform, studio, nav) } }
+                    HeroAction("Open another", Icons.Default.FileOpen, Modifier.weight(1f)) { replaceSheet = true }
+                }
             }
         }
         StudioSession.notice?.let { Gap(8.dp); T(it, 13.sp, C.Red) }
         Gap(20.dp)
-        T("Try a sample", 15.sp, C.Sub, FontWeight.Medium, Modifier.padding(start = 4.dp))
+        T(if (open) "Add a sample" else "Start from a sample", 15.sp, C.Sub, FontWeight.Medium, Modifier.padding(start = 4.dp))
         Gap(8.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Shapes.samples.forEach { (name, make) ->
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(C.Card).clickable { StudioSession.offer(studio, nav) { replace -> studio.addSample(name, make(), replace); true } }
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(C.Card).clickable { studio.addSample(name, make()); StudioSession.showPlate(nav) }
                     .padding(vertical = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     SampleIcon(name, Modifier.size(38.dp))
                     Gap(6.dp); T(name, 13.sp)
@@ -126,7 +132,22 @@ fun Home(studio: Studio, nav: StudioNav) {
         OutlineButton("About this engine", C.Accent) { engineSheet = false; nav.go(StudioScreen.About) }
     }
     if (printerSheet) PrinterSheet(studio) { printerSheet = false }
+    // Opening another project replaces this one, which can't be got back: said before the file picker, done only once a file opens.
+    if (replaceSheet) Sheet({ replaceSheet = false }, "Open another project?", confirm = "Choose a file",
+        onConfirm = { replaceSheet = false; scope.launch { openProject(platform, studio, nav) } }) {
+        T("It takes the place of this one: ${projectSummary(studio)} will be removed. Projects can't be saved yet.", 15.sp, C.Sub, lh = 20.sp)
+    }
 }
+
+/** One of the lesser actions under the project card's main button. */
+@Composable
+private fun HeroAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) =
+    Box(modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .18f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+            T(label, 15.sp, Color.White, FontWeight.Medium)
+        }
+    }
 
 /** Pandy Studio's mark: a magenta plate with a sliced layer stack. */
 @Composable

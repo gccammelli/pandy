@@ -213,11 +213,13 @@ class StudioScreensTest {
 
     // ---------- Home ----------
 
-    @Test fun homeStartsPlatesFromSamplesAndShowsPrinterAndEngine() {
+    @Test fun homeWithNoProjectOffersToOpenOneOrStartFromASample() {
         val n = StudioNav()
         show { Home(studio, n) }
-        text("New plate").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
-        text("Back to the plate (1)").assertDoesNotExist()
+        text("New project").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
+        text("Open a model or project").assertExists(); text("Start from a sample").assertExists()
+        // Nothing is open: nothing to continue, add to or replace.
+        for (absent in listOf("Current project", "Continue", "Add a model", "Open another", "Add a sample")) text(absent).assertDoesNotExist()
         text("Gear").performClick()
         compose.runOnIdle { assertEquals(listOf("Gear"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
     }
@@ -226,39 +228,76 @@ class StudioScreensTest {
         val n = StudioNav()
         picked += "bad.stl" to byteArrayOf(1, 2, 3)
         show { Home(studio, n) }
-        text("Open a model").performClick()
+        text("Open a model or project").performClick()
         compose.waitUntil(5000) { StudioSession.notice != null }
         compose.runOnIdle { assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl")); assertEquals(StudioScreen.Home, n.current) }
         text(StudioSession.notice!!).assertExists()
         picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
-        text("Open a model").performClick()
+        text("Open a model or project").performClick()
         compose.waitUntil(5000) { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(null, StudioSession.notice) }
     }
 
-    @Test fun homeAsksBeforeOpeningOverThePlateAndReplacesOrAdds() {
+    @Test fun homeWithAProjectOpenContinuesItAddsToItOrOpensAnotherInItsPlace() {
         val n = StudioNav(); studio.addSample("old", Shapes.box(10f, 10f, 10f))
-        show { Home(studio, n); OpenChoiceSheet(studio) }
+        show { Home(studio, n) }
+        text("Current project").assertExists(); text("1 model on 1 plate").assertExists(); text("Add a sample").assertExists()
+        for (absent in listOf("New project", "Open a model or project", "Start from a sample")) text(absent).assertDoesNotExist()
+        text("Continue").performClick()
+        compose.runOnIdle { assertEquals(StudioScreen.Plate, n.current); n.back() }
+
+        // Adding: the picked model and a sample join the project, with no question asked.
         picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
-        text("Open a model").performClick()
-        compose.waitUntil(5000) { StudioSession.asking != null }
-        text("Replace what's on the plate?").assertExists()
-        text("Studio already has 1 model open. Replacing removes it: plates can't be saved yet.").assertExists()
-        compose.runOnIdle { assertEquals(listOf("old"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
-        text("Replace").performClick()
-        compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); assertEquals(null, StudioSession.asking) }
-        text("Replace what's on the plate?").assertDoesNotExist()
-        compose.runOnIdle { n.back() }
+        text("Add a model").performClick()
+        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.runOnIdle { assertEquals(listOf("old", "cube"), studio.scene.objects.map { it.name }); n.back() }
         text("Gear").performClick()
-        text("Add to the plate").performClick()
-        compose.runOnIdle { assertEquals(listOf("cube", "Gear"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
+        compose.runOnIdle { assertEquals(listOf("old", "cube", "Gear"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); n.back() }
+        text("3 models on 1 plate").assertExists()
+        compose.runOnIdle { assertEquals(null, StudioSession.asking) }
+
+        // Opening another: said first, and this project stays until a file has opened.
+        text("Open another").performClick()
+        text("Open another project?").assertExists()
+        text("It takes the place of this one: 3 models on 1 plate will be removed. Projects can't be saved yet.").assertExists()
+        text("Choose a file").performClick() // the picker is closed without a file
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(3, studio.scene.allObjects.size); assertEquals(StudioScreen.Home, n.current) }
+        text("Open another project?").assertDoesNotExist()
+        picked += "bad.stl" to byteArrayOf(1, 2, 3)
+        text("Open another").performClick(); text("Choose a file").performClick()
+        compose.waitUntil(5000) { StudioSession.notice != null }
+        compose.runOnIdle { assertEquals(3, studio.scene.allObjects.size); assertEquals(StudioScreen.Home, n.current) } // unreadable: nothing lost
+        picked += "new.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
+        text("Open another").performClick(); text("Choose a file").performClick()
+        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.runOnIdle { assertEquals(listOf("new"), studio.scene.allObjects.map { it.name }); assertEquals(1, studio.scene.plates.size); assertEquals(null, StudioSession.notice) }
     }
 
-    @Test fun homeLetsYouReturnToThePlateAndChangePrinter() {
+    @Test fun aFileFromAnotherAppAsksWhetherItReplacesTheProjectOrIsAddedToIt() {
+        val n = StudioNav(); studio.addSample("old", Shapes.box(10f, 10f, 10f)); studio.addPlate(); studio.addSample("other", Shapes.box(10f, 10f, 10f))
+        show { Home(studio, n); OpenChoiceSheet(studio) }
+        val file = listOf(Triple("cube.stl", Stl.writeBinary(Shapes.box(10f, 10f, 10f)), 1))
+        compose.runOnIdle { StudioSession.offer(studio, n, file) }
+        text("A project is already open").assertExists()
+        text("It has 2 models on 2 plates. Replacing removes them: projects can't be saved yet.").assertExists()
+        compose.runOnIdle { assertEquals(listOf("old", "other"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
+        text("Add to the project").performClick()
+        compose.runOnIdle { assertEquals(listOf("old", "other", "cube"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); assertEquals(null, StudioSession.asking); n.back() }
+        compose.runOnIdle { StudioSession.offer(studio, n, file) }
+        text("Replace the project").performClick()
+        compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
+        text("A project is already open").assertDoesNotExist()
+        // One model reads as one, and closing the sheet changes nothing.
+        compose.runOnIdle { n.back(); StudioSession.offer(studio, n, file) }
+        text("It has 1 model on 1 plate. Replacing removes it: projects can't be saved yet.").assertExists()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Close sheet")).performClick()
+        compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.allObjects.map { it.name }); assertEquals(null, StudioSession.asking); assertEquals(StudioScreen.Home, n.current) }
+    }
+
+    @Test fun homeLetsYouChangePrinterWithAProjectOpen() {
         val n = StudioNav(); studio.addSample("cube", Shapes.box(10f, 10f, 10f))
         show { Home(studio, n) }
-        text("Back to the plate (1)").performClick()
-        compose.runOnIdle { assertEquals(StudioScreen.Plate, n.current) }
         text("Printer").performClick()
         text("A1 mini").assertExists()
     }

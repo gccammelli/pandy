@@ -36,9 +36,12 @@ slicer** again.
 
 ## Using it
 
-* **Open models**: **Open a model** in the tab (**Add** on the plate), or **Open with › Pandy Studio** (or Share) on an STL or 3MF file in
-  any other app. Files up to 100 MB (400 MB unpacked). Opening a model while the editor already holds some asks whether
-  to **Replace** them or **Add to the plate**; **Add** on the plate always adds.
+* **One project at a time**: Studio's first screen shows the project that is open ("3 models on 2 plates") or offers to
+  start one. **Open a model or project** starts it from an STL or 3MF file. With a project open, **Continue** goes back
+  to its plates, **Add a model** (or **Add** on the plate, or a sample) adds to it, and **Open another** replaces it with
+  another file, after saying so: projects can't be saved yet, and the open one stays until the new file has opened.
+  **Open with › Pandy Studio** (or Share) on an STL or 3MF file in any other app asks whether to **Replace the
+  project** or **Add to the project** when one is open. Files up to 100 MB (400 MB unpacked).
 * **Slicing engine**: choose an installed engine on Studio's home screen. Switching keeps model geometry and
   placement, reloads profiles, and resets print settings, filaments, assignments and the preview. **Reload profiles**
   refreshes the current engine after a plugin update and performs the same reset. The choice is remembered; if that engine is no longer

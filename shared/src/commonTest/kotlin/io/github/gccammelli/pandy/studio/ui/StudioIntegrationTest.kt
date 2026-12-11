@@ -207,6 +207,40 @@ class StudioIntegrationTest {
         assertEquals(listOf("Cube"), s.scene.allObjects.map { it.name })
     }
 
+    @Test fun openingReplacesTheProjectOnceAFileOpensAndAddingJoinsIt() = runBlocking {
+        val host = StudioTestHost()
+        val s = Studio(host, this).also { it.load().join() }
+        val nav = StudioNav()
+        assertEquals("0 models on 1 plate", projectSummary(s))
+        openProject(host, s, nav); addToProject(host, s, nav) // the picker is closed without a file: nothing happens
+        assertTrue(s.scene.allObjects.isEmpty()); assertEquals(StudioScreen.Home, nav.current)
+        host.picked = listOf("first.stl" to stl)
+        openProject(host, s, nav)
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, nav.current)
+        s.addPlate() // an empty plate is not counted
+        assertEquals("1 model on 1 plate", projectSummary(s))
+        host.picked = listOf("second.stl" to stl)
+        nav.back(); addToProject(host, s, nav)
+        assertEquals(listOf("first", "second"), s.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, nav.current)
+        assertEquals("2 models on 2 plates", projectSummary(s))
+        // Another file opened in its place: the unreadable one is reported and replaces nothing, the next one does.
+        host.picked = listOf("broken.stl" to byteArrayOf(1, 2, 3))
+        nav.back(); openProject(host, s, nav)
+        assertEquals(2, s.scene.allObjects.size); assertEquals(StudioScreen.Home, nav.current)
+        assertTrue(StudioSession.notice!!.startsWith("Couldn't open broken.stl"))
+        host.picked = listOf("broken.stl" to byteArrayOf(1, 2, 3), "third.stl" to stl, "fourth.stl" to stl)
+        openProject(host, s, nav)
+        assertEquals(listOf("third", "fourth"), s.scene.allObjects.map { it.name }); assertEquals(1, s.scene.plates.size)
+        assertNull(StudioSession.asking)
+        // A question still waiting for an answer was about the project that is replaced: it goes with it.
+        StudioSession.offer(s, nav, listOf(Triple("late.stl", stl, 1)))
+        assertNotNull(StudioSession.asking)
+        host.picked = listOf("fifth.stl" to stl)
+        openProject(host, s, nav)
+        assertNull(StudioSession.asking); assertEquals(listOf("fifth"), s.scene.allObjects.map { it.name })
+        StudioSession.notice = null
+    }
+
     @Test fun pickedFilesAreAddedAndFailuresReported() = runBlocking {
         val host = StudioTestHost()
         val s = Studio(host, this).also { it.load().join() }
