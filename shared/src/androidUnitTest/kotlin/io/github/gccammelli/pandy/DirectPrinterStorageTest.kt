@@ -299,6 +299,36 @@ class DirectPrinterStorageTest {
         } finally { printer.stop() }
     }
 
+    @Test fun loadJobMeshFetchesASmallFileOnceAndGivesUpOnAReadThatNeverEnds() = runBlocking<Unit> {
+        val bytes = meshArchive()
+        val reads = mutableListOf<Int>() // the length asked for: -1 is the whole file
+        var hang = false
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) = if (dir == "/cache") listOf(FileEntry("bracket.3mf", bytes.size.toLong(), "2026-12-01T10:00", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int): ByteArray {
+                reads += length
+                if (hang && length < 0) awaitCancellation()
+                return bytes.copyOfRange(offset.toInt(), if (length < 0) bytes.size else (offset + length).toInt().coerceAtMost(bytes.size))
+            }
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = Unit
+        }
+        val printer = DirectPrinter(LanConfig("192.0.2.1", "SN-WHOLE", "code", "X1C"), true, { runningLink("bracket") }, { storage }, meshReadMs = 200)
+        try {
+            printer.printers()
+            withTimeout(3000) { while (runCatching { printer.bytes("/api/image_proxy/job") }.getOrNull() == null) delay(10) }
+            // The printer's file service stops answering mid-print: the look ends, and is not remembered as "no model".
+            hang = true; reads.clear()
+            assertNull(withTimeout(3000) { printer.loadJobMesh(1) })
+            assertFalse(printer.jobMeshUnavailable)
+            assertNull(printer.currentMesh)
+            // Asked again once it answers: one read of the whole file, not one per entry.
+            hang = false; reads.clear()
+            assertEquals(2, assertNotNull(printer.loadJobMesh(1)).triangles.size)
+            assertEquals(listOf(-1), reads)
+            assertEquals(14.2, printer.jobWeightGrams); assertEquals(4.7, printer.jobLengthMeters)
+        } finally { printer.stop() }
+    }
+
     @Test fun loadJobMeshCachesHitsAndMissesAndChecksSizeBeforeReading() = runBlocking<Unit> {
         // 1. Valid archive loads mesh lazily and caches the parsed mesh on repeat calls
         val bytes = meshArchive()

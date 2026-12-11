@@ -242,8 +242,8 @@ fun JobDetailsScreen(p: Printer) {
     val meshUnavailable = meshState is MeshLoadState.Unavailable
     val canShow3d = !meshUnavailable && (mesh != null || extraJobData?.modelPath != null || direct != null)
     val coverImg = p.coverImage ?: extraJobData?.coverUrl
-    val totalG = (p.printWeight ?: extraJobData?.weightGrams)?.takeIf { it > 0.0 }
-    val totalM = (p.printLength ?: extraJobData?.lengthMeters)?.takeIf { it > 0.0 }
+    val totalG = (p.printWeight ?: extraJobData?.weightGrams ?: direct?.jobWeightGrams)?.takeIf { it > 0.0 }
+    val totalM = (p.printLength ?: extraJobData?.lengthMeters ?: direct?.jobLengthMeters)?.takeIf { it > 0.0 }
     val isExtraLoaded = extraJobData?.loaded == true
 
     fun sharePrint() {

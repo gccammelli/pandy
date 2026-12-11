@@ -480,6 +480,8 @@ private fun trayAttrs(t: JsonObject, name: String, active: Boolean, slot: Int) =
 /** The current job's 3MF, read from the printer's storage: plate picture, pick map and parts. */
 /** Looks for a job's 3MF before giving up until the job changes. */
 internal const val JOB_LOOKUPS = 3
+/** Job files up to this size are fetched whole for the 3D preview; larger ones entry by entry. */
+internal const val WHOLE_PREVIEW_3MF_BYTES = 4L * 1024 * 1024
 
 /** The running job's pictures and slice metadata: [cover] the plate as Bambu Studio draws it, [pick] its parts painted by id, [top] the plate seen from above. */
 class LanJob(
@@ -610,6 +612,7 @@ class DirectPrinter(
     private val jpegStream: suspend (LanConfig, (ByteArray) -> Unit) -> Unit = ::lanJpegStream,
     /** Wait between looks for a job's picture that was not found. */
     private val jobRetryMs: Long = 30_000,
+    private val meshReadMs: Long = 60_000,
 ) : HaBackend, PrinterFiles {
     override val base = "lan://${config.ip}"
     private var report = JsonObject(emptyMap())
@@ -634,6 +637,9 @@ class DirectPrinter(
         return jobMesh?.takeIf { it.file == j.file }
     }
     val currentMesh: PreviewMesh? get() = jobMeshNow()?.mesh
+    /** The running job's filament use as its file states it, for when Home Assistant has none or another print's. */
+    val jobWeightGrams: Double? get() = job?.weightGrams
+    val jobLengthMeters: Double? get() = job?.lengthMeters
     /** The job has no 3D model to show: its file was read and has none, or the looks for the file have ended without one. */
     val jobMeshUnavailable: Boolean get() = jobMeshNow()?.let { it.mesh == null && (it.found || jobMisses >= JOB_LOOKUPS) } == true
     private var jobLoading: String? = null
@@ -646,10 +652,27 @@ class DirectPrinter(
         val j = job ?: return null
         jobMesh?.takeIf { it.file == j.file }?.let { return it.mesh }
         val p = j.path
-        val parsed = if (p == null || j.size > MAX_PREVIEW_3MF_BYTES) null else kotlinx.coroutines.withContext(Dispatchers.Default) {
-            runCatching { readPreviewMesh(j.size, plate) { o, l -> storage.read(p, o, l) } }.getOrNull()
+        if (p == null || j.size > MAX_PREVIEW_3MF_BYTES) { jobMesh = JobMesh(j.file, p != null, null); return null }
+        // A model's geometry is most of a small file, and every ranged read is a session of its own on the printer's file
+        // service, which a printing printer answers slowly: a small file is fetched once, whole. A read that doesn't end
+        // is given up on without being remembered, so the preview can be asked for again.
+        var timedOut = false
+        val parsed = try {
+            kotlinx.coroutines.withTimeout(meshReadMs) {
+                kotlinx.coroutines.withContext(Dispatchers.Default) {
+                    if (j.size <= WHOLE_PREVIEW_3MF_BYTES) readPreviewMesh(storage.read(p), plate)
+                    else readPreviewMesh(j.size, plate) { o, l -> storage.read(p, o, l) }
+                }
+            }
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            timedOut = true; null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // the screen was left: nothing learnt about the file
+        } catch (e: Exception) {
+            null // a file that can't be read or isn't a model: remembered, as before
         }
-        jobMesh = JobMesh(j.file, p != null, parsed)
+        if (timedOut) return null
+        jobMesh = JobMesh(j.file, true, parsed)
         return parsed
     }
 

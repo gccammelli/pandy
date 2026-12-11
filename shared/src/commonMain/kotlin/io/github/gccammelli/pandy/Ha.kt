@@ -213,7 +213,22 @@ internal class PreferPrimaryBackend(
 
 // ---------- Model ----------
 
-class Entity(val id: String, val state: String, val attrs: JsonObject) {
+/**
+ * Whether [file] (as the integration names what it fetched: "1307667-Lid_v2_2.gcode.gcode") is the job called [job]:
+ * the same name, or the name as whole words of it. "lid" is not "solid bracket".
+ */
+internal fun namesJobFile(job: String, file: String): Boolean {
+    val name = jobFileStem(job)
+    val held = jobFileStem(file).replace(Regex("""^\d+-"""), "")
+    return name.isNotEmpty() && (held == name || Regex("""(^|[ .-])""" + Regex.escape(name) + """($|[ .-])""").containsMatchIn(held))
+}
+
+/** A job or file name as people compare them: no folder, no 3MF or G-code ending, `_` as a space, lower case. */
+internal fun jobFileStem(raw: String): String = raw.trim().substringAfterLast('/')
+    .replace(Regex("""(?i)(\.gcode|\.3mf)+$"""), "").replace('_', ' ').trim().lowercase()
+
+/** [changed]: when the state last changed (Unix seconds), where the source says so. */
+class Entity(val id: String, val state: String, val attrs: JsonObject, val changed: Double? = null) {
     val num get() = state.toDoubleOrNull()
     val on get() = state == "on"
     val ok get() = state != "unavailable" && state != "unknown"
@@ -397,16 +412,29 @@ class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
         val picture = it.attrs.s("entity_picture")?.takeIf { p -> p.startsWith("/api/image_proxy/") && !p.contains("://") && !p.contains('@') && !p.contains("..") && !p.contains('\\') }
         return picture ?: "/api/image_proxy/${it.id}?v=${it.state}"
     }
-    val coverImage get() = (get("image.cover_image") ?: get("image.image"))?.takeIf { it.ok && it.state.isNotBlank() }?.let { imagePath(it) }
-    val pickImage get() = get("image.pick_image")?.takeIf { it.ok && it.state.isNotBlank() }?.let { imagePath(it) }
+    /**
+     * Home Assistant's picture, weight, length and parts are another print's. The integration reads them from the job's
+     * file and keeps the last ones when it can't fetch the new job's (a file sent from another tool, a busy printer): the
+     * file it holds was fetched before this print began and isn't named after it.
+     */
+    val jobDataStale: Boolean get() {
+        val fetched = get("sensor.gcode_file_downloaded")?.takeIf { it.ok } ?: return false
+        val fetchedAt = fetched.changed ?: return false
+        val began = state("sensor.start_time")?.let { runCatching { kotlin.time.Instant.parse(it).epochSeconds }.getOrNull() } ?: return false
+        if (fetchedAt >= began - 60) return false
+        val names = listOfNotNull(task, gcodeFile).map(::jobFileStem).filter { it.isNotEmpty() && !it.startsWith("plate ") }
+        return names.isNotEmpty() && names.none { namesJobFile(it, fetched.state) }
+    }
+    val coverImage get() = (get("image.cover_image") ?: get("image.image"))?.takeIf { it.ok && it.state.isNotBlank() && !jobDataStale }?.let { imagePath(it) }
+    val pickImage get() = get("image.pick_image")?.takeIf { it.ok && it.state.isNotBlank() && !jobDataStale }?.let { imagePath(it) }
     /** The plate seen from above, framed as [pickImage] (direct mode reads it from the job file). */
-    val topImage get() = get("image.top_image")?.takeIf { it.ok && it.state.isNotBlank() }?.let { imagePath(it) }
+    val topImage get() = get("image.top_image")?.takeIf { it.ok && it.state.isNotBlank() && !jobDataStale }?.let { imagePath(it) }
     /** Objects on the plate: id → name (for Skip Parts). */
-    val objects: Map<Int, String> get() = get("sensor.printable_objects")?.attrs?.o("objects")
+    val objects: Map<Int, String> get() = get("sensor.printable_objects")?.takeIf { !jobDataStale }?.attrs?.o("objects")
         ?.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to ((v as? JsonPrimitive)?.contentOrNull ?: "") } }?.toMap().orEmpty()
     val skipped: List<Int> get() = get("sensor.skipped_objects")?.attrs?.a("objects")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }.orEmpty()
-    val printWeight: Double? get() = (num("sensor.print_weight") ?: num("sensor.weight"))?.takeIf { it > 0 } ?: get("sensor.printable_objects")?.attrs?.s("weight_g")?.toDoubleOrNull()
-    val printLength: Double? get() = (num("sensor.print_length") ?: num("sensor.length"))?.takeIf { it > 0 } ?: get("sensor.printable_objects")?.attrs?.s("length_m")?.toDoubleOrNull()
+    val printWeight: Double? get() = if (jobDataStale) null else (num("sensor.print_weight") ?: num("sensor.weight"))?.takeIf { it > 0 } ?: get("sensor.printable_objects")?.attrs?.s("weight_g")?.toDoubleOrNull()
+    val printLength: Double? get() = if (jobDataStale) null else (num("sensor.print_length") ?: num("sensor.length"))?.takeIf { it > 0 } ?: get("sensor.printable_objects")?.attrs?.s("length_m")?.toDoubleOrNull()
     val mesh: PreviewMesh? get() = (Repo.directPrinter ?: Repo.extras as? DirectPrinter ?: Repo.ha as? DirectPrinter)?.takeIf { it.config.serial == serial }?.currentMesh
 
     val ams: List<Pair<AmsInfo, List<Spool?>>> get() = info.ams.map { a ->
@@ -462,14 +490,16 @@ private fun parseFlag(value: String?): Boolean? = when (value?.lowercase()) {
 fun applyEntityEvent(states: MutableMap<String, Entity>, ev: JsonObject) {
     ev.o("a")?.forEach { (id, v) ->
         val o = v.jsonObject
-        states[id] = Entity(id, o.s("s") ?: "", o.o("a") ?: EMPTY)
+        states[id] = Entity(id, o.s("s") ?: "", o.o("a") ?: EMPTY, o.s("lc")?.toDoubleOrNull() ?: o.s("lu")?.toDoubleOrNull())
     }
     ev.o("c")?.forEach { (id, v) ->
         val old = states[id] ?: Entity(id, "", EMPTY)
         val plus = v.jsonObject.o("+")
         val minus = v.jsonObject.o("-")?.a("a")?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty().toSet()
         val attrs = JsonObject(old.attrs.filterKeys { it !in minus } + (plus?.o("a") ?: EMPTY))
-        states[id] = Entity(id, plus?.s("s") ?: old.state, attrs)
+        // A new state comes with when it changed ("lc", or "lu" when both are the same moment); attributes alone leave it be.
+        val changed = plus?.s("lc")?.toDoubleOrNull() ?: plus?.s("lu")?.toDoubleOrNull()?.takeIf { plus.s("s") != null } ?: old.changed
+        states[id] = Entity(id, plus?.s("s") ?: old.state, attrs, changed)
     }
     ev.a("r")?.forEach { (it as? JsonPrimitive)?.contentOrNull?.let(states::remove) }
 }
