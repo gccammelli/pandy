@@ -216,8 +216,8 @@ class StudioScreensTest {
     @Test fun homeWithNoProjectOffersToOpenOneOrStartFromASample() {
         val n = StudioNav()
         show { Home(studio, n) }
-        text("New project").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
-        text("Open a model or project").assertExists(); text("Start from a sample").assertExists()
+        text("Start a project").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
+        text("Open a file").assertExists(); text("Start from a sample").assertExists()
         // Nothing is open: nothing to continue, add to or replace.
         for (absent in listOf("Current project", "Continue", "Add a model", "Open another", "Add a sample")) text(absent).assertDoesNotExist()
         text("Gear").performClick()
@@ -228,12 +228,12 @@ class StudioScreensTest {
         val n = StudioNav()
         picked += "bad.stl" to byteArrayOf(1, 2, 3)
         show { Home(studio, n) }
-        text("Open a model or project").performClick()
+        text("Open a file").performClick()
         compose.waitUntil(5000) { StudioSession.notice != null }
         compose.runOnIdle { assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl")); assertEquals(StudioScreen.Home, n.current) }
         text(StudioSession.notice!!).assertExists()
         picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
-        text("Open a model or project").performClick()
+        text("Open a file").performClick()
         compose.waitUntil(5000) { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(null, StudioSession.notice) }
     }
@@ -242,7 +242,7 @@ class StudioScreensTest {
         val n = StudioNav(); studio.addSample("old", Shapes.box(10f, 10f, 10f))
         show { Home(studio, n) }
         text("Current project").assertExists(); text("1 model on 1 plate").assertExists(); text("Add a sample").assertExists()
-        for (absent in listOf("New project", "Open a model or project", "Start from a sample")) text(absent).assertDoesNotExist()
+        for (absent in listOf("Start a project", "Open a file", "Start from a sample")) text(absent).assertDoesNotExist()
         text("Continue").performClick()
         compose.runOnIdle { assertEquals(StudioScreen.Plate, n.current); n.back() }
 

@@ -58,16 +58,16 @@ fun Home(studio: Studio, nav: StudioNav) {
         val open = studio.scene.allObjects.isNotEmpty()
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
             .background(Brush.linearGradient(listOf(C.Accent, C.Accent.copy(alpha = .78f), Color(0xFF6A1B9A).copy(alpha = .85f)))).padding(20.dp)) {
-            T(if (open) "Current project" else "New project", 22.sp, Color.White, FontWeight.Bold)
+            T(if (open) "Current project" else "Start a project", 22.sp, Color.White, FontWeight.Bold)
             Gap(4.dp)
-            T(if (open) projectSummary(studio) else "Open an STL or a 3MF project, arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
+            T(if (open) projectSummary(studio) else "From an STL model or a 3MF project: arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
             Gap(18.dp)
             Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Color.White).clickable {
                 if (open) nav.go(StudioScreen.Plate) else scope.launch { openProject(platform, studio, nav) }
             }, contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (open) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.FileOpen, null, tint = C.Accent, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-                    T(if (open) "Continue" else "Open a model or project", 16.sp, C.Accent, FontWeight.Medium)
+                    T(if (open) "Continue" else "Open a file", 16.sp, C.Accent, FontWeight.Medium)
                 }
             }
             if (open) {
