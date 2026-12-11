@@ -17,7 +17,7 @@ class LanReportEdgeTest {
         assertEquals("H2D Pro", modelName(" ", "MOCK-H2DPRO-1")); assertEquals("H2C", modelName(null, "MOCK-H2C-1")); assertEquals("A2L", modelName(null, "MOCK-A2L-1"))
         assertEquals("H2D Pro", modelName("H2DPRO")); assertEquals("H2D Pro", modelName("Bambu Lab H2D Pro")); assertEquals("H2D Pro", modelName("Bambu Lab H2DPRO"))
         assertEquals("H2C", modelName("Bambu Lab H2C")); assertEquals("A2L", modelName("Bambu Lab A2L")); assertEquals("Mochi X", modelName("Mochi X"))
-        assertEquals("H2C", modelName(null, "H2C0001")); assertEquals("Bambu printer", modelName(null, "ZZZ"))
+        assertEquals("H2C", modelName(null, "H2C0001")); assertEquals("H2C", modelName(null, "31B000000000000")); assertTrue(rtspCamera(modelName(null, "31B000000000000"))); assertEquals("Bambu printer", modelName(null, "ZZZ"))
     }
 
     @Test fun nestedXcamSwitchesReadEnableAndPrintHalt() {

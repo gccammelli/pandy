@@ -66,7 +66,7 @@ fun modelName(code: String?, serial: String = ""): String = when {
         else -> when (serial.take(3).uppercase()) {
             "00M" -> "X1C"; "00W" -> "X1"; "03W" -> "X1E"; "01S" -> "P1P"; "01P" -> "P1S"; "22E" -> "P2S"
             "039" -> "A1"; "030" -> "A1 mini"; "094" -> "H2D"; "239" -> "H2S"; "20P" -> "X2D"
-            "H2C" -> "H2C"; "A2L" -> "A2L"
+            "31B" -> "H2C"; "H2C" -> "H2C"; "A2L" -> "A2L"
             else -> "Bambu printer"
         }
     }
