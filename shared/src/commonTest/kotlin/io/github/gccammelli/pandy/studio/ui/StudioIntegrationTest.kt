@@ -241,6 +241,38 @@ class StudioIntegrationTest {
         StudioSession.notice = null
     }
 
+    @Test fun filesThatOpenAreRememberedAndOpenAgainFromTheList() = runBlocking {
+        val kept = mutableMapOf<String, ByteArray>()
+        val host = object : io.github.gccammelli.pandy.studio.Platform by StudioTestHost() {
+            var picked = listOf<Pair<String, ByteArray>>()
+            override suspend fun pickModels() = picked
+            override fun saveFile(id: String, bytes: ByteArray): Boolean { kept[id] = bytes; return true }
+            override fun readFile(id: String) = kept[id]
+            override fun deleteFile(id: String) { kept.remove(id) }
+        }
+        val s = Studio(host, this).also { it.load().join() }
+        val nav = StudioNav()
+        // Before Studio has a list (it starts with the session), opening a recent file says it is gone, and nothing breaks.
+        openRecent(s, nav, RecentFile("1-a.stl", "a.stl", 1, 3))
+        assertEquals("a.stl is no longer kept on this phone. Open it from its file again.", StudioSession.notice)
+        StudioSession.recents = Recents(host) { 1000 }
+        host.picked = listOf("first.stl" to stl, "broken.stl" to byteArrayOf(1, 2, 3))
+        openProject(host, s, nav) // opened: remembered; unreadable: not
+        host.picked = listOf("second.stl" to stl)
+        nav.back(); addToProject(host, s, nav) // added: remembered too
+        assertEquals(listOf("second.stl", "first.stl"), StudioSession.recents!!.files.map { it.name })
+        // From the list it opens as the project, in place of what was open.
+        nav.back(); openRecent(s, nav, StudioSession.recents!!.files.last())
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, nav.current); assertNull(StudioSession.notice)
+        // A kept copy that no longer opens is reported like any other file, and the project stays.
+        val bad = RecentFile("9-bad.stl", "bad.stl", 9, 3); kept[bad.id] = byteArrayOf(1, 2, 3)
+        nav.back(); openRecent(s, nav, bad)
+        assertEquals(listOf("first"), s.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Home, nav.current)
+        assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl"))
+        StudioSession.reset(); StudioSession.notice = null
+        assertNull(StudioSession.recents)
+    }
+
     @Test fun pickedFilesAreAddedAndFailuresReported() = runBlocking {
         val host = StudioTestHost()
         val s = Studio(host, this).also { it.load().join() }

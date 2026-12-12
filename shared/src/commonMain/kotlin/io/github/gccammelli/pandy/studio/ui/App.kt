@@ -65,7 +65,10 @@ object StudioSession {
 
     /** [preferredPrinter]: the connected printer's preset, chosen the first time. */
     fun start(platform: Platform, preferredPrinter: String?, scope: CoroutineScope = this.scope): Studio =
-        studio ?: Studio(platform, scope).also { studio = it; it.load(preferredPrinter) }
+        studio ?: Studio(platform, scope).also { studio = it; recents = Recents(platform); it.load(preferredPrinter) }
+
+    /** The files opened lately, for the first screen; null until Studio has started. */
+    var recents by mutableStateOf<Recents?>(null)
 
     /**
      * A file opened with Pandy. A model goes to Studio's plate; a 3MF project (plates, profiles: what the editor can't
@@ -131,7 +134,9 @@ object StudioSession {
     fun put(s: Studio, files: List<Triple<String, ByteArray, Int>>, replace: Boolean): Boolean {
         var opened = false
         files.forEach { (name, bytes, plate) ->
-            runCatching { s.addFile(name, bytes, plate, replace && !opened); opened = true }.onFailure { notice = "Couldn't open $name: ${it.message ?: it}" }
+            runCatching { s.addFile(name, bytes, plate, replace && !opened); opened = true }
+                .onSuccess { runCatching { recents?.remember(name, bytes) } } // a list that can't be written is no reason to say the file didn't open
+                .onFailure { notice = "Couldn't open $name: ${it.message ?: it}" }
         }
         return opened
     }
@@ -145,7 +150,7 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { studio = null; pending.clear(); pendingPlates.clear(); asking = null; print = null; notice = null; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { studio = null; recents = null; pending.clear(); pendingPlates.clear(); asking = null; print = null; notice = null; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /** Lets the user pick models and adds them to the plate being edited; a file that can't be opened is reported, the rest still open. */
@@ -153,7 +158,11 @@ suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
     val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return false }
     if (files.isNotEmpty()) StudioSession.notice = null
     var added = false
-    files.forEach { (name, bytes) -> runCatching { studio.addFile(name, bytes); added = true }.onFailure { StudioSession.notice = "Couldn't open $name: ${it.message ?: it}" } }
+    files.forEach { (name, bytes) ->
+        runCatching { studio.addFile(name, bytes); added = true }
+            .onSuccess { runCatching { StudioSession.recents?.remember(name, bytes) } }
+            .onFailure { StudioSession.notice = "Couldn't open $name: ${it.message ?: it}" }
+    }
     return added
 }
 
@@ -169,6 +178,14 @@ suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
         StudioSession.answer(null) // a question still waiting was about the project this one replaced
         StudioSession.showPlate(nav)
     }
+}
+
+/** Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves the list. */
+fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) {
+    val bytes = StudioSession.recents?.read(file)
+    if (bytes == null) { StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."; return }
+    StudioSession.notice = null
+    if (StudioSession.put(studio, listOf(Triple(file.name, bytes, 1)), replace = true)) { StudioSession.answer(null); StudioSession.showPlate(nav) }
 }
 
 /** Lets the user pick models and adds them to the open project, then shows the plate they went on. */
@@ -225,7 +242,7 @@ fun StudioTab(p: Printer) {
     CompositionLocalProvider(LocalPlatform provides host) {
         AnimatedContent(nav.current, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "studio") { s ->
             when (s) {
-                StudioScreen.Home -> Home(studio, nav)
+                StudioScreen.Home -> Home(studio, nav, p)
                 StudioScreen.Plate -> PlateScreen(studio, nav)
                 is StudioScreen.Settings -> SettingsScreen(studio, nav, s.page)
                 StudioScreen.About -> AboutScreen(studio, nav)

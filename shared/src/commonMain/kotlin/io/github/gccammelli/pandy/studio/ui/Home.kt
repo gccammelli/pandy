@@ -13,7 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Print
@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -36,51 +35,62 @@ import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.Studio
 import kotlinx.coroutines.launch
 
+/**
+ * Studio's first screen. With nothing open it asks what to print: open a file, one opened lately, or a sample. With a
+ * project open it shows that project and what can be done with it. [printer] is the connected printer, for its state.
+ */
 @Composable
-fun Home(studio: Studio, nav: StudioNav) {
+fun Home(studio: Studio, nav: StudioNav, printer: io.github.gccammelli.pandy.Printer? = null) {
     val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
     var engineSheet by remember { mutableStateOf(false) }
     var printerSheet by remember { mutableStateOf(false) }
-    var replaceSheet by remember { mutableStateOf(false) }
+    /** What "Open another" or a recent file will open once the user has agreed to replace the project. */
+    var replaceWith by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val open = studio.scene.allObjects.isNotEmpty()
     Column(Modifier.fillMaxSize().background(C.Bg).verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp)) {
-        Gap(20.dp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Logo(Modifier.size(44.dp))
-            Spacer(Modifier.width(12.dp))
-            Column {
-                T("Studio", 26.sp, weight = FontWeight.Bold)
-                T("Slice your own models on this phone", 14.sp, C.Sub)
+        Gap(22.dp)
+        T("What are you printing?", 26.sp, weight = FontWeight.Bold, lh = 30.sp)
+        Gap(4.dp)
+        T("Open a model, arrange it, slice it and send it to your printer.", 14.sp, C.Sub, lh = 19.sp)
+        Gap(16.dp)
+        if (open) Card(radius = 16.dp) {
+            T("Current project", 15.sp, C.Sub, FontWeight.Medium)
+            Gap(2.dp)
+            T(projectSummary(studio), 18.sp, weight = FontWeight.Bold)
+            Gap(12.dp)
+            AccentButton("Continue") { nav.go(StudioScreen.Plate) }
+            Gap(8.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HomeAction("Add a model", Icons.Default.Add, Modifier.weight(1f)) { scope.launch { addToProject(platform, studio, nav) } }
+                HomeAction("Open another", Icons.Default.FileOpen, Modifier.weight(1f)) { replaceWith = { scope.launch { openProject(platform, studio, nav) } } }
             }
-        }
-        Gap(24.dp)
-        // The project: none yet (open one), or the one being worked on (continue, add to it, or open another in its place).
-        val open = studio.scene.allObjects.isNotEmpty()
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(Brush.linearGradient(listOf(C.Accent, C.Accent.copy(alpha = .78f), Color(0xFF6A1B9A).copy(alpha = .85f)))).padding(20.dp)) {
-            T(if (open) "Current project" else "Start a project", 22.sp, Color.White, FontWeight.Bold)
-            Gap(4.dp)
-            T(if (open) projectSummary(studio) else "From an STL model or a 3MF project: arrange it, pick settings, slice, and print it.", 14.sp, Color.White.copy(alpha = .9f), lh = 19.sp)
-            Gap(18.dp)
-            Box(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(Color.White).clickable {
-                if (open) nav.go(StudioScreen.Plate) else scope.launch { openProject(platform, studio, nav) }
-            }, contentAlignment = Alignment.Center) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (open) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.FileOpen, null, tint = C.Accent, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(8.dp))
-                    T(if (open) "Continue" else "Open a file", 16.sp, C.Accent, FontWeight.Medium)
-                }
-            }
-            if (open) {
-                Gap(10.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HeroAction("Add a model", Icons.Default.Add, Modifier.weight(1f)) { scope.launch { addToProject(platform, studio, nav) } }
-                    HeroAction("Open another", Icons.Default.FileOpen, Modifier.weight(1f)) { replaceSheet = true }
-                }
-            }
-        }
+        } else AccentButton("Open a file") { scope.launch { openProject(platform, studio, nav) } }
         StudioSession.notice?.let { Gap(8.dp); T(it, 13.sp, C.Red) }
-        Gap(20.dp)
-        T(if (open) "Add a sample" else "Start from a sample", 15.sp, C.Sub, FontWeight.Medium, Modifier.padding(start = 4.dp))
+        val recent = StudioSession.recents?.files.orEmpty()
+        if (recent.isNotEmpty()) {
+            Gap(18.dp)
+            T("Recently opened", 15.sp, C.Sub, FontWeight.Medium, Modifier.padding(start = 4.dp))
+            Gap(8.dp)
+            Card(padding = PaddingValues(0.dp)) {
+                val now = remember(recent) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+                recent.forEachIndexed { i, file ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))
+                    Row(Modifier.fillMaxWidth().clickable { if (open) replaceWith = { openRecent(studio, nav, file) } else openRecent(studio, nav, file) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(C.Fill), contentAlignment = Alignment.Center) { SampleIcon("Cube", Modifier.size(22.dp)) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            T(file.name, 15.sp, maxLines = 1)
+                            T("${openedAgo(file.at, now)} · ${fileSize(file.size)}", 12.5.sp, C.Sub)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.Faint, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+        }
+        Gap(18.dp)
+        T(if (open) "Add a sample" else "Nothing to print yet? Try one of these", 15.sp, C.Sub, FontWeight.Medium, Modifier.padding(start = 4.dp))
         Gap(8.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Shapes.samples.forEach { (name, make) ->
@@ -94,8 +104,8 @@ fun Home(studio: Studio, nav: StudioNav) {
         Gap(20.dp)
         Card(padding = PaddingValues(0.dp)) {
             val p = studio.printer
-            NavRow("Printer", p?.name?.removePrefix("Bambu Lab ") ?: if (studio.loadError != null) "Unavailable" else "Loading…",
-                leading = { Icon(Icons.Default.Print, null, tint = C.Accent, modifier = Modifier.size(22.dp)) }) { printerSheet = true }
+            NavRow(printerRowLabel(printer), p?.name?.removePrefix("Bambu Lab ") ?: if (studio.loadError != null) "Unavailable" else "Loading…",
+                leading = { Icon(Icons.Default.Print, null, tint = printerRowTint(printer), modifier = Modifier.size(22.dp)) }) { printerSheet = true }
             Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))
             NavRow("Slicing engine", studio.engine?.let { "${it.name} ${it.version}".trim() } ?: if (studio.loadError != null) "Unavailable" else "Loading…",
                 leading = { Icon(Icons.Default.Verified, null, tint = C.Ok, modifier = Modifier.size(22.dp)) }) { engineSheet = true }
@@ -132,20 +142,37 @@ fun Home(studio: Studio, nav: StudioNav) {
         OutlineButton("About this engine", C.Accent) { engineSheet = false; nav.go(StudioScreen.About) }
     }
     if (printerSheet) PrinterSheet(studio) { printerSheet = false }
-    // Opening another project replaces this one, which can't be got back: said before the file picker, done only once a file opens.
-    if (replaceSheet) Sheet({ replaceSheet = false }, "Open another project?", confirm = "Choose a file",
-        onConfirm = { replaceSheet = false; scope.launch { openProject(platform, studio, nav) } }) {
-        T("It takes the place of this one: ${projectSummary(studio)} will be removed. Projects can't be saved yet.", 15.sp, C.Sub, lh = 20.sp)
+    // Opening another file replaces this project, which can't be got back: said before anything is picked or opened.
+    replaceWith?.let { go ->
+        Sheet({ replaceWith = null }, "Open another project?", confirm = "Open another", onConfirm = { replaceWith = null; go() }) {
+            T("It takes the place of this one: ${projectSummary(studio)} will be removed. Projects can't be saved yet.", 15.sp, C.Sub, lh = 20.sp)
+        }
     }
 }
 
-/** One of the lesser actions under the project card's main button. */
+/** "Printer", or the connected printer's state: "Printer · Idle", "Printer · Printing 42%", "Printer · Offline". */
+internal fun printerRowLabel(p: io.github.gccammelli.pandy.Printer?): String = when {
+    p == null -> "Printer"
+    !p.online -> "Printer · Offline"
+    p.printing -> "Printer · ${if (p.paused) "Paused" else "Printing"} ${p.progress}%"
+    else -> "Printer · Idle"
+}
+
 @Composable
-private fun HeroAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) =
-    Box(modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = .18f)).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+private fun printerRowTint(p: io.github.gccammelli.pandy.Printer?): Color = when {
+    p == null -> C.Accent
+    !p.online -> C.Faint
+    p.printing -> C.Orange
+    else -> C.Ok
+}
+
+/** One of the lesser actions under the current project's main button. */
+@Composable
+private fun HomeAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit) =
+    Box(modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(C.Fill).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Color.White, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-            T(label, 15.sp, Color.White, FontWeight.Medium)
+            Icon(icon, null, tint = C.Accent, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+            T(label, 15.sp, C.Text, FontWeight.Medium)
         }
     }
 

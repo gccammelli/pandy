@@ -113,7 +113,7 @@ class StudioTabTest {
         compose.onNodeWithText("Studio").performClick()
         compose.runOnIdle { assertEquals(STUDIO_TAB, Nav.tab) }
         compose.onNodeWithText("Get the slicer").assertExists()
-        compose.onNodeWithText("Start a project").assertDoesNotExist()
+        compose.onNodeWithText("What are you printing?").assertDoesNotExist()
         compose.onNodeWithText(io.github.gccammelli.pandy.studio.ui.SLICER_CONSENT).assertExists()
         compose.onNodeWithText("Download and install").assertExists() // nothing is fetched until it is tapped
 
@@ -131,7 +131,7 @@ class StudioTabTest {
 
         pluginInstalled = true // Android finished installing it: the tab notices by itself
         compose.mainClock.advanceTimeBy(1500)
-        compose.waitUntil(5000) { compose.onAllNodesWithText("Start a project").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("What are you printing?").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Get the slicer").assertDoesNotExist()
         // The connected printer (the demo's X1 Carbon) is the one Studio starts with.
         compose.waitUntil(5000) { compose.onAllNodesWithText("X1 Carbon 0.4 nozzle").fetchSemanticsNodes().isNotEmpty() }

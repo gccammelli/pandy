@@ -19,6 +19,10 @@ interface Platform : StudioEngine {
     fun forEngine(id: String): Platform = error("Engine selection is unavailable.")
     fun loadSetting(key: String): String?
     fun saveSetting(key: String, value: String)
+    /** Keeps [bytes] under [id] in Studio's own folder on the phone, for the recently opened list; false where nothing is kept. */
+    fun saveFile(id: String, bytes: ByteArray): Boolean = false
+    fun readFile(id: String): ByteArray? = null
+    fun deleteFile(id: String) {}
 }
 
 val LocalPlatform = staticCompositionLocalOf<Platform> { error("No platform") }

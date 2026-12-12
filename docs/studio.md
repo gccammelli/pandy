@@ -36,12 +36,14 @@ slicer** again.
 
 ## Using it
 
-* **One project at a time**: Studio's first screen shows the project that is open ("3 models on 2 plates") or offers to
-  start one. **Open a file** starts it from an STL model or a 3MF project. With a project open, **Continue** goes back
-  to its plates, **Add a model** (or **Add** on the plate, or a sample) adds to it, and **Open another** replaces it with
-  another file, after saying so: projects can't be saved yet, and the open one stays until the new file has opened.
-  **Open with › Pandy Studio** (or Share) on an STL or 3MF file in any other app asks whether to **Replace the
-  project** or **Add to the project** when one is open. Files up to 100 MB (400 MB unpacked).
+* **One project at a time**: Studio's first screen asks what you are printing. **Open a file** starts a project from an
+  STL model or a 3MF project; **Recently opened** lists the last five files you opened (copies kept on the phone, up to
+  20 MB each) and opens one again with a tap; the samples are there when you have nothing to print yet. With a project
+  open, the screen shows it ("3 models on 2 plates"): **Continue** goes back to its plates, **Add a model** (or **Add**
+  on the plate, or a sample) adds to it, and **Open another** or a recent file replaces it, after saying so: projects
+  can't be saved yet, and the open one stays until the new file has opened. **Open with › Pandy Studio** (or Share) on
+  an STL or 3MF file in any other app asks whether to **Replace the project** or **Add to the project** when one is
+  open. Files up to 100 MB (400 MB unpacked). The **Printer** row also shows the connected printer's state.
 * **Slicing engine**: choose an installed engine on Studio's home screen. Switching keeps model geometry and
   placement, reloads profiles, and resets print settings, filaments, assignments and the preview. **Reload profiles**
   refreshes the current engine after a plugin update and performs the same reset. The choice is remembered; if that engine is no longer

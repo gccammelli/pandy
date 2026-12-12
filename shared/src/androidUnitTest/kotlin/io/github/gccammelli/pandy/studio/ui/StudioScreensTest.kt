@@ -216,8 +216,8 @@ class StudioScreensTest {
     @Test fun homeWithNoProjectOffersToOpenOneOrStartFromASample() {
         val n = StudioNav()
         show { Home(studio, n) }
-        text("Start a project").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
-        text("Open a file").assertExists(); text("Start from a sample").assertExists()
+        text("What are you printing?").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
+        text("Open a file").assertExists(); text("Nothing to print yet? Try one of these").assertExists()
         // Nothing is open: nothing to continue, add to or replace.
         for (absent in listOf("Current project", "Continue", "Add a model", "Open another", "Add a sample")) text(absent).assertDoesNotExist()
         text("Gear").performClick()
@@ -242,7 +242,8 @@ class StudioScreensTest {
         val n = StudioNav(); studio.addSample("old", Shapes.box(10f, 10f, 10f))
         show { Home(studio, n) }
         text("Current project").assertExists(); text("1 model on 1 plate").assertExists(); text("Add a sample").assertExists()
-        for (absent in listOf("Start a project", "Open a file", "Start from a sample")) text(absent).assertDoesNotExist()
+        text("What are you printing?").assertExists()
+        for (absent in listOf("Open a file", "Nothing to print yet? Try one of these")) text(absent).assertDoesNotExist()
         text("Continue").performClick()
         compose.runOnIdle { assertEquals(StudioScreen.Plate, n.current); n.back() }
 
@@ -260,18 +261,77 @@ class StudioScreensTest {
         text("Open another").performClick()
         text("Open another project?").assertExists()
         text("It takes the place of this one: 3 models on 1 plate will be removed. Projects can't be saved yet.").assertExists()
-        text("Choose a file").performClick() // the picker is closed without a file
+        compose.onAllNodesWithText("Open another")[1].performClick() // the picker is closed without a file
         compose.waitForIdle()
         compose.runOnIdle { assertEquals(3, studio.scene.allObjects.size); assertEquals(StudioScreen.Home, n.current) }
         text("Open another project?").assertDoesNotExist()
         picked += "bad.stl" to byteArrayOf(1, 2, 3)
-        text("Open another").performClick(); text("Choose a file").performClick()
+        text("Open another").performClick(); compose.onAllNodesWithText("Open another")[1].performClick()
         compose.waitUntil(5000) { StudioSession.notice != null }
         compose.runOnIdle { assertEquals(3, studio.scene.allObjects.size); assertEquals(StudioScreen.Home, n.current) } // unreadable: nothing lost
         picked += "new.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
-        text("Open another").performClick(); text("Choose a file").performClick()
+        text("Open another").performClick(); compose.onAllNodesWithText("Open another")[1].performClick()
         compose.waitUntil(5000) { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("new"), studio.scene.allObjects.map { it.name }); assertEquals(1, studio.scene.plates.size); assertEquals(null, StudioSession.notice) }
+    }
+
+    @Test fun homeListsFilesOpenedLatelyAndOpensThemAgain() {
+        val kept = mutableMapOf<String, ByteArray>()
+        val keeping = object : io.github.gccammelli.pandy.studio.Platform by host {
+            override fun saveFile(id: String, bytes: ByteArray): Boolean { kept[id] = bytes; return true }
+            override fun readFile(id: String) = kept[id]
+            override fun deleteFile(id: String) { kept.remove(id) }
+        }
+        var clock = 10L * 86_400_000
+        val recents = Recents(keeping) { clock }
+        StudioSession.recents = recents
+        val n = StudioNav()
+        show { Home(studio, n); OpenChoiceSheet(studio) }
+        text("Recently opened").assertDoesNotExist() // nothing opened yet
+        picked += "stand.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
+        text("Open a file").performClick()
+        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.runOnIdle { n.back(); clock += 86_400_000; recents.remember("clip.stl", Stl.writeBinary(Shapes.box(5f, 5f, 5f))) }
+        text("Recently opened").assertExists(); text("stand.stl").assertExists(); text("clip.stl").assertExists()
+        // A project is open: a recent file takes its place only after the user agrees.
+        text("clip.stl").performClick()
+        text("Open another project?").assertExists()
+        compose.runOnIdle { assertEquals(listOf("stand"), studio.scene.allObjects.map { it.name }) }
+        compose.onAllNodesWithText("Open another")[1].performClick()
+        compose.runOnIdle { assertEquals(listOf("clip"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); n.back() }
+        // A copy that is gone is said so and leaves the list.
+        compose.runOnIdle { studio.scene.replacePlates(listOf(io.github.gccammelli.pandy.studio.studio.ScenePlate())); recents.files.filter { it.name == "stand.stl" }.forEach { kept.remove(it.id) } }
+        text("stand.stl").performClick()
+        compose.waitForIdle()
+        text("stand.stl is no longer kept on this phone. Open it from its file again.").assertExists()
+        compose.runOnIdle { assertEquals(listOf("clip.stl"), recents.files.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
+        // With nothing open a recent file opens straight away.
+        text("clip.stl").performClick()
+        compose.runOnIdle { assertEquals(listOf("clip"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
+        text("Open another project?").assertDoesNotExist()
+    }
+
+    @Test fun homeShowsTheConnectedPrintersState() {
+        fun printer(vararg states: Pair<String, String>): io.github.gccammelli.pandy.Printer {
+            val keys = listOf("binary_sensor.online", "sensor.print_status", "sensor.print_progress")
+            return io.github.gccammelli.pandy.Printer(io.github.gccammelli.pandy.PrinterInfo("p", "SN", "Printer", "X1C", null, keys.associateWith { it }, emptyList(), emptyList()),
+                states.associate { (k, v) -> k to io.github.gccammelli.pandy.Entity(k, v, kotlinx.serialization.json.JsonObject(emptyMap())) })
+        }
+        assertEquals("Printer", printerRowLabel(null))
+        assertEquals("Printer · Offline", printerRowLabel(printer("binary_sensor.online" to "off")))
+        assertEquals("Printer · Idle", printerRowLabel(printer("binary_sensor.online" to "on", "sensor.print_status" to "idle")))
+        assertEquals("Printer · Printing 42%", printerRowLabel(printer("binary_sensor.online" to "on", "sensor.print_status" to "running", "sensor.print_progress" to "42")))
+        assertEquals("Printer · Paused 42%", printerRowLabel(printer("binary_sensor.online" to "on", "sensor.print_status" to "pause", "sensor.print_progress" to "42")))
+        val n = StudioNav()
+        val shown = androidx.compose.runtime.mutableStateOf<io.github.gccammelli.pandy.Printer?>(printer("binary_sensor.online" to "on", "sensor.print_status" to "running", "sensor.print_progress" to "42"))
+        show { Home(studio, n, shown.value) }
+        text("Printer · Printing 42%").assertExists()
+        compose.runOnIdle { shown.value = printer("binary_sensor.online" to "off") }
+        text("Printer · Offline").assertExists()
+        compose.runOnIdle { shown.value = printer("binary_sensor.online" to "on") }
+        text("Printer · Idle").assertExists()
+        compose.runOnIdle { shown.value = null }
+        text("Printer").assertExists()
     }
 
     @Test fun aFileFromAnotherAppAsksWhetherItReplacesTheProjectOrIsAddedToIt() {
