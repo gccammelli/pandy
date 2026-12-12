@@ -130,6 +130,7 @@ jobs:
           sandbox: workspace-write
           safety-strategy: drop-sudo
           allow-bots: true
+          codex-version: "0.177.3"
           codex-args: '["--output-schema", ".github/codex/public-issue.schema.json"]'
       # Codex stays last: only structured output crosses into a fresh runner.
 
