@@ -104,7 +104,7 @@ class UploadFallbackTest {
         val printer = DirectPrinter(p2s("P2S-MKD"), storageFactory = { storage })
         try {
             val landed = printer.upload("cube.gcode.3mf", byteArrayOf(4, 5))
-            assertEquals("cache/cube.gcode.3mf", landed)
+            assertEquals("usb/cache/cube.gcode.3mf", landed)
             assertEquals(
                 listOf("STOR /cache/cube.gcode.3mf", "MKD /cache", "STOR /cache/cube.gcode.3mf"),
                 storage.ops

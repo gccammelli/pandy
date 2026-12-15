@@ -143,7 +143,7 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
     }
     val (_, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-    val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file) }
+    val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbCache = lan.model == "P2S") }
     val (live, mapping) = ready()
     if (mapping != planned) throw ApiException("The loaded filament has changed. Review the print and try again.")
     withContext(Dispatchers.Default) { Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
