@@ -51,6 +51,7 @@ internal fun uploadPrintPath(root: String, name: String): String = when (root) {
     "/" -> name
     "/sdcard" -> "file:///sdcard/$name"
     "/usb" -> "file:///usb/$name"
+    "/usb/cache" -> "file:///usb/cache/$name"
     else -> "${root.trim('/')}/$name"
 }
 
@@ -119,7 +120,12 @@ suspend fun PrinterStorage.uploadPrint(
             write(remotePath, data, progress)
             if (attempts.isNotEmpty()) AppLog.log("D", "PandyFtp", "upload STOR $root -> ok")
             UploadRootCache.set(serial, root)
-            return uploadPrintPath(if (root == "/cache") landedCache(usbCache) else root, fileName)
+            val landedRoot = when {
+                root == "/cache" -> landedCache(usbCache)
+                root == "/" && usbCache -> "/usb"
+                else -> root
+            }
+            return uploadPrintPath(landedRoot, fileName)
         } catch (e: PrinterStorageException) {
             if (!e.isWritePathRefusal()) throw e
             if (root == remembered) UploadRootCache.clear(serial)
