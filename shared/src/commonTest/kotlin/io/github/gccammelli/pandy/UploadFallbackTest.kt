@@ -98,6 +98,15 @@ class UploadFallbackTest {
         } finally { printer.stop() }
     }
 
+    @Test fun p2sFirstWriteToCacheReturnsUsbCacheUrl() = runBlocking<Unit> {
+        val storage = FakeStorage(mutableSetOf("/cache"))
+        val printer = DirectPrinter(p2s("P2S-CACHE"), storageFactory = { storage })
+        try {
+            assertEquals("file:///usb/cache/ok.gcode.3mf", printer.upload("ok.gcode.3mf", byteArrayOf(1)))
+            assertEquals(listOf("STOR /cache/ok.gcode.3mf"), storage.ops)
+        } finally { printer.stop() }
+    }
+
     @Test fun missingCacheIsCreatedWithMkdAndRetriedOn553() = runBlocking<Unit> {
         val dirs = mutableSetOf<String>()
         val storage = FakeStorage(dirs, mkdirResult = { dir -> dirs += dir })
