@@ -134,10 +134,7 @@ fun trayLabel(tray: Int): String = when {
 /** Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. */
 suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
                             picked: Map<Int, PickedSpool> = emptyMap(),
-                            start: suspend (Printer, String, List<Int>) -> Unit = { p, path, mapping ->
-                                Repo.ha!!.startPrint(p, path, 1, mapping, timelapse, leveling, flow)
-                                if (Repo.lan == null) Repo.saveLan(lan)
-                            },
+                            start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
@@ -151,7 +148,8 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
     val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbCache = lan.model == "P2S") }
     val (live, mapping) = ready()
     if (mapping != planned) throw ApiException("The loaded filament has changed. Review the print and try again.")
-    withContext(Dispatchers.Default) { start(live, remotePath, mapping) }
+    withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
+    if (start == null && Repo.lan == null) Repo.saveLan(lan)
 }
 
 /** Pandy's print sheet for a plate sliced in Studio: the printer, where each filament comes from, the print options. */
