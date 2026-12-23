@@ -107,6 +107,36 @@ class LanTransportTest {
         }
     }
 
+    @Test fun aPrinterThatNeverAnswersTheSubscriptionFailsTheConnection() = runBlocking<Unit> {
+        val over = java.util.concurrent.CountDownLatch(1)
+        Peer { socket ->
+            val input = DataInputStream(socket.inputStream)
+            input.packet(); socket.outputStream.write(byteArrayOf(0x20, 2, 0, 0)); socket.outputStream.flush()
+            input.packet(); over.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        }.use { peer ->
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, subscribeWaitMs = 300)
+            try { assertFailsWith<ApiException> { withTimeout(4000) { link.run({ fail("not subscribed") }, {}) } } }
+            finally { over.countDown(); link.close() }
+        }
+    }
+
+    /** The printer drops the connection while the first requests are sent: one failure or a plain end, never "Already resumed". */
+    @Test fun aConnectionLostWhileItIsSetUpEndsOnce() = runBlocking<Unit> {
+        Peer { socket ->
+            val input = DataInputStream(socket.inputStream); val output = socket.outputStream
+            input.packet(); output.write(byteArrayOf(0x20, 2, 0, 0)); output.flush()
+            val subscription = input.packet()
+            output.write(byteArrayOf(0x90.toByte(), 3, subscription.second[0], subscription.second[1], 0)); output.flush()
+        }.use { peer ->
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300)
+            try {
+                // By then the loss has been reported, so the send below fails after it.
+                val end = runCatching { withTimeout(5000) { link.run({ Thread.sleep(1000); link.publish("{}") }, {}) } }
+                end.onFailure { assertTrue(it is ApiException, "$it") }
+            } finally { link.close() }
+        }
+    }
+
     @Test fun closingAnActiveMqttConnectionDisconnectsAndStopsFurtherPublishing() = runBlocking<Unit> {
         val disconnected = CompletableDeferred<Unit>()
         Peer { socket ->

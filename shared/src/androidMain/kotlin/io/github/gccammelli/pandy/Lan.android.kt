@@ -25,6 +25,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -86,6 +87,7 @@ internal class PahoLink(
     private val socketFactory: suspend (String) -> SSLSocketFactory = BambuTls::factory,
     private val port: Int = 8883,
     private val publishWaitMs: Long = 5000,
+    private val subscribeWaitMs: Long = 10_000,
 ) : LanLink {
     private var client: MqttClient? = null
 
@@ -95,8 +97,10 @@ internal class PahoLink(
             val cl = MqttClient("ssl://${c.ip}:$port", "pandy-${System.currentTimeMillis()}", MemoryPersistence())
             client = cl
             suspendCancellableCoroutine { cont ->
+                // The connection can drop while it is still being set up: only the first of the two reports counts.
+                val ended = AtomicBoolean(false)
                 cl.setCallback(object : MqttCallback {
-                    override fun connectionLost(cause: Throwable?) { if (cont.isActive) cont.resume(Unit) }
+                    override fun connectionLost(cause: Throwable?) { if (ended.compareAndSet(false, true)) cont.resume(Unit) }
                     override fun messageArrived(topic: String?, message: MqttMessage) { onMessage(String(message.payload)) }
                     override fun deliveryComplete(token: IMqttDeliveryToken?) {}
                 })
@@ -108,12 +112,13 @@ internal class PahoLink(
                         isCleanSession = true; keepAliveInterval = 30; connectionTimeout = 10
                         isAutomaticReconnect = false
                     })
+                    // Without a limit, Paho sometimes waits forever when the printer closes the connection during a subscribe or a send.
+                    cl.timeToWait = subscribeWaitMs
                     cl.subscribe("device/${c.serial}/report", 0)
-                    // Without a limit, a message sent just as the printer closes the connection is waited for forever.
                     cl.timeToWait = publishWaitMs
                     onConnected()
                 } catch (e: Exception) {
-                    cont.resumeWith(Result.failure(ApiException(when ((e as? MqttException)?.reasonCode) {
+                    if (ended.compareAndSet(false, true)) cont.resumeWith(Result.failure(ApiException(when ((e as? MqttException)?.reasonCode) {
                         4, 5 -> "The printer refused the access code"
                         else -> e.cause?.message ?: e.message ?: "Couldn't connect to the printer"
                     })))
