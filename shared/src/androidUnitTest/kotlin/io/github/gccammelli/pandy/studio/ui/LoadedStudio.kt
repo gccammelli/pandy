@@ -16,13 +16,18 @@ internal fun mainScope() = CoroutineScope(SupervisorJob() + Dispatchers.Main.imm
 /** A Studio whose profiles have finished loading. Call it on the test's main thread. */
 internal fun loadedStudio(host: Platform): Studio {
     val scope = mainScope()
-    val studio = Studio(host, scope)
-    val loading = studio.load()
-    val deadline = System.nanoTime() + 10_000_000_000L
-    while (!loading.isCompleted) {
-        if (System.nanoTime() > deadline) { scope.cancel(); fail("Studio did not load its profiles") }
-        shadowOf(Looper.getMainLooper()).idle()
-        Thread.sleep(1)
+    try {
+        val studio = Studio(host, scope)
+        val loading = studio.load()
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (!loading.isCompleted) {
+            if (System.nanoTime() > deadline) fail("Studio did not load its profiles")
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(1)
+        }
+        return studio
+    } catch (e: Throwable) {
+        scope.cancel() // a Studio that is returned still needs its scope
+        throw e
     }
-    return studio
 }
