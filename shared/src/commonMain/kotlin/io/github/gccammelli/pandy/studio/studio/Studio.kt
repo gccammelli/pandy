@@ -630,7 +630,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
          * message has that reason whole.
          */
         fun plainReason(line: String): String? =
-            line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.startsWith("[") && !it.contains(", no_check=") }
+            line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.contains(", no_check=") }
 
         /** The reason in a log line "… got error when validate: The prime tower …", or null. */
         fun validateError(line: String): String? = line.substringAfter("got error when validate:", "").trim().takeIf { it.isNotEmpty() }
