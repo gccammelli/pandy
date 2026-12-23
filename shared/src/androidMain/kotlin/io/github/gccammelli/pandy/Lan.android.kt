@@ -89,7 +89,7 @@ internal class PahoLink(
     private val publishWaitMs: Long = 5000,
     private val setupWaitMs: Long = 20_000, // connecting alone may take 10 s
 ) : LanLink {
-    private var client: MqttClient? = null
+    @Volatile private var client: MqttClient? = null
     /** Commands are taken: from when the connection is set up until it first fails, even if its socket lives on for a moment. */
     @Volatile private var open = false
     /** Ends the running connection: null when it was closed, or why it failed. */
@@ -157,7 +157,7 @@ internal class PahoLink(
      * and nothing from outside can end that send: then the closing is left to its own thread, so reconnecting goes on.
      */
     private fun closeWithin(ms: Long, block: () -> Unit) {
-        runCatching { thread(isDaemon = true, name = "pandy-lan-close") { runCatching(block) }.join(ms) }
+        runCatching { thread(isDaemon = true, name = "pandy-lan-close ${c.ip}:$port") { runCatching(block) }.join(ms) }
     }
 }
 

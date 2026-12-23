@@ -120,8 +120,10 @@ class LanTransportTest {
         }
     }
 
-    /** A printer that went silent (power cut, lost Wi-Fi) without closing the connection: [answers] says how far it still answered. */
-    private fun silentPrinter(answers: Int, use: (PahoLink) -> Unit) {
+    /** A printer that went silent (power cut, lost Wi-Fi) without closing the connection: [answers] says how far it still answered.
+     * No closing thread may outlive the test, nor, unless a send is [stuck], the few seconds after closing. */
+    private fun silentPrinter(answers: Int, stuck: Boolean = false, use: (PahoLink) -> Unit) {
+        var port = 0
         val over = java.util.concurrent.CountDownLatch(1)
         Peer { socket ->
             val input = DataInputStream(socket.inputStream); val output = socket.outputStream
@@ -134,8 +136,18 @@ class LanTransportTest {
             over.await(20, java.util.concurrent.TimeUnit.SECONDS)
         }.use { peer ->
             val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300, setupWaitMs = 1000)
-            try { use(link) } finally { over.countDown() }
+            port = peer.port
+            try { use(link); if (!stuck) noClosingThreadLeft(port) } finally { over.countDown() }
         }
+        noClosingThreadLeft(port)
+    }
+
+    /** Waits for the closing threads of the connection to [port], which no other test uses. */
+    private fun noClosingThreadLeft(port: Int) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        fun left() = Thread.getAllStackTraces().keys.filter { it.name == "pandy-lan-close ${config.ip}:$port" && it.isAlive }
+        while (left().isNotEmpty() && System.nanoTime() < deadline) Thread.sleep(20)
+        assertEquals(emptyList(), left(), "a closing thread was left behind")
     }
 
     /** Runs [block] on its own thread, so one that never returns fails the test instead of hanging it. */
@@ -202,7 +214,7 @@ class LanTransportTest {
         }
     }
 
-    @Test fun aSendThatNeverGetsThroughFailsAndEndsTheConnection() = silentPrinter(2) { link ->
+    @Test fun aSendThatNeverGetsThroughFailsAndEndsTheConnection() = silentPrinter(2, stuck = true) { link ->
         val connected = java.util.concurrent.CountDownLatch(1)
         var end: Result<Unit>? = null
         val run = thread(isDaemon = true) { end = runCatching { runBlocking { link.run({ connected.countDown() }, {}) } } }
