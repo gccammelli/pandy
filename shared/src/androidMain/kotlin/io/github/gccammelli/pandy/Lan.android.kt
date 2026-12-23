@@ -129,7 +129,7 @@ internal class PahoLink(
                         else -> e.cause?.message ?: e.message ?: "Couldn't connect to the printer"
                     }))
                 }
-                cont.invokeOnCancellation { closeWithin(3000) { cl.disconnectForcibly(500, 500) } }
+                // Nothing is closed on cancellation: that would run on, and hold up, the thread that cancels (a screen's). The caller closes.
             }
         }
     }

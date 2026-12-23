@@ -140,8 +140,10 @@ class LanTransportTest {
 
     /** Runs [block] on its own thread, so one that never returns fails the test instead of hanging it. */
     private fun returnsWithin(ms: Long, what: String, block: () -> Unit) {
-        val t = thread(isDaemon = true) { block() }
+        var result: Result<Unit>? = null
+        val t = thread(isDaemon = true) { result = runCatching(block) }
         t.join(ms); assertFalse(t.isAlive, "$what didn't return; it is at ${t.stackTrace.take(14).joinToString(" < ")}")
+        result!!.getOrThrow() // a failed assertion in the block fails the test too
     }
 
     @Test fun closingReturnsWhenASilentPrinterKeepsTheConnectionOpen() {
@@ -160,6 +162,34 @@ class LanTransportTest {
             if (stop) returnsWithin(3000, "stopping") { runBlocking { job.cancelAndJoin() } }
             returnsWithin(3000, "close") { link.close() }
             scope.cancel()
+        }
+    }
+
+    /** Screens call stop(): it must not wait for the printer. The connection is closed right after, on another thread. */
+    @Test fun stoppingADirectPrinterReturnsAtOnceAndStillClosesTheConnection() {
+        val connected = java.util.concurrent.CountDownLatch(1); val stopped = java.util.concurrent.CountDownLatch(1)
+        val closed = java.util.concurrent.CountDownLatch(1)
+        Peer { socket ->
+            val input = DataInputStream(socket.inputStream); val output = socket.outputStream
+            input.packet(); output.write(byteArrayOf(0x20, 2, 0, 0)); output.flush()
+            val subscription = input.packet()
+            output.write(byteArrayOf(0x90.toByte(), 3, subscription.second[0], subscription.second[1], 0)); output.flush()
+            input.packet(); input.packet() // the first requests
+            connected.countDown()
+            stopped.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            runCatching { while (input.read() >= 0) Unit }.onFailure { if (it is java.net.SocketTimeoutException) throw it }
+            closed.countDown()
+        }.use { peer ->
+            val printer = DirectPrinter(config, linkFactory = { PahoLink(it, { peer.context.socketFactory }, peer.port) })
+            val scope = CoroutineScope(Dispatchers.IO)
+            scope.launch { runCatching { printer.printers() } }
+            try {
+                assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS), "connected")
+                val start = System.nanoTime(); printer.stop(); val ms = (System.nanoTime() - start) / 1_000_000
+                stopped.countDown()
+                assertTrue(ms < 300, "stop() took $ms ms")
+                assertTrue(closed.await(5, java.util.concurrent.TimeUnit.SECONDS), "the connection was left open")
+            } finally { stopped.countDown(); printer.stop(); scope.cancel() }
         }
     }
 

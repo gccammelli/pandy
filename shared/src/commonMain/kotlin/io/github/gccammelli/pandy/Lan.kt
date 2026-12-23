@@ -39,7 +39,10 @@ import kotlin.time.Clock
 /** [name] is what the printer calls itself (set on its screen; it announces it), shown like Handy shows it. */
 data class LanConfig(val ip: String, val serial: String, val code: String, val model: String, val name: String = "")
 
-/** One MQTT session with the printer. [run] connects, subscribes, hands each report to [onMessage] and returns or throws when the connection drops. */
+/**
+ * One MQTT session with the printer. [run] connects, subscribes, hands each report to [onMessage] and returns or throws when the
+ * connection drops. Whoever called [run] must [close] afterwards, also when it was cancelled; [close] can take a few seconds.
+ */
 interface LanLink {
     suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit)
     fun publish(payload: String)
