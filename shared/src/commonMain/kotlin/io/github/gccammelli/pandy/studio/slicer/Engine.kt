@@ -21,7 +21,11 @@ interface StudioEngine {
     suspend fun plateModel(file: String): ByteArray? = null
 }
 
-/** A finished engine run, platform-neutral: what it reported, the sliced 3MF's bytes and the time it took. */
-class SliceRun(val outcome: SliceOutcome?, val exitCode: Int, val sliced: ByteArray?, val millis: Long, val log: List<String>, val handle: Any?) {
+/**
+ * A finished engine run, platform-neutral: what it reported, the sliced 3MF's bytes and the time it took. [warnings]: what
+ * the slicer warned about a plate it did slice, in its own words (floating regions without supports, for instance).
+ */
+class SliceRun(val outcome: SliceOutcome?, val exitCode: Int, val sliced: ByteArray?, val millis: Long, val log: List<String>, val handle: Any?,
+               val warnings: List<String> = emptyList()) {
     val ok get() = exitCode == 0 && outcome?.ok == true && sliced != null
 }

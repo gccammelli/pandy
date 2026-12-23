@@ -327,6 +327,7 @@ private fun PreviewPanel(studio: Studio, done: SliceState.Done) {
             }
         }
         if (done.warnings.isNotEmpty()) { Gap(8.dp); done.warnings.forEach { T(it, 13.sp, C.Red) } }
+        SlicerWarnings(done.run.warnings)
         if (studio.value("enable_support")?.first == "1" && studio.value("support_type")?.first?.startsWith("tree") == true) {
             Gap(8.dp)
             T("Tree supports: the part matches Bambu Studio, but supports and the layers resting on them can differ slightly " +
@@ -335,9 +336,13 @@ private fun PreviewPanel(studio: Studio, done: SliceState.Done) {
         Gap(12.dp)
         val name = "${studio.scene.objects.firstOrNull()?.name ?: "plate"}.gcode.3mf"
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            val ready = done.warnings.isEmpty() && done.run.sliced != null && studio.printer != null
+            // What Print hands over; null while the plate can't be printed.
+            val print = done.run.sliced?.takeIf { done.warnings.isEmpty() }?.let { file ->
+                studio.printer?.let { StudioPrint(file, name, it.name, studio.usedFilaments(), done.nozzleVolumeTypes, done.run.warnings) }
+            }
+            val ready = print != null
             Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(24.dp)).background(if (ready) C.Accent else C.Track)
-                .clickable(enabled = ready) { StudioSession.print = StudioPrint(done.run.sliced!!, name, studio.printer!!.name, studio.usedFilaments(), done.nozzleVolumeTypes) },
+                .clickable(enabled = ready) { StudioSession.print = print },
                 contentAlignment = Alignment.Center) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Print, null, Modifier.size(18.dp), tint = if (ready) C.OnAccent else C.Sub); Spacer(Modifier.width(8.dp))

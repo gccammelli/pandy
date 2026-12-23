@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -246,11 +247,29 @@ class PlateScreenTest {
 
     private val gcode = "; total estimated time: 1h 41m 21s\n; total filament length [mm] : 3716.44\n; total filament weight [g] : 11.17\nM83\n" +
         "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; FEATURE: Outer wall\nG1 X1 Y0 Z0.2 E0.5\n; FEATURE: Sparse infill\nG1 X2 Y0 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; FEATURE: Outer wall\nG1 X3 Y0 Z0.4 E0.5\n"
-    private fun sliced(warnings: List<String> = emptyList()) {
+    private fun sliced(warnings: List<String> = emptyList(), slicerWarnings: List<String> = emptyList(), file: ByteArray? = byteArrayOf(1, 2, 3)) {
         val model = GcodeParser.parse(gcode)
-        val run = SliceRun(SliceOutcome(0, "Success."), 0, byteArrayOf(1, 2, 3), 10, emptyList(), null)
+        val run = SliceRun(SliceOutcome(0, "Success."), 0, file, 10, emptyList(), null, slicerWarnings)
         scene.preview = model; scene.layerLow = 1; scene.layerHigh = model.layers.size; scene.mode = ViewMode.PREVIEW
         studio.state = SliceState.Done(run, model, warnings)
+    }
+
+    @Test fun whatTheSlicerWarnedAboutIsShownAndGoesToThePrintSheet() {
+        val warning = "It seems object Mochi has floating regions. Please re-orient the object or enable support generation."
+        cube(); sliced(slicerWarnings = listOf(warning)); show()
+        text(warning).assertExists()
+        evidence("preview-floating-regions")
+        text("Print").performClick()
+        compose.runOnIdle { assertEquals(listOf(warning), assertNotNull(StudioSession.print).warnings) }
+    }
+
+    @Test fun aLongListOfWarningsLeavesPrintInReach() {
+        val warnings = List(20) { "It seems object Mochi $it has floating regions. Please re-orient the object or enable support generation." }
+        cube(); sliced(slicerWarnings = warnings); show()
+        text(warnings.first()).assertIsDisplayed()
+        text("Print").assertIsDisplayed().assertIsEnabled()
+        text(warnings.last()).performScrollTo().assertIsDisplayed()
+        text("Print").assertIsDisplayed()
     }
 
     @Test fun thePreviewPanelShowsTheResultsAndHandsThePlateToPrinting() {
@@ -274,7 +293,13 @@ class PlateScreenTest {
         show()
         text("Nozzle temperature too high").assertExists()
         assertEquals(1, count("Tree supports: the part matches Bambu Studio"))
-        text("Print").performClick()
+        text("Print").assertIsNotEnabled().performClick()
+        compose.runOnIdle { assertNull(StudioSession.print) }
+    }
+
+    @Test fun aPlateWithoutASlicedFileCantBePrinted() {
+        cube(); sliced(file = null); show()
+        text("Print").assertIsNotEnabled().performClick()
         compose.runOnIdle { assertNull(StudioSession.print) }
     }
 

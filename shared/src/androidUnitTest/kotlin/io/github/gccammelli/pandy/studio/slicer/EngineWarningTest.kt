@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Giancarlo Cammelli
+package io.github.gccammelli.pandy.studio.slicer
+
+import io.github.gccammelli.pandy.studio.model.Mesh
+import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.studio.SliceState
+import io.github.gccammelli.pandy.studio.studio.Studio
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
+import java.io.File
+import java.util.concurrent.Executors
+import kotlin.test.*
+
+/**
+ * The slicer's own warnings through the real slicers: Bambu Studio's and OrcaSlicer's command lines, run here.
+ *
+ *     PANDY_BAMBU_CLI=…/squashfs-root/AppRun PANDY_BAMBU_RESOURCES=…/squashfs-root/resources \
+ *     PANDY_ORCA_CLI=…/squashfs-root/AppRun PANDY_ORCA_RESOURCES=…/OrcaSlicer/resources \
+ *       ./gradlew :shared:testDebugUnitTest --tests '*EngineWarningTest*'
+ *
+ * An engine without its variables is skipped. A plate that needs supports is sliced and warned about, never refused and
+ * never passed over in silence.
+ */
+class BambuEngineWarningTest : EngineWarningTest("bambu", "PANDY_BAMBU")
+class OrcaEngineWarningTest : EngineWarningTest("orca", "PANDY_ORCA")
+
+abstract class EngineWarningTest(private val engineId: String, private val env: String) {
+    private val cli = System.getenv("${env}_CLI")?.let(::File)
+    private val resources = System.getenv("${env}_RESOURCES")?.let(::File)
+    private val executor = Executors.newSingleThreadExecutor()
+    private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+
+    @AfterTest fun stop() { executor.shutdown() }
+
+    private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState = runBlocking(scope.coroutineContext) {
+        assumeTrue("the $engineId command line and resources are set", cli != null || resources != null)
+        // Set but wrong is a mistake, not a reason to skip an engine in silence.
+        assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
+        assertTrue(resources?.isDirectory == true, "${env}_RESOURCES is a folder")
+        val host = EngineDesktop(engineId, cli!!, resources!!)
+        val s = Studio(host, scope).also { host.studio = it }
+        s.load("Bambu Lab X1 Carbon 0.4 nozzle").join()
+        assertNull(s.loadError, s.loadError)
+        for ((name, mesh) in objects) s.addSample(name, mesh)
+        for ((k, v) in settings) s.set(k, Setting.One(v))
+        s.slice()
+        // Longer than EngineDesktop gives the slicer, so a worker that died fails the test instead of hanging it.
+        kotlinx.coroutines.withTimeout(6 * 60_000L) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(50) }
+        s.state
+    }
+
+    private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState.Done =
+        slice(*objects, settings = settings).let { it as? SliceState.Done ?: fail("slice: $it") }
+
+    private fun Mesh.moved(x: Float, y: Float, z: Float) = Mesh(FloatArray(positions.size) { positions[it] + when (it % 3) { 0 -> x; 1 -> y; else -> z } }, indices)
+    private operator fun Mesh.plus(o: Mesh) = Mesh(positions + o.positions, indices + IntArray(o.indices.size) { o.indices[it] + vertexCount })
+    private val cube = Shapes.box(20f, 20f, 10f)
+    /** A cube with a block beside it that starts 5 mm above the bed, on nothing. */
+    private val floating = cube + Shapes.box(6f, 6f, 5f).moved(30f, 0f, 5f)
+
+    @Test fun aFloatingRegionIsWarnedAboutAndStillPrintable() {
+        val done = sliced("ninja" to floating)
+        val warning = done.run.warnings.single()
+        assertTrue("ninja" in warning && "floating regions" in warning, warning)
+        assertTrue(done.warnings.isEmpty(), "nothing stops the print: ${done.warnings}")
+    }
+
+    @Test fun aFloatingCantileverIsWarnedAbout() {
+        val warning = sliced("arm" to cube + Shapes.box(40f, 6f, 3f).moved(0f, 0f, 7f)).run.warnings.single()
+        assertTrue("arm" in warning && "floating cantilever" in warning, warning)
+    }
+
+    @Test fun everyFloatingObjectIsNamed() {
+        val warnings = sliced("one" to floating, "fine" to cube, "two" to floating).run.warnings
+        assertEquals(2, warnings.size, warnings.toString())
+        for (name in listOf("one", "two")) assertTrue(warnings.any { "object $name has" in it }, warnings.toString())
+    }
+
+    @Test fun aSupportedOrPlainPlateHasNoWarning() {
+        assertEquals(emptyList(), sliced("ninja" to floating, settings = mapOf("enable_support" to "1")).run.warnings)
+        assertEquals(emptyList(), sliced("cube" to cube).run.warnings)
+    }
+
+    @Test fun layersWithNothingToPrintAreRefused() {
+        val state = slice("gap" to cube + cube.moved(0f, 0f, 14f))
+        assertTrue(state is SliceState.Failed, state.toString())
+        // The slicer's own refusal, not a failure to run it or the tail of a log line.
+        assertTrue("Failed slicing the model" in state.message && "no_check" !in state.message, state.message)
+    }
+}

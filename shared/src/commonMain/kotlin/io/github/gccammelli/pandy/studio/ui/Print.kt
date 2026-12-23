@@ -182,6 +182,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         Gap(2.dp)
         T("${p.name} · ${print.printer.removePrefix("Bambu Lab ")}" + (nozzleFlowLabel(print.nozzleVolumeTypes)?.let { " · $it" } ?: ""), 13.sp, C.Sub)
         block?.let { Gap(10.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+        SlicerWarnings(print.warnings)
         Gap(14.dp)
         print.filaments.forEachIndexed { i, f ->
             val tray = trays[i]

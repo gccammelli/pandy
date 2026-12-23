@@ -37,7 +37,10 @@ import kotlinx.coroutines.withContext
 sealed class SliceState {
     data object Idle : SliceState()
     data class Running(val status: String, val progress: Float?) : SliceState()
-    /** [nozzleVolumeTypes]: the nozzle flow types it was sliced for ([SliceJob.nozzleVolumeTypes]; null is Standard). */
+    /**
+     * [warnings]: why the plate must not be printed. What the slicer itself warned about is in [run]'s warnings, and doesn't stop a print.
+     * [nozzleVolumeTypes]: the nozzle flow types it was sliced for ([SliceJob.nozzleVolumeTypes]; null is Standard).
+     */
     class Done(val run: SliceRun, val gcode: GcodeModel, val warnings: List<String>, val nozzleVolumeTypes: List<String>? = null, val layers: PlateLayers? = null) : SliceState()
     /** [pluginUpdate]: the slicer plugin is too old for this slice; a newer one fixes it. */
     data class Failed(val message: String, val pluginUpdate: Boolean = false) : SliceState()
@@ -623,9 +626,11 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
         /**
          * OrcaSlicer prints the reason on its own line, just before "run found error": that line, when it reads as a
-         * sentence rather than a log record.
+         * sentence rather than a log record. The tail of a logged warning ("…, no_check=0") isn't one: the plugin's own
+         * message has that reason whole.
          */
-        fun plainReason(line: String): String? = line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.startsWith("[") }
+        fun plainReason(line: String): String? =
+            line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.contains(", no_check=") }
 
         /** The reason in a log line "… got error when validate: The prime tower …", or null. */
         fun validateError(line: String): String? = line.substringAfter("got error when validate:", "").trim().takeIf { it.isNotEmpty() }

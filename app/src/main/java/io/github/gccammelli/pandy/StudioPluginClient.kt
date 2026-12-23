@@ -173,8 +173,11 @@ class StudioPluginClient(private val context: Context, val engineId: String = "b
             if (log.size < 1000) log.add(line)
             onLog(line)
         }
-        require(JSONObject(response).getInt("version") == 1) { "Unsupported slicer response." }
-        return SliceRun(SliceOutcome(0, "Success."), 0, bytes, SystemClock.elapsedRealtime() - started, log, null)
+        val reply = JSONObject(response)
+        require(reply.getInt("version") == 1) { "Unsupported slicer response." }
+        // Plugins up to 0.1.5 don't pass the slicer's warnings on.
+        val warnings = reply.optJSONArray("warnings")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty().filter { it.isNotBlank() }
+        return SliceRun(SliceOutcome(0, "Success."), 0, bytes, SystemClock.elapsedRealtime() - started, log, null, warnings)
     }
 
     suspend fun serverSlice(json: String, model: ByteArray): PhoneSlicerResponse {

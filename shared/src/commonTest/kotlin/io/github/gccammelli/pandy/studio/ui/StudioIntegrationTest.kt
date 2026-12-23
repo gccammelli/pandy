@@ -434,6 +434,7 @@ class StudioIntegrationTest {
     @Test fun aPlateOnlyPrintsOnAReadyPrinterOfTheModelAndNozzleItWasSlicedFor() {
         val print = plate(filament(1, "PLA", "#FFFFFF"))
         assertNull(studioPrintBlock(print, printer()))
+        assertNull(studioPrintBlock(StudioPrint(print.file, print.name, print.printer, print.filaments, warnings = listOf("Floating regions.")), printer()), "a slicer warning informs, it never blocks")
         assertEquals(io.github.gccammelli.pandy.H3C_PRINT_BLOCK, studioPrintBlock(print, printer("H3C")))
         val name = printer().name
         assertEquals("$name is offline.", studioPrintBlock(print, printer("X1C", "binary_sensor.online" to "off")))
