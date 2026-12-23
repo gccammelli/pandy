@@ -213,6 +213,30 @@ class StudioNozzleFlowTest {
         assertNull(nozzleMismatch())
     }
 
+    @Test fun aTypeChosenBeforeThePrinterReportsAnythingIsForTheFirstOneWithThatPreset() = studio {
+        chooseNozzleFlow(0, "High Flow")
+        setConnectedNozzles(x2d, null, "A") // its size, but not its flow types yet
+        setConnectedNozzles(x2d.replace("0.4", "0.6"), null, "A")
+        assertNull(nozzleVolumeTypes(), "nozzles of another size")
+        setConnectedNozzles(null, null, "none")
+        chooseNozzleFlow(0, "High Flow")
+        setConnectedNozzles(x2d, null, "A")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "B")
+        assertNull(nozzleVolumeTypes(), "another X2D")
+    }
+
+    @Test fun aTypeChosenForNozzlesStillToBeFittedStaysWhenTheyAre() = studio {
+        setConnectedNozzles(x2d.replace("0.4", "0.6"), listOf("Standard", "Standard"), "A")
+        chooseNozzleFlow(0, "E3D High Flow") // for the 0.4 mm preset
+        setConnectedNozzles(x2d.replace("0.4", "0.6"), listOf("High Flow", "Standard"), "A")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes())
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes())
+        assertEquals("0.4 mm, Standard", nozzleMismatch(), "it says what the printer reports")
+        setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A")
+        assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes(), "changed again since")
+    }
+
     @Test fun aChosenTypeStaysWhilePandyShowsAnotherPrinter() = studio {
         setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
         chooseNozzleFlow(0, "E3D High Flow")

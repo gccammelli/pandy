@@ -275,8 +275,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     private fun ChosenFlow.after(now: Connected): ChosenFlow? = when {
         // Another size: only on the printer it was chosen over. Pandy showing another printer changes nothing.
         now.preset != preset -> takeIf { over == null || over.printer != now.printer }
-        now.types == null || now == over -> this
-        // The first report since the choice isn't a change.
+        now == over -> this
+        // The printer it is for, before it says its flow types.
+        now.types == null -> if (over == null) copy(over = now) else this
+        // The first report since the choice isn't a change, nor are the nozzles it was chosen for being fitted.
         over == null || over == now.copy(types = null) -> copy(over = now)
         else -> null
     }

@@ -59,7 +59,8 @@ slicer** again.
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
   made there replaces what the connected printer reports until its nozzles change, another preset is chosen, or an
-  engine is selected whose profile doesn't have that flow type.
+  engine is selected whose profile doesn't have that flow type. A type chosen for a size the printer doesn't have yet
+  stays when nozzles of that size are fitted; the nozzle sheet says so if the printer then reports another type.
 * **Layer heights** (tap an object, then its **Uniform** button): each object can have its own layer heights, as
   with Bambu Studio's and OrcaSlicer's variable layer height tool:
   * **Adaptive**: thin layers where the surface is close to flat, thick ones on upright walls. **Quality** goes from
