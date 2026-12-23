@@ -43,17 +43,37 @@ class LanTest {
         return Printer(info, ents.associate { it.second.id to it.second })
     }
 
+    @Test fun savedPrintersGetTheModelTheirSerialNumberNames() {
+        assertEquals("H2D Pro", savedModel("H2S", "239123")) // what earlier versions saved
+        assertEquals("H2S", savedModel("Bambu printer", "093123"))
+        assertEquals("H2C", savedModel("O1C2", "31B123"))
+        assertEquals("A2L", savedModel(null, "26A123"))
+        assertEquals("X1C", savedModel("X1C", "00M123"))
+        assertEquals("X1C", savedModel("X1C", "serial")) // no Bambu serial number: as saved
+        assertEquals("future-model", savedModel("future-model", "serial"))
+        assertEquals("Bambu printer", savedModel("Bambu printer", "serial"))
+        assertEquals("Bambu printer", savedModel(null, "serial"))
+    }
+
     @Test fun newerAdvertisementsAndSerialFallbackKeepTheirProductNames() {
         for ((code, serial, expected) in listOf(
             Triple("N7","22E123","P2S"), Triple("N2S","039123","A1"),
             Triple("N1","030123","A1 mini"), Triple("O1D","094123","H2D"),
-            Triple("O1S","239123","H2S"), Triple("N6","20P123","X2D"), Triple("C13","03W123","X1E"),
+            Triple("O1S","093123","H2S"), Triple("N6","20P123","X2D"), Triple("C13","03W123","X1E"),
             Triple("C11","01S123","P1P"), Triple("C12","01P123","P1S"),
             Triple("BL-P001","00M123","X1C"), Triple("BL-P002","00W123","X1"),
+            Triple("O1E","239123","H2D Pro"), Triple("O1C","31B123","H2C"), Triple("O1C2","31B123","H2C"), Triple("N9","26A123","A2L"),
         )) {
             assertEquals(expected, modelName(code))
             assertEquals(expected, modelName(null,serial))
         }
+        for (code in listOf("O1S", "O1D", "O1E", "O1C2", "N6", "N7")) assertEquals(modelName(code), modelName("$code-V2"))
+        for (code in listOf("O1C", "O1C2", "O1E")) assertTrue(rtspCamera(modelName(code, "31B123")), "$code found on the network streams RTSP")
+        assertTrue(isDualNozzleModel(modelName(null, "239123")))
+        for (code in listOf("N10", "H3C", "O1D", "Bambu Lab X1C", "new-code", null)) assertEquals("H3C", modelName(code, "32X123"), "$code")
+        for (code in listOf("bambu lab h2c", "BAMBU LAB H2C", "o1c-v2")) assertEquals("H2C", modelName(code), code)
+        assertEquals("H2D Pro", modelName(null, "mock-h2dpro-1")); assertEquals("H2C", modelName(null, "mock-h2c-1"))
+        assertEquals("P2S", modelName("N7-new", "22E123")) // a code Pandy doesn't know: the serial number tells
         assertEquals("future-model",modelName("future-model"))
         assertEquals("X2D", modelName("X2D"))
         assertEquals("X2S", modelName("X2S"))

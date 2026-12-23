@@ -57,38 +57,46 @@ data class FoundPrinter(val ip: String, val serial: String, val model: String, v
 /** Listens for printers' announcements for [millis]. */
 expect suspend fun discoverPrinters(millis: Long): List<FoundPrinter>
 
-/** Bambu's model codes (SSDP and serial prefixes) → the names Handy shows. */
-fun modelName(code: String?, serial: String = ""): String = when {
-    // The serial also identifies manually added printers and firmware with an unfamiliar SSDP name.
-    serial.startsWith("32X", ignoreCase = true) || code.equals("N10", true) ||
-        code.equals("H3C", true) || code.equals("Bambu Lab H3C", true) -> "H3C"
-    code == null || code.isBlank() -> when {
-        serial.startsWith("H2DPRO", ignoreCase = true) || serial.startsWith("H2D Pro", ignoreCase = true) || serial.startsWith("MOCK-H2DPRO", ignoreCase = true) -> "H2D Pro"
-        serial.startsWith("MOCK-H2C", ignoreCase = true) -> "H2C"
-        serial.startsWith("MOCK-A2L", ignoreCase = true) -> "A2L"
-        else -> when (serial.take(3).uppercase()) {
-            "00M" -> "X1C"; "00W" -> "X1"; "03W" -> "X1E"; "01S" -> "P1P"; "01P" -> "P1S"; "22E" -> "P2S"
-            "039" -> "A1"; "030" -> "A1 mini"; "094" -> "H2D"; "239" -> "H2S"; "20P" -> "X2D"
-            "31B" -> "H2C"; "H2C" -> "H2C"; "A2L" -> "A2L"
-            else -> "Bambu printer"
-        }
+/** A Bambu model: the name Handy shows, the codes it announces itself with (SSDP) and its serial numbers' first three characters. */
+private class BambuModel(val name: String, val serial: String, vararg val codes: String)
+
+/** From Bambu Studio's own printer table (resources/printers: "printer_type" and "sn_prefix"). */
+private val BAMBU_MODELS = listOf(
+    BambuModel("X1C", "00M", "BL-P001"), BambuModel("X1", "00W", "BL-P002"), BambuModel("X1E", "03W", "C13"),
+    BambuModel("P1P", "01S", "C11"), BambuModel("P1S", "01P", "C12"), BambuModel("P2S", "22E", "N7"),
+    BambuModel("A1", "039", "N2S"), BambuModel("A1 mini", "030", "N1"), BambuModel("A2L", "26A", "N9"),
+    BambuModel("H2S", "093", "O1S"), BambuModel("H2D", "094", "O1D"), BambuModel("H2D Pro", "239", "O1E", "H2DPRO"),
+    BambuModel("H2C", "31B", "O1C", "O1C2"), BambuModel("X2D", "20P", "N6"), BambuModel("H3C", "32X", "N10"),
+)
+
+/** The model a real Bambu serial number names, or null. */
+private fun serialModel(serial: String) = BAMBU_MODELS.firstOrNull { serial.startsWith(it.serial, ignoreCase = true) }?.name
+
+/** Bambu's model codes (SSDP) or, without one Pandy knows, the serial number → the names Handy shows. */
+fun modelName(code: String?, serial: String = ""): String {
+    // An H3C's serial number wins over any name: the commands Pandy must not send it are held back by its model.
+    serialModel(serial)?.let { if (it == "H3C") return it }
+    // "O1S-V2" is a later revision of the O1S; "Bambu Lab H2C" and "H2C" are the name itself.
+    val plain = code?.trim()?.replace(CODE_EXTRAS, "").orEmpty()
+    BAMBU_MODELS.firstOrNull { m -> m.name.equals(plain, true) || m.codes.any { it.equals(plain, true) } }?.let { return it.name }
+    if (plain.contains("X1-Carbon", true)) return "X1C"
+    if (plain.contains("X1E", true)) return "X1E"
+    return serialModel(serial) ?: when {
+        plain.isNotEmpty() -> code!!
+        else -> listOf("H2DPRO" to "H2D Pro", "H2D Pro" to "H2D Pro", "H2C" to "H2C", "A2L" to "A2L")
+            .firstOrNull { (id, _) -> serial.startsWith(id, ignoreCase = true) || serial.startsWith("MOCK-$id", ignoreCase = true) }?.second ?: UNKNOWN_MODEL
     }
-    code.contains("X1-Carbon", true) || code == "BL-P001" -> "X1C"
-    code.contains("X1E", true) || code == "C13" -> "X1E"
-    code == "BL-P002" -> "X1"
-    code == "C11" -> "P1P"
-    code == "C12" -> "P1S"
-    code == "N7" -> "P2S"
-    code == "N2S" -> "A1"
-    code == "N1" -> "A1 mini"
-    code == "O1D" -> "H2D"
-    code == "O1S" -> "H2S"
-    code.equals("N6", true) || code.equals("X2D", true) -> "X2D"
-    code.equals("H2C", true) || code.equals("Bambu Lab H2C", true) -> "H2C"
-    code.equals("H2DPRO", true) || code.equals("H2D Pro", true) || code.equals("Bambu Lab H2D Pro", true) || code.equals("Bambu Lab H2DPRO", true) -> "H2D Pro"
-    code.equals("A2L", true) || code.equals("Bambu Lab A2L", true) -> "A2L"
-    else -> code
 }
+
+private const val UNKNOWN_MODEL = "Bambu printer"
+private val CODE_EXTRAS = Regex("^Bambu Lab |-V2$", RegexOption.IGNORE_CASE)
+
+/**
+ * The model of a printer saved by any version of Pandy. The serial number decides where it can: earlier versions saved an
+ * H2D Pro added by serial number as an H2S, and some models by their code or as "Bambu printer".
+ */
+fun savedModel(saved: String?, serial: String): String =
+    serialModel(serial) ?: modelName(saved?.takeUnless { it == UNKNOWN_MODEL }, serial)
 
 /** X1, X2, H2, H3C and P2 cameras stream RTSP; P1 and A1 send JPEG frames. */
 fun rtspCamera(model: String) = model == "H3C" || model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
@@ -1125,8 +1133,8 @@ class DirectPrinter(
         val service = path.removePrefix("/api/services/")
         if (config.model == "H3C" && service in setOf("bambu_lab/load_filament", "bambu_lab/unload_filament",
                 "bambu_lab/set_filament", "bambu_lab/print_project_file", "bambu_lab/start_filament_drying",
-                "bambu_lab/stop_filament_drying", "bambu_lab/ams_user_setting", "bambu_lab/select_extruder"))
-            throw ApiException("Use Bambu Studio for H3C PrintTool and spool commands")
+                "bambu_lab/stop_filament_drying", "bambu_lab/ams_user_setting", "bambu_lab/select_extruder", "bambu_lab/extrude_retract"))
+            throw ApiException(H3C_TOOL_BLOCK)
         when (service) {
             "light/turn_on", "light/turn_off" -> publish(buildJsonObject {
                 putJsonObject("system") {
