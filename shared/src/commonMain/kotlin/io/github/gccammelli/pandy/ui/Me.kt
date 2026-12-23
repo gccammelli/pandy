@@ -212,8 +212,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         Repo.act({ err(it); busy = false }) {
             val path = needHa().ensureOnPrinter(p.serial, f)
             startPrint(p, path, info.plate, mapping, timelapse, leveling, flow)
-            busy = false
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { close(); Nav.stack.clear(); Nav.tab = 1 }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; close(); Nav.stack.clear(); Nav.tab = 1 }
         }
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
