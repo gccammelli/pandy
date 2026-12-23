@@ -229,8 +229,8 @@ internal class PreferPrimaryBackend(
             throw e
         } catch (e: ApiException) {
             if (e.message == DirectPrinter.NEEDS_HA) fallback.post(path, body)
-            // An entity or device the printer doesn't have says nothing about the connection: no fall back.
-            else if (e.message == DirectPrinter.UNKNOWN_CONTROL) throw e
+            // An entity or device the printer doesn't have, or a command Pandy won't send the H3C, says nothing about the connection: no fall back.
+            else if (e.message == DirectPrinter.UNKNOWN_CONTROL || e.message == H3C_TOOL_BLOCK) throw e
             else { useFallback(); throw e }
         } catch (e: Exception) {
             useFallback(); throw e // Retrying a printer command could send it twice.

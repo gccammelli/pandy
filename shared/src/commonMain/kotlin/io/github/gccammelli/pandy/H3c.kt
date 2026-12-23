@@ -5,6 +5,9 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C."
 
+/** The refusal of a command for the PrintTools or spools: the rack takes none of the four-slot AMS's. */
+internal const val H3C_TOOL_BLOCK = "Use Bambu Studio for H3C PrintTool and spool commands"
+
 internal fun toolKind(code: String?) = when (code) {
     "HS01" -> "Standard"
     "HT01" -> "TPU 2.85"

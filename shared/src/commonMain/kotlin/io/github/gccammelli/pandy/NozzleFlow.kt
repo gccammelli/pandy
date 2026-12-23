@@ -28,14 +28,14 @@ private val STANDARD_NOZZLES = setOf("stainless_steel", "hardened_steel", "tungs
 /**
  * The flow type of each of the printer's nozzles as the slicer's extruders list them (left first, as its
  * `nozzle_volume_type`), or null when the printer hasn't said (or Pandy doesn't slice for its nozzles: the H2C's
- * nozzle rack). Like Bambu Studio's "sync extruders", a 0.2 mm nozzle and the X1E are always Standard.
+ * nozzle rack, the H3C's and P3C's PrintTools). Like Bambu Studio's "sync extruders", a 0.2 mm nozzle and the X1E are always Standard.
  */
 fun nozzleVolumeTypes(p: Printer): List<String>? = nozzleFlows(p)?.takeIf { null !in it }?.filterNotNull()
 
-/** [nozzleVolumeTypes] side by side, null for a nozzle that hasn't said; null for a printer Pandy doesn't slice for (H2C). */
+/** [nozzleVolumeTypes] side by side, null for a nozzle that hasn't said; null for a printer that swaps nozzles while it prints: the mounted one doesn't speak for the rest. */
 fun nozzleFlows(p: Printer): List<String?>? {
     val model = p.model.uppercase()
-    if (model.startsWith("H2C")) return null
+    if (listOf("H2C", "H3C", "P3C").any { model.startsWith(it) }) return null
     if (model.startsWith("X1E")) return listOf(STANDARD_FLOW)
     // A 0.2 mm nozzle is sliced as Standard whatever its type: without its size only a Standard type is known.
     fun flow(type: String?, diameter: String?): String? = when (diameter?.toDoubleOrNull()) {

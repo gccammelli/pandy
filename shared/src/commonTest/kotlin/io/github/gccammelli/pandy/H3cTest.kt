@@ -125,10 +125,33 @@ class H3cTest {
             { error("No printer connection expected") })
         try {
             for (op in listOf("load_filament", "set_filament", "unload_filament", "print_project_file",
-                    "ams_user_setting", "start_filament_drying", "stop_filament_drying", "select_extruder")) {
+                    "ams_user_setting", "start_filament_drying", "stop_filament_drying", "select_extruder", "extrude_retract")) {
                 val error = assertFailsWith<ApiException> { printer.post("/api/services/bambu_lab/$op", "{}") }
                 assertTrue(error.message.orEmpty().contains("PrintTool"))
             }
         } finally { printer.stop() }
+    }
+
+    @Test fun theMountedToolDoesNotSetTheFlowTypeOfTheWholeRack() {
+        assertNull(nozzleFlows(h3cPrinter()))
+        val p3c = h3cPrinter().let { Printer(it.info.copy(model = "P3C"), emptyMap()) }
+        assertNull(nozzleFlows(p3c))
+    }
+
+    @Test fun aRefusedCommandKeepsTheDirectConnection() = runBlocking<Unit> {
+        val direct = DirectPrinter(LanConfig("192.0.2.5", "32XTEST00000000", "", "H3C"), true, { error("No printer connection expected") })
+        val ha = object : HaBackend {
+            override val base = "https://ha.example"
+            override suspend fun get(path: String) = error("Home Assistant must not be asked")
+            override suspend fun post(path: String, body: String) = error("Home Assistant must not be asked")
+            override suspend fun bytes(path: String) = error("Home Assistant must not be asked")
+            override suspend fun ws(commands: List<kotlinx.serialization.json.JsonObject>) = error("Home Assistant must not be asked")
+            override suspend fun stream(subscribe: kotlinx.serialization.json.JsonObject, onEvent: (kotlinx.serialization.json.JsonObject) -> Unit) = error("Home Assistant must not be asked")
+        }
+        try {
+            val backend = PreferPrimaryBackend(direct, ha)
+            for (op in listOf("load_filament", "print_project_file")) assertFailsWith<ApiException> { backend.post("/api/services/bambu_lab/$op", "{}") }
+            assertTrue(backend.usingPrimary, "a refusal says nothing about the connection")
+        } finally { direct.stop() }
     }
 }

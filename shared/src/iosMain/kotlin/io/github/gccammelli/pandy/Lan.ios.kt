@@ -117,7 +117,7 @@ import kotlinx.cinterop.UIntVar
 private val TLS_READ = staticCFunction(::tlsRead)
 private val TLS_WRITE = staticCFunction(::tlsWrite)
 
-private val CERTS = listOf("bambu.cert", "bambu_h2c_251122.cert", "bambu_p2s_250626.cert", "bambu_x2c_260425.cert")
+private val CERTS = listOf("bambu.cert", "bambu_h2c_251122.cert", "bambu_h3c_260116.cert", "bambu_p2s_250626.cert", "bambu_x2c_260425.cert")
 private const val SO_NOSIGPIPE_VALUE = 0x1022 // Darwin's Kotlin POSIX bindings do not expose this socket option consistently.
 
 /** SecureTransport's peer ID is the session-cache key; sharing it makes FTPS data TLS resume the control session. */

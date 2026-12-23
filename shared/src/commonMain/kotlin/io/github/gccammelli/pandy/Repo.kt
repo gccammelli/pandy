@@ -70,7 +70,7 @@ object Repo {
             val sn = o["serial"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val ip = o["ip"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val code = store.secrets.get("lan_code_$sn") ?: return@mapNotNull null
-            LanConfig(ip, sn, code, modelName(o["model"]?.jsonPrimitive?.contentOrNull, sn), o["name"]?.jsonPrimitive?.contentOrNull ?: "")
+            LanConfig(ip, sn, code, savedModel(o["model"]?.jsonPrimitive?.contentOrNull, sn), o["name"]?.jsonPrimitive?.contentOrNull ?: "")
         }
     }.getOrDefault(emptyList())
     val lan: LanConfig? get() {
@@ -110,7 +110,7 @@ object Repo {
         val sn = store.settings.getString("lan_serial") ?: return
         val ip = store.settings.getString("lan_ip") ?: return
         val code = store.secrets.get("lan_code") ?: return
-        saveActive(LanConfig(ip, sn, code, modelName(store.settings.getString("lan_model"), sn), store.settings.getString("lan_name") ?: ""))
+        saveActive(LanConfig(ip, sn, code, savedModel(store.settings.getString("lan_model"), sn), store.settings.getString("lan_name") ?: ""))
         store.secrets.set("lan_code", null)
     }
 
@@ -441,6 +441,8 @@ fun Printer.move(axis: String, mm: Int, err: (String) -> Unit) = Repo.act(err) {
 
 /** [extrude] true pushes filament out, false pulls it back. */
 fun Printer.extrude(extrude: Boolean, err: (String) -> Unit) = Repo.act(err) {
+    // The command can't name a tool, and Bambu Studio may have swapped it since the temperature shown was read.
+    if (model == "H3C") throw ApiException(H3C_TOOL_BLOCK)
     bambu("extrude_retract", this@extrude, buildJsonObject { put("type", if (extrude) "Extrude" else "Retract"); put("force", false) })
 }
 
