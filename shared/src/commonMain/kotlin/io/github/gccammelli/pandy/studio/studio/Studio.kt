@@ -177,7 +177,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     }
 
     /** The chosen printer with its nozzle sizes. */
-    val model: PrinterModel? get() = printers.firstOrNull { m -> m.nozzles.any { it.name == printer?.name } }
+    val model: PrinterModel? get() = printers.firstOrNull { printer in it.nozzles }
 
     /** The connected printer as the slicer names it ("X1 Carbon"), or null while Pandy doesn't know its nozzle size. */
     val connectedModel: String? get() = connected?.preset?.removePrefix("Bambu Lab ")?.replace(Regex(" [0-9.]+ nozzle$"), "")

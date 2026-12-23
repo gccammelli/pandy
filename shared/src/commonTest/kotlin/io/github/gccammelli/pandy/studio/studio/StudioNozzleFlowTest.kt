@@ -210,6 +210,7 @@ class StudioNozzleFlowTest {
     @Test fun choosingTheSamePrinterOrNozzleAgainKeepsTheSlice() = studio {
         assertIs<SliceState.Done>(sliced())
         chooseModel(model!!); chooseNozzle(printer!!)
+        chooseNozzleFlow(2, "High Flow") // there is no third nozzle
         assertIs<SliceState.Done>(state)
     }
 
