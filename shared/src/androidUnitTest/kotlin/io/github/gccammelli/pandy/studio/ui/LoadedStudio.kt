@@ -25,6 +25,7 @@ internal fun loadedStudio(host: Platform): Studio {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(1)
         }
+        studio.loadError?.let { fail("Studio failed to load its profiles: $it") } // load() completes normally on failure
         return studio
     } catch (e: Throwable) {
         scope.cancel() // a Studio that is returned still needs its scope

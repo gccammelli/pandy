@@ -496,7 +496,12 @@ class ScreenTest {
         val withoutStorage = object : HaBackend by FakeHomeAssistant() {} // connected, but with no access to the printer's files
         Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }.set(Repo, withoutStorage)
         compose.onNodeWithContentDescription("Delete benchy.3mf").performClick()
+        val actions = (Repo::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(Repo) as kotlinx.coroutines.CoroutineScope)
+            .coroutineContext[kotlinx.coroutines.Job]!!
+        val earlier = actions.children.toSet()
         compose.onNodeWithText("Delete").performClick()
+        // The list is already empty once the dialog closes, so also wait until the delete action has finished.
+        compose.waitUntil(5000) { compose.waitForIdle(); actions.children.all { it in earlier } }
         compose.waitUntil(5000) { compose.onAllNodesWithText("This folder is empty").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Delete benchy.3mf?").assertDoesNotExist()
         assertTrue(runBlocking { storage.listFiles("/cache") }.any { it.name == "benchy.3mf" })
