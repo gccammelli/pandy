@@ -165,6 +165,15 @@ class LanTransportTest {
         }
     }
 
+    @Test fun noCommandGoesOutWhileTheConnectionIsStillBeingSetUp() = silentPrinter(1) { link ->
+        // The login is answered, the subscription isn't: the socket is connected until the setup gives up.
+        val run = thread(isDaemon = true) { runCatching { runBlocking { link.run({ fail("not set up") }, {}) } } }
+        while (run.isAlive) {
+            assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
+            Thread.sleep(5)
+        }
+    }
+
     /** Screens call stop(): it must not wait for the printer. The connection is closed right after, on another thread. */
     @Test fun stoppingADirectPrinterReturnsAtOnceAndStillClosesTheConnection() {
         val connected = java.util.concurrent.CountDownLatch(1); val stopped = java.util.concurrent.CountDownLatch(1)
@@ -200,6 +209,8 @@ class LanTransportTest {
         assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS))
         // More than the network buffers take, so it stays stuck on a printer that doesn't read.
         returnsWithin(3000, "the send") { assertFailsWith<ApiException> { link.publish("x".repeat(20_000_000)) } }
+        // The socket is still open here, but the connection isn't used again.
+        assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
         run.join(3000); assertFalse(run.isAlive, "the connection was kept")
         assertTrue(end!!.exceptionOrNull() is ApiException, "$end")
         returnsWithin(5000, "close") { link.close() }

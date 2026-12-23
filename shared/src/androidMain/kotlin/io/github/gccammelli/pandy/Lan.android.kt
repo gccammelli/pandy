@@ -90,6 +90,8 @@ internal class PahoLink(
     private val setupWaitMs: Long = 20_000, // connecting alone may take 10 s
 ) : LanLink {
     private var client: MqttClient? = null
+    /** Commands are taken: from when the connection is set up until it first fails, even if its socket lives on for a moment. */
+    @Volatile private var open = false
     /** Ends the running connection: null when it was closed, or why it failed. */
     @Volatile private var end: (ApiException?) -> Unit = {}
 
@@ -102,6 +104,7 @@ internal class PahoLink(
                 // The connection can drop while it is still being set up: only the first of the two reports counts.
                 val ended = AtomicBoolean(false)
                 val finish = { why: ApiException? ->
+                    open = false // before anyone hears of it
                     if (ended.compareAndSet(false, true)) cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
                 }
                 end = finish
@@ -122,6 +125,7 @@ internal class PahoLink(
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
                     cl.timeToWait = publishWaitMs
+                    open = true
                     onConnected()
                 } catch (e: Exception) {
                     finish(ApiException(when ((e as? MqttException)?.reasonCode) {
@@ -135,7 +139,7 @@ internal class PahoLink(
     }
 
     override fun publish(payload: String) {
-        val cl = client?.takeIf { it.isConnected } ?: throw ApiException("Not connected to the printer")
+        val cl = client?.takeIf { open && it.isConnected } ?: throw ApiException("Not connected to the printer")
         try {
             cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
         } catch (e: MqttException) {
