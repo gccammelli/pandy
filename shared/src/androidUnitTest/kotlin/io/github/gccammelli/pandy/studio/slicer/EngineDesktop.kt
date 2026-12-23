@@ -12,8 +12,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.concurrent.TimeUnit
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * Studio's platform over a desktop slicer's command line, run as the slicer plugin runs its engine: the same files and
@@ -38,7 +36,8 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
             val started = System.currentTimeMillis()
             val p = pb.command(listOf(cli.path) + job.arguments().let { it.dropLast(1) + extra + it.last() } + listOf("--outputdir", dir.path))
                 .directory(dir).redirectErrorStream(true).redirectOutput(File(dir, "log.txt")).start()
-            try { assertTrue(p.waitFor(5, TimeUnit.MINUTES), "the slicer finished") }
+            // Exceptions, not assertions: Studio turns them into a failed slice, which the test sees.
+            try { check(p.waitFor(5, TimeUnit.MINUTES)) { "The slicer did not finish." } }
             finally { if (p.isAlive) { p.destroyForcibly(); p.waitFor(30, TimeUnit.SECONDS) } }
             // The plugin's service sends each line cut to 1024 characters.
             val log = File(dir, "log.txt").readLines().map { it.take(1024) }
@@ -52,7 +51,7 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
     private fun warnings(result: String?, log: List<String>): List<String> =
         if (engineId == "orca") Json.parseToJsonElement(result!!).jsonObject["warnings"]!!.jsonArray.map {
             // Any other class (a replaced config value) makes the plugin refuse the slice.
-            assertEquals("slicing_warning_non_critical", it.jsonObject["class"]!!.jsonPrimitive.content)
+            it.jsonObject["class"]!!.jsonPrimitive.content.let { c -> check(c == "slicing_warning_non_critical") { "Orca warning class $c" } }
             it.jsonObject["text"]!!.jsonPrimitive.content
         }
         else log.mapNotNull { it.substringAfter("found NON_CRITICAL slicing warnings: ", "").trim().ifEmpty { null } }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -470,6 +471,16 @@ class StudioTabTest {
         // It informs; printing still only asks to confirm.
         compose.onNodeWithText("Print (demo)").performClick()
         compose.onNodeWithText("Start demo print?").assertExists()
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp") fun onASmallPhoneManyWarningsLeaveThePrintSheetsButtonInReach() {
+        val warnings = List(20) { "It seems object ninja $it has floating regions. Please re-orient the object or enable support generation." }
+        val pla = listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42"))
+        Nav.tab = STUDIO_TAB
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "ninja.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla, warnings = warnings), printer) {} }
+        evidence("print-sheet-many-warnings-small")
+        compose.onNodeWithText("Print (demo)").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Start demo print?").assertIsDisplayed()
     }
 
     @Test fun printingAStudioPlateAsksBeforeItStarts() {

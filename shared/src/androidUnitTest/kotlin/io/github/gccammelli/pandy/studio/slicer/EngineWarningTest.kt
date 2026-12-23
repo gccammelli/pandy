@@ -28,7 +28,7 @@ import kotlin.test.*
 class BambuEngineWarningTest : EngineWarningTest("bambu", "PANDY_BAMBU")
 class OrcaEngineWarningTest : EngineWarningTest("orca", "PANDY_ORCA")
 
-abstract class EngineWarningTest(private val engineId: String, env: String) {
+abstract class EngineWarningTest(private val engineId: String, private val env: String) {
     private val cli = System.getenv("${env}_CLI")?.let(::File)
     private val resources = System.getenv("${env}_RESOURCES")?.let(::File)
     private val executor = Executors.newSingleThreadExecutor()
@@ -37,7 +37,10 @@ abstract class EngineWarningTest(private val engineId: String, env: String) {
     @AfterTest fun stop() { executor.shutdown() }
 
     private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState = runBlocking(scope.coroutineContext) {
-        assumeTrue("the $engineId command line and resources are set", cli?.canExecute() == true && resources?.isDirectory == true)
+        assumeTrue("the $engineId command line and resources are set", cli != null || resources != null)
+        // Set but wrong is a mistake, not a reason to skip an engine in silence.
+        assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
+        assertTrue(resources?.isDirectory == true, "${env}_RESOURCES is a folder")
         val host = EngineDesktop(engineId, cli!!, resources!!)
         val s = Studio(host, scope).also { host.studio = it }
         s.load("Bambu Lab X1 Carbon 0.4 nozzle").join()
@@ -45,7 +48,8 @@ abstract class EngineWarningTest(private val engineId: String, env: String) {
         for ((name, mesh) in objects) s.addSample(name, mesh)
         for ((k, v) in settings) s.set(k, Setting.One(v))
         s.slice()
-        while (s.state is SliceState.Running) kotlinx.coroutines.delay(50)
+        // Longer than EngineDesktop gives the slicer, so a worker that died fails the test instead of hanging it.
+        kotlinx.coroutines.withTimeout(6 * 60_000L) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(50) }
         s.state
     }
 
