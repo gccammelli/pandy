@@ -456,6 +456,22 @@ class StudioTabTest {
         evidence("studio-home-high-flow")
     }
 
+    @Test fun thePrintSheetRepeatsWhatTheSlicerWarnedAbout() {
+        val warning = "It seems object ninja has floating regions. Please re-orient the object or enable support generation."
+        val pla = listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42"))
+        var print by androidx.compose.runtime.mutableStateOf(StudioPrint(byteArrayOf(1), "ninja.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla))
+        Nav.tab = STUDIO_TAB
+        show { StudioPrintSheet(print, printer) {} }
+        compose.onNodeWithText(warning).assertDoesNotExist()
+        evidence("print-sheet-without-warning")
+        print = StudioPrint(byteArrayOf(1), "ninja.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla, warnings = listOf(warning))
+        compose.onNodeWithText(warning).assertExists()
+        evidence("print-sheet-floating-regions")
+        // It informs; printing still only asks to confirm.
+        compose.onNodeWithText("Print (demo)").performClick()
+        compose.onNodeWithText("Start demo print?").assertExists()
+    }
+
     @Test fun printingAStudioPlateAsksBeforeItStarts() {
         var closed = 0
         val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))

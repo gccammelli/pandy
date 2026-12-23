@@ -47,9 +47,14 @@ class StudioNav {
 /**
  * A sliced plate, ready for the printer: the file, the printer preset it was sliced for and the filaments it uses.
  * [nozzleVolumeTypes]: the nozzle flow types it was sliced for, left first (null: Standard nozzles).
+ * [warnings]: what the slicer warned about the plate; shown before printing, never a reason not to.
  */
 class StudioPrint(val file: ByteArray, val name: String, val printer: String, val filaments: List<Map<String, String>>,
-                  val nozzleVolumeTypes: List<String>? = null)
+                  val nozzleVolumeTypes: List<String>? = null, val warnings: List<String> = emptyList())
+
+/** What the slicer warned about a plate, on the preview and again on the print sheet. */
+@Composable
+internal fun SlicerWarnings(warnings: List<String>) = warnings.forEach { Gap(8.dp); T(it, 13.sp, C.Orange, lh = 18.sp) }
 
 /** The Studio tab's state, kept while the user is on Pandy's other tabs: the plate, where they were, files to open. */
 object StudioSession {

@@ -197,6 +197,7 @@ class LayerEdgeTest {
         assertEquals(2, msg.lines().size, msg)
         assertNull(Studio.plainReason("[2026] log line"))
         assertNull(Studio.plainReason("short"))
+        assertNull(Studio.plainReason("Maybe parts of the object at these height are too thin, or the object has faulty mesh, no_check=0"), "a logged warning's tail")
         assertNull(Studio.plainReason("lowercase sentence that is long enough"))
         assertNull(Studio.plainReason("A" + "a".repeat(500)))
         val first = io.github.gccammelli.pandy.studio.slicer.SliceRun(io.github.gccammelli.pandy.studio.slicer.SliceOutcome(-51, "Refused."), 1, null, 1, listOf("run found error, return -51, exit..."), null)
