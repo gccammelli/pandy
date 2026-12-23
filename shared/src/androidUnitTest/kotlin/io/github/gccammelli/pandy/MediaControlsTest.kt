@@ -4,7 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.media3.common.Player
 import java.lang.reflect.Proxy
 import org.junit.Rule
@@ -15,7 +15,8 @@ import kotlin.test.*
 
 @RunWith(RobolectricTestRunner::class)
 class MediaControlsTest {
-    @get:Rule val compose=createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose=createAndroidComposeRule<ComponentActivity>()
     private var position=0L
     private var duration=60_000L
     private var ready=true

@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.ui
 
+import io.github.gccammelli.pandy.MainThreadStateRule
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -9,7 +10,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -38,10 +39,6 @@ import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.studio.studio.ViewMode
 import io.github.gccammelli.pandy.ui.AppTheme
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -60,7 +57,8 @@ import kotlin.test.assertTrue
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PlateScreenTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val picked = mutableListOf<Pair<String, ByteArray>>()
     private val sliceCalls = mutableListOf<String>()
@@ -90,7 +88,7 @@ class PlateScreenTest {
         override fun pickImage(done: (ByteArray?) -> Unit) = done(null)
         override fun saveImage(jpeg: ByteArray, name: String, done: (Throwable?) -> Unit) = done(null)
     }
-    private val studio = Studio(host, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).also { runBlocking { it.load().join() } }
+    private val studio = loadedStudio(host)
     private val nav = StudioNav()
     private val scene get() = studio.scene
 

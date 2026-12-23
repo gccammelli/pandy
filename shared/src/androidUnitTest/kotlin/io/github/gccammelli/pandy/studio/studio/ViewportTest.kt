@@ -2,13 +2,14 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.studio
 
+import io.github.gccammelli.pandy.MainThreadStateRule
 import android.opengl.GLSurfaceView
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import io.github.gccammelli.pandy.studio.gcode.GcodeParser
 import io.github.gccammelli.pandy.studio.io.SceneObject
 import io.github.gccammelli.pandy.studio.model.Mat4
@@ -29,7 +30,8 @@ import kotlin.test.assertTrue
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ViewportTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val scene = Scene()
     private var dark = false

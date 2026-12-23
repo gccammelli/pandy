@@ -2,10 +2,11 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.ui
 
+import io.github.gccammelli.pandy.MainThreadStateRule
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -43,7 +44,8 @@ import kotlin.test.assertTrue
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StudioScreensTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val schema = """{"layer_height":{"type":"coFloat","label":"Layer height","tooltip":"Height of each layer","sidetext":"mm","min":0.05,"max":0.6},
         "sparse_infill_pattern":{"type":"coEnum","label":"Infill pattern","enum":["grid","gyroid"],"enum_labels":["Grid","Gyroid"],"tooltip":"Pattern of the infill"},

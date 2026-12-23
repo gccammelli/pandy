@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import io.ktor.client.engine.mock.respond
 import androidx.activity.ComponentActivity
 import android.graphics.Bitmap
@@ -43,7 +43,8 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val platform = object : PlatformUi {
         override val appVersion = "test"
@@ -92,15 +93,12 @@ class ScreenTest {
     }
 
     @org.junit.After fun stop() {
-        modelDispatcher = kotlinx.coroutines.Dispatchers.Default
         Repo.stop(); debugDownload.value=null
         testHttpClients.forEach { it.close() }
         restorePrintSettings?.invoke()
     }
 
     @Before fun home() {
-        // Robolectric's unconfined frame clock can otherwise apply background parse completions off the UI thread.
-        modelDispatcher = kotlinx.coroutines.Dispatchers.Main
         Repo.stop()
         val values = mutableMapOf("demo" to "true")
         Repo.init(PlatformStorage(object : KeyValue {
@@ -673,7 +671,8 @@ class ScreenTest {
         try {
             Repo.setCustomStream("http://127.0.0.1:${server.address.port}/live.m3u8"); Repo.setSetting("liveview_autoplay","always")
             compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { LiveView(printer,androidx.compose.ui.Modifier.size(320.dp,180.dp),zoom=true) } } }
-            compose.waitUntil(15000) { compose.waitForIdle(); compose.onAllNodesWithText("Try again",substring=true).fetchSemanticsNodes().isNotEmpty() }
+            // The player retries on Android's clock, which stands still in tests unless it is moved.
+            compose.waitUntil(15000) { org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100)); compose.waitForIdle(); compose.onAllNodesWithText("Try again",substring=true).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Try again").performClick()
         } finally { Repo.setCustomStream(null); Repo.setSetting("liveview_autoplay",null); server.stop(0) }
     }
@@ -1594,7 +1593,8 @@ class ScreenTest {
         compose.onNodeWithContentDescription("Model filament #F0F0F0").assertExists()
         compose.onNodeWithContentDescription("Loaded spool #FFFFFF").assertExists()
         compose.onNodeWithText("A1").assertExists()
-        compose.onNodeWithText("A1").performScrollTo().performClick()
+        // Clicked without a touch: a touch leaves a ripple over the card for about a second, which tints the colours read below.
+        compose.onNodeWithText("A1").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText("Please select filament").assertExists()
         compose.onNodeWithText("AMS 1 · slot 2").performClick()
         compose.onNodeWithText("Confirm").performClick()
@@ -2837,7 +2837,7 @@ class ScreenTest {
         compose.onNodeWithText("0.4mm Stainless steel", substring = true).assertExists()
         compose.onNodeWithText("45°C").assertExists()
         compose.onNodeWithText("Switching Extruder...").assertExists()
-        assertTrue(commands.any { it.first.endsWith("select_extruder") && it.second.contains("\"extruder_index\":1") })
+        compose.waitUntil(5000) { compose.waitForIdle(); commands.any { it.first.endsWith("select_extruder") && it.second.contains("\"extruder_index\":1") } }
     }
 
     @Test fun dualNozzleExtrudeAndRetractTargetSelectedToolhead() {
@@ -3032,7 +3032,7 @@ class ScreenTest {
         compose.onNodeWithText("Right Nozzle (R)").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Switching Extruder...").assertExists()
-        assertTrue(commands.any { it.first.endsWith("select_extruder") && it.second.contains("\"extruder_index\":0") })
+        compose.waitUntil(5000) { compose.waitForIdle(); commands.any { it.first.endsWith("select_extruder") && it.second.contains("\"extruder_index\":0") } }
     }
 
     private fun sampleX2DPrinter(doorOpen: Boolean? = null): Printer {
@@ -3834,8 +3834,7 @@ class ScreenTest {
             compose.onNodeWithText("Unload").performScrollTo().performClick()
             compose.waitForIdle()
         }
-        compose.waitUntil(5000) { compose.waitForIdle(); commands.any { it.first.endsWith("load_filament") } && messages.contains("Can't unload while printing") }
-        org.junit.Assert.assertTrue(commands.any { it.first.endsWith("unload_filament") })
+        compose.waitUntil(5000) { compose.waitForIdle(); commands.any { it.first.endsWith("/load_filament") } && commands.any { it.first.endsWith("/unload_filament") } && messages.contains("Can't unload while printing") }
     }
 
     @Test fun everyPrintOptionToggleSendsItsCommandAndRevertsWhenTheCommandFails() {
