@@ -320,6 +320,33 @@ class ScreenTest {
     }
 
     @Test fun skipShowsObjects() = show("Skip Parts") { SkipScreen(printer) }
+    @Test fun h3cBypassShowsTheExternalMaterialOnlyWhenStorageIsEmpty() {
+        val delta = json.parseToJsonElement("""
+            {"print":{"msg":1,"vir_slot":[{"id":"248","tray_type":"TPU"}],
+              "ams":{"ams":[{"id":"32","tray":[{"id":"7","state":160}]}]}}}
+        """).jsonObject
+        val p = h3cPrinter(mergeReport(h3cStatus(), delta, h3c = true))
+        show("Filament") { FilamentScreen(p) }
+        compose.onNodeWithText("8 Ext").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Set filament price").assertExists()
+        compose.onNodeWithText("Edit filament").assertDoesNotExist()
+    }
+
+    @Test fun h3cFilamentLayout() {
+        val p = h3cPrinter()
+        show("Filament") { FilamentScreen(p) }
+        compose.onNodeWithText("AMS 3H").assertIsDisplayed()
+        compose.onNodeWithText("PrintTools").assertExists()
+        compose.onNodeWithText("Right / Aux", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Tool 4 mounted").assertIsDisplayed()
+        compose.onNodeWithText("Slot 9").assertExists()
+        compose.onNodeWithText("Ext 8").assertExists()
+        compose.onAllNodesWithText("4").onFirst().performClick()
+        compose.onNodeWithText("84%").assertIsDisplayed()
+        compose.onNodeWithText("Set filament price").assertExists()
+        compose.onNodeWithText("Load").assertDoesNotExist()
+    }
+
     @Test fun filamentShowsSpools() = show("Filament") { FilamentScreen(printer) }
     @Test fun settingsShowPrinter() = show("Settings") { PrinterSettingsScreen(printer) }
     @Test fun calibrationShowsOptions() = show("Calibration") { CalibrationScreen(printer) }
