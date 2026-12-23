@@ -92,6 +92,17 @@ class SlicerClientTest {
         }
     }
 
+    @Test fun theSlicersWarningsComeWithThePlateOnBothRoutes() = runTest {
+        val warned = info.dropLast(1) + ""","warnings":["It seems object a has floating regions."]}"""
+        HttpClient(MockEngine { request ->
+            if (request.url.parameters["upload"] == "1") respond("""{"path":"cache/remote.3mf",${warned.drop(1)}""")
+            else respond(byteArrayOf(1), headers = headersOf("X-Pandy-Result", warned))
+        }).use { http ->
+            for (client in listOf(SlicerClient("slicer.local", null, http = http, storageFactory = { Storage() }), SlicerClient(null, null, Supervisor("https://ha.example"), http)))
+                assertEquals(listOf("It seems object a has floating regions."), client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer).second!!.warnings)
+        }
+    }
+
     @Test fun healthAndSliceFailuresRemainExplicit() = runTest {
         for ((status,body) in listOf(200 to """{"version":"2.0"}""",401 to "{}",500 to "not json",200 to "not json")) {
             HttpClient(MockEngine { respond(body,HttpStatusCode.fromValue(status)) }).use { http ->

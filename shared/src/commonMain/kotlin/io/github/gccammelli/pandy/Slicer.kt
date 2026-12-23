@@ -43,8 +43,12 @@ private val slicerHttp = HttpClient {
     expectSuccess = false
 }.localOnlyCleartext()
 
-/** One plate of a sliced file, as Pandy Slicer reports it. */
-data class SlicedPlate(val index: Int, val seconds: Int, val grams: Double, val filaments: List<Map<String, String>>)
+/** One plate of a sliced file, as Pandy Slicer reports it. [warnings]: what the slicer warned about it, in its own words; the user decides. */
+data class SlicedPlate(val index: Int, val seconds: Int, val grams: Double, val filaments: List<Map<String, String>>, val warnings: List<String> = emptyList())
+
+/** The slicer's warnings in a slice reply (floating regions, for instance). Slicers from before they were passed on send none. */
+internal fun slicerWarnings(reply: JsonObject): List<String> = (reply["warnings"] as? JsonArray).orEmpty()
+    .mapNotNull { w -> (w as? JsonPrimitive)?.contentOrNull?.trim()?.take(500)?.ifEmpty { null } }.distinct().take(20)
 
 /**
  * Pandy Slicer, reached at [url] (Docker, or any slicer with an address), or through Home Assistant [ha]: its add-on's
@@ -142,7 +146,7 @@ class SlicerClient(
 
     private fun firstPlate(o: JsonObject, plate: Int): SlicedPlate? = ((o["plates"] as? JsonArray)?.firstOrNull() as? JsonObject)?.let {
         SlicedPlate(it.s("index")?.toIntOrNull() ?: plate, it.s("seconds")?.toIntOrNull() ?: 0, it.s("grams")?.toDoubleOrNull() ?: 0.0,
-            (it["filaments"] as? JsonArray).orEmpty().mapNotNull { f -> (f as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() } })
+            (it["filaments"] as? JsonArray).orEmpty().mapNotNull { f -> (f as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() } }, slicerWarnings(o))
     }
 }
 

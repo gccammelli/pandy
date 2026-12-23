@@ -38,7 +38,7 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
     io.github.gccammelli.pandy.studio.slicer.Safety.problems(gcode.decodeToString()).firstOrNull()?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
-    return file to SlicedPlate(plate, 0, 0.0, filaments)
+    return file to SlicedPlate(plate, 0, 0.0, filaments, slicerWarnings(o))
 }
 
 private fun phoneObject(text: String): JsonObject = runCatching { require(text.length <= 128_000); json.parseToJsonElement(text) as JsonObject }

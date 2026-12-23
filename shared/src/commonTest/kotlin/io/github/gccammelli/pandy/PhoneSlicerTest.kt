@@ -10,6 +10,13 @@ class PhoneSlicerTest {
     private val result = """{"version":1,"source_plate":2,"printer":"printer","bed_type":"textured","project_preserved":true,"output_plate":1,"filaments":[{"id":1,"type":"PLA","color":"#AABBCC"}],"applied_settings":{"wall_loops":"3"}}"""
     private val file = zipStored(listOf("Metadata/plate_1.gcode" to "G28\nG29\n".encodeToByteArray()))
 
+    @Test fun passesTheSlicersWarningsOn() = runTest {
+        suspend fun warnings(extra: String) = phoneSliceResult(PhoneSlicerResponse(result.dropLast(1) + extra + "}", file), mapOf("wall_loops" to "3"), 2, "printer", "textured").second.warnings
+        assertEquals(emptyList(), warnings("")) // plugins up to 0.1.7
+        assertEquals(listOf("floating regions"), warnings(""","warnings":["floating regions"," ",null,{},"floating regions "]"""))
+        assertEquals(emptyList(), warnings(""","warnings":"odd""""))
+    }
+
     @Test fun requestIncludesPrintChoicesAndNoCredentials() {
         val request = phoneSliceRequest(2, "model", "printer", "textured", "PLA", "#ffffff", mapOf("wall_loops" to "3"))
         assertEquals("2", json.parseToJsonElement(request).let { (it as kotlinx.serialization.json.JsonObject).s("plate") })
