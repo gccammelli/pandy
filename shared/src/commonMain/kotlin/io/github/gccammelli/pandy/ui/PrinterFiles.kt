@@ -147,7 +147,7 @@ fun PrinterFilesScreen() {
             confirmButton = {
                 TextButton(onClick = {
                     confirm = null
-                    Repo.act(err) { files?.deleteFile(dir.trimEnd('/') + "/" + f.name) ; reload++ }
+                    Repo.act(err) { files?.deleteFile(dir.trimEnd('/') + "/" + f.name); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { reload++ } }
                 }) { T("Delete", color = C.Red) }
             },
             dismissButton = { TextButton(onClick = { confirm = null }) { T("Cancel", color = C.Text) } },

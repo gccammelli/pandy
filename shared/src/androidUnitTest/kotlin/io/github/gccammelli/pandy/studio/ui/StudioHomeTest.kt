@@ -2,10 +2,11 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.ui
 
+import io.github.gccammelli.pandy.MainThreadStateRule
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -18,9 +19,6 @@ import io.github.gccammelli.pandy.studio.slicer.EngineInfo
 import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.ui.AppTheme
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -39,7 +37,8 @@ import kotlin.test.assertTrue
 @Config(sdk = [35], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StudioHomeTest {
-    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
 
     private var engineSwitchWorks = true
     private val host: Platform = object : Platform by StudioTestHost() {
@@ -47,7 +46,7 @@ class StudioHomeTest {
         override suspend fun engineInfo() = EngineInfo("02.08.02.61", "enginehash", "resourcehash")
         override suspend fun engines() = listOf(EngineChoice("bambu", "Bambu Studio", "02.08.02.61"), EngineChoice("orca", "OrcaSlicer", "2.5"))
     }
-    private val studio = Studio(host, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).also { runBlocking { it.load().join() } }
+    private val studio = loadedStudio(host)
     private val ui = object : PlatformUi {
         override val appVersion = "test"
         override fun openUrl(url: String) = Unit
@@ -82,7 +81,7 @@ class StudioHomeTest {
         show()
         compose.onNodeWithText("Slicing engine").performClick()
         compose.onNodeWithText("OrcaSlicer 2.5").performClick()
-        compose.waitUntil(5000) { !studio.loading }
+        compose.waitUntil(5000) { compose.waitForIdle(); !studio.loading }
         compose.runOnIdle { assertNull(StudioSession.print); assertEquals(0, count("Reload profiles")) }
     }
 
@@ -91,7 +90,7 @@ class StudioHomeTest {
         show()
         compose.onNodeWithText("Slicing engine").performClick()
         compose.onNodeWithText("Reload profiles").performClick()
-        compose.waitUntil(5000) { !studio.loading }
+        compose.waitUntil(5000) { compose.waitForIdle(); !studio.loading }
         compose.runOnIdle { assertNull(StudioSession.print); assertEquals(0, count("Reload profiles")); assertEquals("bambu", studio.engine?.id) }
     }
 
@@ -120,7 +119,7 @@ class StudioHomeTest {
         val unloaded = Studio(object : Platform by host {
             override suspend fun engineInfo(): EngineInfo = if (failing) error("The plugin stopped.") else host.engineInfo()
             override suspend fun engines(): List<EngineChoice> = if (failing) error("The plugin stopped.") else host.engines()
-        }, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        }, mainScope())
         compose.setContent {
             CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { Home(unloaded, StudioNav()) } }
         }
