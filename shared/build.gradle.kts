@@ -97,3 +97,8 @@ kover {
         }
     }
 }
+
+// CI uploads no test reports, so the log needs the whole stack trace to explain a failure that doesn't repeat locally.
+tasks.withType<Test>().configureEach {
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+}
