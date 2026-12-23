@@ -184,6 +184,8 @@ class StudioNozzleFlowTest {
     @Test fun aTypeChosenBeforeThePrinterReportsItsNozzlesStays() = studio {
         setConnectedNozzles(x1c, listOf("High Flow"), "X")
         chooseNozzleFlow(0, "E3D High Flow") // for a printer that isn't the connected one
+        setConnectedNozzles(x1c, listOf("Standard"), "X")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes(), "the connected printer's nozzles have nothing to do with it")
         setConnectedNozzles(null, null, "A")
         setConnectedNozzles(x2d, null, "A")
         setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
@@ -198,6 +200,17 @@ class StudioNozzleFlowTest {
         assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes())
         setConnectedNozzles(x2d, listOf("Standard", "Standard"), "B")
         assertNull(nozzleVolumeTypes())
+    }
+
+    @Test fun aChosenTypeEndsWhenThePrinterGetsNozzlesOfAnotherSize() = studio {
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        chooseNozzleFlow(0, "E3D High Flow")
+        setConnectedNozzles(x2d.replace("0.4", "0.6"), listOf("Standard", "Standard"), "A")
+        assertNull(nozzleVolumeTypes(), "chosen for nozzles it no longer has")
+        assertEquals("0.6 mm, Standard", nozzleMismatch(), "also when the engine has no profile for that size")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        assertNull(nozzleVolumeTypes())
+        assertNull(nozzleMismatch())
     }
 
     @Test fun aChosenTypeStaysWhilePandyShowsAnotherPrinter() = studio {
@@ -248,8 +261,9 @@ class StudioNozzleFlowTest {
         assertEquals(listOf(listOf("Standard", "High Flow"), listOf("Standard")), nozzleFlowOptions(), "a profile that lists only the left extruder")
         setConnectedNozzles(short, null, "A")
         assertNull(nozzleMismatch())
+        setConnectedNozzles(short.replace("0.4", "0.6"), null, "A")
+        assertEquals("0.6 mm", nozzleMismatch())
         setConnectedNozzles(x2d, null, "B")
-        assertEquals("0.4 mm", nozzleMismatch())
         chooseModel(printers.first { it.displayName == "H2S" })
         assertNull(nozzleMismatch())
         assertEquals(listOf(listOf("Standard", "High Flow")), nozzleFlowOptions(), "a profile that doesn't name the extruder's kind")

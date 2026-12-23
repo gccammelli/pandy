@@ -180,7 +180,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     val model: PrinterModel? get() = printers.firstOrNull { printer in it.nozzles }
 
     /** The connected printer as the slicer names it ("X1 Carbon"), or null while Pandy doesn't know its nozzle size. */
-    val connectedModel: String? get() = connected?.preset?.removePrefix("Bambu Lab ")?.replace(Regex(" [0-9.]+ nozzle$"), "")
+    val connectedModel: String? get() = connected?.let { modelName(it.preset) }
+
+    /** A printer preset's name without its nozzle size: "Bambu Lab X1 Carbon 0.4 nozzle" is "X1 Carbon". */
+    private fun modelName(preset: String) = preset.removePrefix("Bambu Lab ").replace(Regex(" [0-9.]+ nozzle$"), "")
 
     /** Whether the engine has a preset for the connected printer and its nozzle size; true while that isn't known. */
     val connectedSupported: Boolean get() = printers.isEmpty() || connected.let { c -> c == null || printers.any { m -> m.nozzles.any { it.name == c.preset } } }
@@ -223,10 +226,11 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun nozzleMismatch(): String? {
         val c = connected ?: return null
         val p = printer ?: return null
-        val own = model?.nozzles?.firstOrNull { it.name == c.preset } ?: return null
+        if (modelName(c.preset) != modelName(p.name)) return null // another printer altogether
         if (c.preset == p.name && (c.types == null || c.types == nozzleFlow())) return null
         val flow = if (c.types == null) "" else ", ${io.github.gccammelli.pandy.nozzleFlowName(c.types)}"
-        return "${own.nozzleDiameter} mm$flow"
+        // From the name: the engine may have no preset for this size.
+        return "${c.preset.removeSuffix(" nozzle").substringAfterLast(' ')} mm$flow"
     }
 
     private var plateJob: Job? = null
@@ -262,13 +266,19 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             else types.mapIndexed { i, t -> t ?: kept?.takeIf { it.size == types.size }?.get(i) }.takeIf { null !in it }?.filterNotNull()
         val before = nozzleVolumeTypes()
         val reported = p?.let { Connected(printer, it, next) }
-        val chosen = chosenFlow
-        if (chosen != null && reported?.types != null && reported.preset == chosen.preset && reported != chosen.over)
-            // The first report since the choice isn't a change. Other nozzles than it had then (or another printer) are:
-            // what it has now replaces what was chosen by hand.
-            chosenFlow = if (chosen.over == null || chosen.over == reported.copy(types = null)) chosen.copy(over = reported) else null
+        if (reported != null) chosenFlow = chosenFlow?.after(reported)
         connected = reported
         if (nozzleVolumeTypes() != before) invalidate()
+    }
+
+    /** This choice once the connected printer says it has [now], or null when that replaces it: other nozzles than it had then. */
+    private fun ChosenFlow.after(now: Connected): ChosenFlow? = when {
+        // Another size: only on the printer it was chosen over. Pandy showing another printer changes nothing.
+        now.preset != preset -> takeIf { over == null || over.printer != now.printer }
+        now.types == null || now == over -> this
+        // The first report since the choice isn't a change.
+        over == null || over == now.copy(types = null) -> copy(over = now)
+        else -> null
     }
 
     /**
