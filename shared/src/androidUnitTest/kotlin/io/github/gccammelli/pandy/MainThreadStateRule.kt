@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * Such a change asks Android's Choreographer for a frame. If that happens while Robolectric resets between two tests,
  * the Choreographer waits forever for a frame that was thrown away, and the next test to launch an activity fails with a
  * NullPointerException in ActivityController.windowFocusChanged, whatever that test is about.
+ *
+ * Not caught: a write made on another thread inside a snapshot that is then applied on the main thread.
  */
 class MainThreadStateRule : ExternalResource() {
     private val offMain = ConcurrentLinkedQueue<Throwable>()
