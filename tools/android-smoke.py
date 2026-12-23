@@ -101,7 +101,17 @@ def main():
         (output / f"{name}.png").write_bytes(run(*adb, "exec-out", "screencap", "-p", binary=True))
 
     try:
+        # Scrolled to its end, the first screen must keep its last button clear of the navigation bar (48 dp).
         find("Try the demo", scroll=True)
+        _, _, width, height = map(int, re.findall(r"\d+", tree().find("node").get("bounds")))
+        for _ in range(4):
+            run(*adb, "shell", "input", "swipe", str(width // 2), str(height * 3 // 4), str(width // 2), str(height // 4), "200")
+            time.sleep(1)
+        capture("connect-end")
+        density = int(re.findall(r"\d+", run(*adb, "shell", "wm", "density"))[-1])
+        bottom = int(re.findall(r"\d+", find("Try the demo").get("bounds"))[-1])
+        if height - bottom < 48 * density // 160:
+            raise AssertionError(f"'Try the demo' is under the navigation bar: {height - bottom}px below it")
         tap_until_visible("Try the demo", "Demo X1C")
         find("Articulated Panda Keychain")
         capture("devices")
