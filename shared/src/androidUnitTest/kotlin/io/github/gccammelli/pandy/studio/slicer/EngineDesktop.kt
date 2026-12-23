@@ -15,10 +15,14 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Studio's platform over a desktop slicer's command line, run as the slicer plugin runs its engine: the same files and
- * arguments, and every log line passed on.
+ * arguments, and every log line passed on. Each run gets a temporary folder, deleted when it ends, however it ends.
+ *
+ * [strict]: the slicer's warnings are not collected, and OrcaSlicer refuses a plate it would warn about.
  */
-internal class EngineDesktop(private val engineId: String, private val cli: File, private val resources: File) : Platform {
+internal class EngineDesktop(private val engineId: String, private val cli: File, private val resources: File, private val strict: Boolean = false) : Platform {
     private val settings = mutableMapOf<String, String>()
+    /** Every job run so far, oldest first. */
+    val jobs = mutableListOf<SliceJob>()
     lateinit var studio: Studio
 
     override suspend fun pickModels() = emptyList<Pair<String, ByteArray>>()
@@ -27,23 +31,27 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
     override fun saveSetting(key: String, value: String) { settings[key] = value }
     override suspend fun profiles() = ProfileSource { File(resources, it).takeIf { f -> f.isFile }?.readText() }
 
-    override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun {
+    override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun = run(job, onLog)
+
+    fun run(job: SliceJob, onLog: (String) -> Unit = {}): SliceRun {
+        jobs += job
         val dir = kotlin.io.path.createTempDirectory("pandy-engine").toFile()
         try {
             for ((name, bytes) in job.resolvedFiles(studio.library!!)) File(dir, name).writeBytes(bytes)
             val pb = ProcessBuilder()
-            val extra = if (engineId == "orca") registerOrcaPresets(dir, pb) else listOf("--debug", "2")
+            val extra = if (engineId == "orca") registerOrcaPresets(dir, pb) else if (strict) emptyList() else listOf("--debug", "2")
             val started = System.currentTimeMillis()
             val p = pb.command(listOf(cli.path) + job.arguments().let { it.dropLast(1) + extra + it.last() } + listOf("--outputdir", dir.path))
                 .directory(dir).redirectErrorStream(true).redirectOutput(File(dir, "log.txt")).start()
             // Exceptions, not assertions: Studio turns them into a failed slice, which the test sees.
-            try { check(p.waitFor(5, TimeUnit.MINUTES)) { "The slicer did not finish." } }
+            try { check(p.waitFor(if (strict) 10 else 5, TimeUnit.MINUTES)) { "The slicer did not finish." } }
             finally { if (p.isAlive) { p.destroyForcibly(); p.waitFor(30, TimeUnit.SECONDS) } }
             // The plugin's service sends each line cut to 1024 characters.
             val log = File(dir, "log.txt").readLines().map { it.take(1024) }
             log.forEach(onLog)
             val result = File(dir, "result.json").takeIf { it.isFile }?.readText()
-            return SliceRun(SliceOutcome.parse(result), p.exitValue(), File(dir, SliceJob.OUTPUT).takeIf { it.isFile }?.readBytes(), System.currentTimeMillis() - started, log, null, warnings(result, log))
+            return SliceRun(SliceOutcome.parse(result), p.exitValue(), File(dir, SliceJob.OUTPUT).takeIf { it.isFile }?.readBytes(), System.currentTimeMillis() - started, log, null,
+                if (strict) emptyList() else warnings(result, log))
         } finally { dir.deleteRecursively() }
     }
 
@@ -69,6 +77,6 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
         }
         File(home, "runtime").mkdirs()
         pb.environment().putAll(mapOf("HOME" to home.path, "LC_ALL" to "C", "XDG_RUNTIME_DIR" to File(home, "runtime").path))
-        return listOf("--datadir", data.path)
+        return (if (strict) listOf("--strict") else emptyList()) + listOf("--datadir", data.path)
     }
 }
