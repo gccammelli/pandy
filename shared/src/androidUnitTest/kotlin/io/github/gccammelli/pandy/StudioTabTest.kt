@@ -154,7 +154,8 @@ class StudioTabTest {
         compose.waitUntil(5000) { compose.onAllNodesWithText("What are you printing?").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Get the slicer").assertDoesNotExist()
         // The connected printer (the demo's X1 Carbon) is the one Studio starts with.
-        compose.waitUntil(5000) { compose.onAllNodesWithText("X1 Carbon 0.4 nozzle").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("X1 Carbon").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("0.4 mm").assertExists()
         compose.onNodeWithText("Bambu Studio 02.08.02.61").assertExists()
         compose.onAllNodesWithText("Devices").onLast().assertExists() // the tab bar stays on Studio's first screen
     }
@@ -453,7 +454,7 @@ class StudioTabTest {
         val hf = withNozzle("high_flow_hardened_steel")
         Nav.tab = STUDIO_TAB
         show { Tabs(st.copy(printers = listOf(hf)), hf) }
-        compose.waitUntil(5000) { compose.onAllNodesWithText("X1 Carbon 0.4 nozzle · HF").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("0.4 mm · HF").fetchSemanticsNodes().isNotEmpty() }
         evidence("studio-home-high-flow")
     }
 

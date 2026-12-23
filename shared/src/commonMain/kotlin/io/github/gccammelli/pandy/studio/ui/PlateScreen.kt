@@ -65,11 +65,11 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
                 }
             }
         }
-        // Printer, process and filaments.
+        // Printer, nozzles, process and filaments.
         Row(Modifier.fillMaxWidth().background(C.Card).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chip(Icons.Default.Print, studio.printer?.name?.removePrefix("Bambu Lab ")?.replace(" nozzle", "")
-                ?.let { name -> io.github.gccammelli.pandy.nozzleFlowLabel(studio.nozzleVolumeTypes(), short = true)?.let { "$name · $it" } ?: name } ?: "Printer") { sheet = "printer" }
+            Chip(Icons.Default.Print, printerLabel(studio) ?: "Printer") { sheet = "printer" }
+            Chip(Icons.Default.Adjust, nozzleLabel(studio) ?: "Nozzle") { sheet = "nozzle" }
             Chip(Icons.Default.Layers, studio.process?.name?.substringBefore(" @") ?: "Process") { sheet = "process" }
             studio.filaments.forEachIndexed { i, (f, color) ->
                 Row(Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(C.Fill).clickable { filamentSlot = i; sheet = "filament" }.padding(horizontal = 10.dp),
@@ -119,6 +119,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
     }
     when (sheet) {
         "printer" -> PrinterSheet(studio) { sheet = null }
+        "nozzle" -> NozzleSheet(studio) { sheet = null }
         "process" -> ProcessSheet(studio) { sheet = null }
         "plate" -> PlateSheet(studio) { sheet = null }
         "filament" -> FilamentSheet(studio, filamentSlot) { sheet = null }

@@ -74,9 +74,22 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     var engines by mutableStateOf<List<io.github.gccammelli.pandy.studio.slicer.EngineChoice>>(emptyList()); private set
     var loading by mutableStateOf(false); private set
     private var sliceJob: Job? = null
-    /** The connected printer (its serial), its preset and the flow type of each of its nozzles (left first), as it reports them. */
-    private data class Connected(val printer: String?, val preset: String, val types: List<String>?)
+    /** The connected printer (its serial), its preset and the flow type of each of its nozzles (left first; null: it hasn't said), as it reports them. */
+    private data class Connected(val printer: String?, val preset: String, val types: List<String?>) {
+        /** [types] once every nozzle has said, else null. */
+        val allTypes: List<String>? get() = types.filterNotNull().takeIf { it.isNotEmpty() && it.size == types.size }
+
+        /** This report, with what [earlier] said for the nozzles this one leaves out. */
+        fun filledFrom(earlier: Connected?): Connected = when {
+            earlier == null || earlier.printer != printer || earlier.preset != preset -> this
+            types.isEmpty() -> copy(types = earlier.types)
+            else -> copy(types = types.mapIndexed { i, t -> t ?: earlier.types.getOrNull(i) })
+        }
+    }
     private var connected by mutableStateOf<Connected?>(null)
+    /** The nozzle flow types the user chose for [preset] (left first), used instead of what the printer said it had then ([over]). */
+    private data class ChosenFlow(val preset: String, val types: List<String>, val over: Connected?)
+    private var chosenFlow by mutableStateOf<ChosenFlow?>(null)
     /** The host the tab started with keeps the engine choice, whichever engine's settings are in use. */
     private val root = platform
     private var restored = false
@@ -159,6 +172,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun choosePrinter(p: Preset) {
         val lib = library ?: return
         printer = p
+        // Another preset, or the same one from an engine whose profile lacks a chosen type: the choice is forgotten.
+        chosenFlow = chosenFlow?.takeIf { c -> c.preset == p.name && c.types.zip(nozzleFlowOptions()).all { (type, offered) -> type in offered } }
         platform.saveSetting("printer", p.name)
         scene.bed = io.github.gccammelli.pandy.studio.studio.Bed.of((p["printable_area"] as? Setting.Many)?.values, p.string("printable_height"),
             (p["bed_exclude_area"] as? Setting.Many)?.values)
@@ -172,6 +187,66 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         if (keep.isNotEmpty() && keep.all { (f, _) -> f in filamentChoices }) filaments.addAll(keep)
         else (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
         syncColors(); invalidate()
+    }
+
+    /** The chosen printer with its nozzle sizes. */
+    val model: PrinterModel? get() = printers.firstOrNull { printer in it.nozzles }
+
+    /** The connected printer as the slicer names it ("X1 Carbon"), or null while Pandy doesn't know its nozzle size. */
+    val connectedModel: String? get() = connected?.let { modelName(it.preset) }
+
+    /** A printer preset's name without its nozzle size: "Bambu Lab X1 Carbon 0.4 nozzle" is "X1 Carbon". */
+    private fun modelName(preset: String) = preset.removePrefix("Bambu Lab ").replace(Regex(" [0-9.]+ nozzle$"), "")
+
+    /** Whether the engine has a preset for the connected printer and its nozzle size; true while that isn't known. */
+    val connectedSupported: Boolean get() = printers.isEmpty() || connected.let { c -> c == null || printers.any { m -> m.nozzles.any { it.name == c.preset } } }
+
+    /** Switches to printer [m]: with the nozzle size it reports if it is the connected one, else the current size if it has it. */
+    fun chooseModel(m: PrinterModel) {
+        if (m == model) return
+        choosePrinter(m.nozzles.firstOrNull { it.name == connected?.preset } ?: m.nozzle(printer?.nozzleDiameter))
+    }
+
+    /** Switches the chosen printer to another of its nozzle sizes. */
+    fun chooseNozzle(p: Preset) { if (p != printer) choosePrinter(p) }
+
+    /** The flow types each nozzle of the chosen printer can be sliced for, left first. */
+    fun nozzleFlowOptions(): List<List<String>> {
+        val p = printer ?: return emptyList()
+        val kinds = list(p, "extruder_type"); val variants = list(p, "extruder_variant_list")
+        val types = io.github.gccammelli.pandy.studio.slicer.SliceJob.NOZZLE_VOLUME_TYPES
+        val profile = List(list(p, "nozzle_diameter").size.coerceAtLeast(1)) { i ->
+            val own = variants.getOrElse(i) { "" }.split(',').map(String::trim)
+            types.filter { "${kinds.getOrElse(i) { "Direct Drive" }} $it" in own }
+        }
+        return io.github.gccammelli.pandy.nozzleFlowOptions(p.name.removePrefix("Bambu Lab "), p.nozzleDiameter, profile)
+    }
+
+    /** The flow type each nozzle is sliced for, left first, Standard ones included. */
+    fun nozzleFlow(): List<String> = nozzleVolumeTypes() ?: List(nozzleFlowOptions().size) { io.github.gccammelli.pandy.STANDARD_FLOW }
+
+    /** Slices nozzle [index] (0 is the left one) for [type], whatever the connected printer reports. */
+    fun chooseNozzleFlow(index: Int, type: String) {
+        val p = printer ?: return
+        if (type !in nozzleFlowOptions().getOrElse(index) { return }) return
+        val now = nozzleFlow()
+        if (now[index] == type) return
+        chosenFlow = ChosenFlow(p.name, now.toMutableList().also { it[index] = type }, connected?.takeIf { it.preset == p.name })
+        invalidate()
+    }
+
+    /** The connected printer's own nozzles as "0.6 mm, High Flow", when the chosen preset or flow types differ from them; else null. */
+    fun nozzleMismatch(): String? {
+        val c = connected ?: return null
+        val p = printer ?: return null
+        if (modelName(c.preset) != modelName(p.name)) return null // another printer altogether
+        // A nozzle that hasn't said its type doesn't hide what the other one said.
+        val flows = nozzleFlow()
+        if (c.preset == p.name && c.types.withIndex().all { (i, t) -> t == null || t == flows.getOrNull(i) }) return null
+        val flow = c.allTypes?.let { ", ${io.github.gccammelli.pandy.nozzleFlowName(it)}" }
+            ?: listOf("left", "right").zip(c.types).firstOrNull { it.second != null }?.let { (side, t) -> ", $t $side" }.orEmpty()
+        // From the name: the engine may have no preset for this size.
+        return "${c.preset.removeSuffix(" nozzle").substringAfterLast(' ')} mm$flow"
     }
 
     private var plateJob: Job? = null
@@ -202,25 +277,39 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         // it, and a nozzle that did report still counts. Another printer of the same model doesn't inherit them.
         val last = connected?.takeIf { printer != null && it.printer == printer }
         val p = preset ?: last?.preset // its nozzle size unreported: the last preset stays
-        val kept = last?.takeIf { it.preset == p }?.types // what it said last for that preset
-        val next = if (types == null) kept
-            else types.mapIndexed { i, t -> t ?: kept?.takeIf { it.size == types.size }?.get(i) }.takeIf { null !in it }?.filterNotNull()
         val before = nozzleVolumeTypes()
-        connected = p?.let { Connected(printer, it, next) }
+        val reported = p?.let { Connected(printer, it, types.orEmpty()).filledFrom(last) }
+        if (reported != null) chosenFlow = chosenFlow?.after(reported)
+        connected = reported
         if (nozzleVolumeTypes() != before) invalidate()
     }
 
     /**
-     * The nozzle flow types the plate is sliced for: the connected printer's, when it is the chosen printer and has a
-     * nozzle that isn't Standard. Null slices for Standard nozzles, as before the slicer knew about them.
+     * This choice once the connected printer says it has [now], or null when that replaces it. A choice is for one printer:
+     * the one it was chosen over, or else the first that reports its preset. It ends when that printer reports a nozzle
+     * of another size or type than before, or when another printer reports the preset.
+     */
+    private fun ChosenFlow.after(now: Connected): ChosenFlow? = when {
+        // Pandy showing a printer the choice isn't for changes nothing.
+        now.preset != preset -> takeIf { over == null || over.printer != now.printer }
+        over == null -> copy(over = now)
+        over.printer != now.printer -> null
+        // What a nozzle says first isn't a change; each counts by itself, as the other may not have said yet.
+        over.types.zip(now.types).any { (was, type) -> was != null && type != null && was != type } -> null
+        else -> copy(over = now.filledFrom(over))
+    }
+
+    /**
+     * The nozzle flow types the plate is sliced for: the user's choice, else the connected printer's when it is the
+     * chosen printer, if a nozzle isn't Standard. Null slices for Standard nozzles, as before the slicer knew about them.
      */
     fun nozzleVolumeTypes(): List<String>? = flowFor()?.second
 
     /** The chosen printer and the flow types its plate is sliced for ([nozzleVolumeTypes]), or null. */
     private fun flowFor(): Pair<Preset, List<String>>? {
-        val c = connected ?: return null
-        val p = printer?.takeIf { it.name == c.preset } ?: return null
-        val types = c.types?.takeIf { t -> t.any { it != io.github.gccammelli.pandy.STANDARD_FLOW } } ?: return null
+        val p = printer ?: return null
+        val wanted = chosenFlow?.takeIf { it.preset == p.name }?.types ?: connected?.takeIf { it.preset == p.name }?.allTypes
+        val types = wanted?.takeIf { t -> t.any { it != io.github.gccammelli.pandy.STANDARD_FLOW } } ?: return null
         return (p to types).takeIf { types.size == list(p, "nozzle_diameter").size.coerceAtLeast(1) }
     }
 

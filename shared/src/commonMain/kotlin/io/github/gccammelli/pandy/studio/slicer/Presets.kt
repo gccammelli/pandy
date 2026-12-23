@@ -20,11 +20,19 @@ fun interface ProfileSource {
 data class Preset(val name: String, val type: String, val values: Map<String, Setting>) {
     operator fun get(key: String): Setting? = values[key]
     fun string(key: String) = values[key]?.first
+    /** A printer preset's nozzle size in mm ("0.4", or "?" if it has none); Bambu's presets have one size for all of a printer's nozzles. */
+    val nozzleDiameter get() = string("nozzle_diameter") ?: "?"
 }
 
 /** A printer the app can slice for: its 0.2-0.8 mm nozzle presets share one model. */
 data class PrinterModel(val model: String, val nozzles: List<Preset>) {
     val displayName get() = model.removePrefix("Bambu Lab ")
+    /** Bambu's product line, the name's first letter: "X series". */
+    val series get() = "${displayName.take(1).uppercase()} series"
+
+    /** The preset for a nozzle of [diameter] mm, else the 0.4 mm one, else the first. */
+    fun nozzle(diameter: String?): Preset =
+        nozzles.firstOrNull { it.nozzleDiameter == diameter } ?: nozzles.firstOrNull { it.nozzleDiameter == "0.4" } ?: nozzles.first()
 }
 
 /**

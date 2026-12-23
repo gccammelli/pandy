@@ -48,6 +48,16 @@ fun nozzleFlows(p: Printer): List<String?>? {
     return listOf("left", "right").map { side -> flow(p.state("sensor.${side}_nozzle_type"), p.state("sensor.${side}_nozzle_diameter") ?: diameter) }
 }
 
+/**
+ * The flow types Studio offers for each nozzle of the slicer printer [model] ("X2D", or its preset "X2D 0.4 nozzle"), left first, given what its profile
+ * has settings for ([profile]). Follows [nozzleFlows]: Standard only for a 0.2 mm nozzle, the X1E and
+ * the printers with a rack of nozzles or tools (H2C, H3C, P3C), whose mounted one doesn't speak for the rest.
+ */
+fun nozzleFlowOptions(model: String, diameter: String?, profile: List<List<String>>): List<List<String>> {
+    val standardOnly = diameter?.toDoubleOrNull().let { it == null || it == 0.2 } || listOf("X1E", "H2C", "H3C", "P3C").any(model::startsWith)
+    return profile.map { types -> listOf(STANDARD_FLOW) + if (standardOnly) emptyList() else types.filter { it != STANDARD_FLOW }.distinct() }
+}
+
 /** [nozzleFlowLabel], "Standard" for standard nozzles only. */
 fun nozzleFlowName(types: List<String>?): String = nozzleFlowLabel(types) ?: STANDARD_FLOW
 
