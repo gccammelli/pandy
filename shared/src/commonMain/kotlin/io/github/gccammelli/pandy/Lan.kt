@@ -75,18 +75,19 @@ private fun serialModel(serial: String) = BAMBU_MODELS.firstOrNull { serial.star
 /** Bambu's model codes (SSDP) or, without one Pandy knows, the serial number → the names Handy shows. */
 fun modelName(code: String?, serial: String = ""): String {
     // "O1S-V2" is a later revision of the O1S; "Bambu Lab H2C" and "H2C" are the name itself.
-    val plain = code?.trim()?.removePrefix("Bambu Lab ")?.removeSuffix("-V2").orEmpty()
+    val plain = code?.trim()?.replace(CODE_EXTRAS, "").orEmpty()
     BAMBU_MODELS.firstOrNull { m -> m.name.equals(plain, true) || m.codes.any { it.equals(plain, true) } }?.let { return it.name }
     if (plain.contains("X1-Carbon", true)) return "X1C"
     if (plain.contains("X1E", true)) return "X1E"
     return serialModel(serial) ?: when {
         plain.isNotEmpty() -> code!!
         else -> listOf("H2DPRO" to "H2D Pro", "H2D Pro" to "H2D Pro", "H2C" to "H2C", "A2L" to "A2L")
-            .firstOrNull { (id, _) -> serial.removePrefix("MOCK-").startsWith(id, ignoreCase = true) }?.second ?: UNKNOWN_MODEL
+            .firstOrNull { (id, _) -> serial.startsWith(id, ignoreCase = true) || serial.startsWith("MOCK-$id", ignoreCase = true) }?.second ?: UNKNOWN_MODEL
     }
 }
 
 private const val UNKNOWN_MODEL = "Bambu printer"
+private val CODE_EXTRAS = Regex("^Bambu Lab |-V2$", RegexOption.IGNORE_CASE)
 
 /**
  * The model of a printer saved by any version of Pandy. The serial number decides where it can: earlier versions saved an
