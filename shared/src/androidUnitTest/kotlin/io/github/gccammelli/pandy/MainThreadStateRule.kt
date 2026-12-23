@@ -15,16 +15,23 @@ import java.util.concurrent.ConcurrentLinkedQueue
  */
 class MainThreadStateRule : ExternalResource() {
     private val offMain = ConcurrentLinkedQueue<Throwable>()
-    private var observer: ObserverHandle? = null
+    private var observers = emptyList<ObserverHandle>()
 
     override fun before() {
-        observer = Snapshot.registerGlobalWriteObserver {
-            if (Looper.myLooper() != Looper.getMainLooper()) offMain += Throwable("Compose state changed on ${Thread.currentThread().name}")
-        }
+        observers = listOf(
+            Snapshot.registerGlobalWriteObserver { check() },
+            // Changes made inside Snapshot.withMutableSnapshot only show when it is applied. The global snapshot is left out:
+            // any thread may pass on its changes, and the line above has already seen where they were made.
+            Snapshot.registerApplyObserver { _, snapshot -> if (snapshot.javaClass.simpleName != "GlobalSnapshot") check() },
+        )
+    }
+
+    private fun check() {
+        if (Looper.myLooper() != Looper.getMainLooper()) offMain += Throwable("Compose state changed on ${Thread.currentThread().name}")
     }
 
     override fun after() {
-        observer?.dispose()
+        observers.forEach { it.dispose() }
         offMain.firstOrNull()?.let { throw AssertionError("Compose state must only change on the main thread", it) }
     }
 }

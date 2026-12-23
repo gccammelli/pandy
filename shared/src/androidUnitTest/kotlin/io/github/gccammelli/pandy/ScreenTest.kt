@@ -488,6 +488,20 @@ class ScreenTest {
         kotlin.test.assertTrue(Nav.stack.none { it is Screen.PrinterFiles })
     }
 
+    @Test fun deletingAfterStorageBecomesUnavailableRemovesNothingAndEmptiesTheList() {
+        val storage = Repo.files!!
+        show("Printer storage") { PrinterFilesScreen() }
+        compose.onNodeWithText("cache").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("benchy.3mf").fetchSemanticsNodes().isNotEmpty() }
+        val withoutStorage = object : HaBackend by FakeHomeAssistant() {} // connected, but with no access to the printer's files
+        Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }.set(Repo, withoutStorage)
+        compose.onNodeWithContentDescription("Delete benchy.3mf").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("This folder is empty").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Delete benchy.3mf?").assertDoesNotExist()
+        assertTrue(runBlocking { storage.listFiles("/cache") }.any { it.name == "benchy.3mf" })
+    }
+
     @Test fun printerStorageShowsReadAndDeleteFailures() {
         filesFailure="No route to the printer"
         show("Printer storage") { PrinterFilesScreen() }

@@ -6,6 +6,7 @@ import io.github.gccammelli.pandy.studio.studio.Studio
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.robolectric.Shadows.shadowOf
 import kotlin.test.fail
 
@@ -13,12 +14,15 @@ import kotlin.test.fail
 internal fun mainScope() = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 /** A Studio whose profiles have finished loading. Call it on the test's main thread. */
-internal fun loadedStudio(host: Platform) = Studio(host, mainScope()).also {
-    val loading = it.load()
+internal fun loadedStudio(host: Platform): Studio {
+    val scope = mainScope()
+    val studio = Studio(host, scope)
+    val loading = studio.load()
     val deadline = System.nanoTime() + 10_000_000_000L
     while (!loading.isCompleted) {
-        if (System.nanoTime() > deadline) fail("Studio did not load its profiles")
+        if (System.nanoTime() > deadline) { scope.cancel(); fail("Studio did not load its profiles") }
         shadowOf(Looper.getMainLooper()).idle()
         Thread.sleep(1)
     }
+    return studio
 }
