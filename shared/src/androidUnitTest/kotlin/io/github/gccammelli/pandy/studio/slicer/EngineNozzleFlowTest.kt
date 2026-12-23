@@ -142,11 +142,12 @@ abstract class EngineNozzleFlowTest(private val engineId: String, env: String) {
         return values[i]
     }
 
-    private fun check(printer: String, process: String, types: List<String>?, filaments: Int = 1) {
+    private fun check(printer: String, process: String, types: List<String>?, filaments: Int = 1, byHand: Boolean = false) {
         val (s, host) = studio(printer, process, filaments)
         // Two filaments: one on each extruder, so both nozzles' variants are sliced.
         if (filaments == 2) { s.set("filament_map_mode", Setting.One("Manual")); s.set("filament_map", Setting.Many(listOf("1", "2"))) }
-        s.setConnectedNozzles(printer, types, "desktop")
+        // Chosen in the nozzle sheet, or reported by the connected printer: the same slice.
+        if (byHand) types!!.forEachIndexed { i, t -> s.chooseNozzleFlow(i, t) } else s.setConnectedNozzles(printer, types, "desktop")
         val done = s.sliceNow() as? SliceState.Done ?: fail("slice: ${s.state}")
         val expected = types ?: List(types?.size ?: ((s.printer!!["nozzle_diameter"] as? Setting.Many)?.values?.size ?: 1)) { "Standard" }
         val sent = host.jobs.last().nozzleVolumeTypes
@@ -192,6 +193,37 @@ abstract class EngineNozzleFlowTest(private val engineId: String, env: String) {
 
     @Test fun x2dWithHighFlowLeftAndStandardRight() =
         check("Bambu Lab X2D 0.4 nozzle", "0.20mm Standard @BBL X2D", listOf("High Flow", "Standard"), filaments = 2)
+
+    @Test fun x2dWithTheRightNozzleSetToHighFlowByHand() =
+        check("Bambu Lab X2D 0.4 nozzle", "0.20mm Standard @BBL X2D", listOf("Standard", "High Flow"), filaments = 2, byHand = true)
+
+    @Test fun x1cSetToHighFlowByHand() = check("Bambu Lab X1 Carbon 0.4 nozzle", "0.20mm Standard @BBL X1C", listOf("High Flow"), byHand = true)
+
+    /** The engine's own profiles, no slicing: every printer opens, keeps its nozzle size and offers only types its profile has. */
+    @Test fun everyPrinterAndNozzleOfTheEngineCanBeChosen() = runBlocking {
+        assumeTrue("the $engineId resources are set", resources?.isDirectory == true)
+        val s = Studio(Desktop(), this)
+        s.load().join()
+        assertNull(s.loadError, s.loadError)
+        for (m in s.printers) {
+            s.chooseModel(m)
+            assertEquals(m, s.model)
+            for (n in m.nozzles) {
+                s.chooseNozzle(n)
+                assertEquals(n, s.printer)
+                assertTrue(s.processes.isNotEmpty() && s.filaments.isNotEmpty(), "${n.name} has processes and filaments")
+                val options = s.nozzleFlowOptions()
+                println("$engineId ${n.name}: $options")
+                assertEquals((n["nozzle_diameter"] as Setting.Many).values.size, options.size, n.name)
+                options.forEachIndexed { i, types ->
+                    assertEquals("Standard", types.first(), n.name)
+                    for (t in types) { s.chooseNozzleFlow(i, t); assertEquals(t, s.nozzleFlow()[i]); assertNull(s.nozzleProblem(), "${n.name} $i $t") }
+                }
+            }
+        }
+        val names = s.printers.map { it.displayName }
+        assertTrue(names.containsAll(listOf("A1", "A1 mini", "A2L", "H2C", "H2D", "H2D Pro", "H2S", "P1P", "P1S", "P2S", "X1", "X1 Carbon", "X1E", "X2D")), names.toString())
+    }
 
     @Test fun x2dWithStandardNozzlesSlicesAsBefore() = check("Bambu Lab X2D 0.4 nozzle", "0.20mm Standard @BBL X2D", null)
 

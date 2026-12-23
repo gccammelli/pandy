@@ -10,10 +10,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
@@ -29,26 +31,62 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.gccammelli.pandy.nozzleFlowLabel
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.studio.BuildPlate
 import io.github.gccammelli.pandy.studio.studio.Studio
 
+/** The chosen printer without its nozzle ("X1 Carbon"), or null until the presets are loaded. */
+internal fun printerLabel(studio: Studio): String? = studio.model?.displayName
+
+/** The chosen printer's nozzle size, and its flow type unless Standard: "0.4 mm", "0.4 mm · HF left". */
+internal fun nozzleLabel(studio: Studio): String? = studio.printer?.let { p ->
+    "${p.nozzleDiameter} mm" + (nozzleFlowLabel(studio.nozzleVolumeTypes(), short = true)?.let { " · $it" } ?: "")
+}
+
+/** The printers of the engine in use, by product line. The nozzles are chosen in [NozzleSheet]. */
 @Composable
 fun PrinterSheet(studio: Studio, onDismiss: () -> Unit) = Sheet(onDismiss, "Printer", confirm = null) {
-    LazyColumn(Modifier.heightIn(max = 520.dp)) {
-        items(studio.printers) { m ->
-            Column(Modifier.padding(vertical = 8.dp)) {
-                T(m.displayName, 16.sp, weight = FontWeight.Medium)
-                Gap(8.dp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    m.nozzles.forEach { n ->
-                        val sel = studio.printer?.name == n.name
-                        Chip(null, "${n.string("nozzle_diameter") ?: "?"} mm", sel) { studio.choosePrinter(n); onDismiss() }
-                    }
-                }
+    Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+        studio.connectedModel?.let { name ->
+            if (studio.connectedSupported) T("Connected: $name", 13.sp, C.Sub)
+            else T("${studio.engine?.let { "${it.name} ${it.version}".trim() } ?: "This engine"} has no profile for the connected $name, " +
+                "so a plate sliced here can't be printed on it.", 13.sp, C.Red, lh = 17.sp)
+            Gap(12.dp)
+        }
+        studio.printers.groupBy { it.series }.forEach { (series, models) ->
+            Choices(series, models, { it.displayName }, { it == studio.model }) { studio.chooseModel(it); onDismiss() }
+        }
+        Gap(8.dp)
+    }
+}
+
+/** The chosen printer's nozzles: their size, and each one's flow type where the profile has a choice. */
+@Composable
+fun NozzleSheet(studio: Studio, onDismiss: () -> Unit) {
+    val flows = studio.nozzleFlowOptions()
+    Sheet(onDismiss, if (flows.size > 1) "Nozzles" else "Nozzle", confirm = "Done", onConfirm = onDismiss) {
+        Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+            Choices(if (flows.size > 1) "Size of both nozzles" else "Size", studio.model?.nozzles.orEmpty(), { "${it.nozzleDiameter} mm" },
+                { it == studio.printer }) { studio.chooseNozzle(it) }
+            if (flows.any { it.size > 1 }) flows.forEachIndexed { i, types ->
+                val title = when { flows.size == 1 -> "Type"; i == 0 -> "Left nozzle"; else -> "Right nozzle" }
+                Choices(title, types, { it }, { it == studio.nozzleFlow().getOrNull(i) }) { studio.chooseNozzleFlow(i, it) }
             }
+            studio.nozzleMismatch()?.let { T("The connected printer has $it. It won't print a plate sliced for other nozzles.", 13.sp, C.Red, lh = 17.sp) }
         }
     }
+}
+
+/** A titled group of chips, one of them chosen, wrapping onto as many lines as they need. */
+@Composable
+private fun <T> Choices(title: String, items: List<T>, label: (T) -> String, selected: (T) -> Boolean, onPick: (T) -> Unit) {
+    T(title, 14.sp, C.Sub, FontWeight.Medium)
+    Gap(8.dp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { item -> Chip(null, label(item), selected(item)) { onPick(item) } }
+    }
+    Gap(16.dp)
 }
 
 @Composable

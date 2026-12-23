@@ -96,7 +96,7 @@ class PlateScreenTest {
 
     @Before @After fun clean() { StudioSession.reset(); StudioSession.notice = null }
 
-    private fun show() = compose.setContent {
+    private fun show(studio: Studio = this.studio) = compose.setContent {
         CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { PlateScreen(studio, nav) } }
     }
     private fun text(t: String) = compose.onNodeWithText(t)
@@ -131,7 +131,7 @@ class PlateScreenTest {
     @Test fun anEmptyPlateInvitesAModelAndTheTopBarShowsPrinterQualityAndFilament() {
         picked += "Luna.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         show()
-        text("The plate is empty").assertExists(); text("X1 Carbon 0.4").assertExists(); text("0.20mm Standard").assertExists(); text("PLA").assertExists()
+        text("The plate is empty").assertExists(); text("X1 Carbon").assertExists(); text("0.4 mm").assertExists(); text("0.20mm Standard").assertExists(); text("PLA").assertExists()
         text("Slice").assertExists(); text("Preview").assertExists()
         text("Add a model").performClick()
         compose.waitUntil(5000) { scene.objects.isNotEmpty() }
@@ -142,10 +142,53 @@ class PlateScreenTest {
     @Test fun theChipsOpenTheirSheetsAndTheBackArrowLeavesThePlate() {
         nav.go(StudioScreen.Plate)
         show()
-        text("X1 Carbon 0.4").performClick(); text("Printer").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
+        text("X1 Carbon").performClick(); text("Printer").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
+        text("0.4 mm").performClick(); text("Nozzle").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
         text("0.20mm Standard").performClick(); text("Quality").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
         text("PLA").performClick(); text("Filament 1").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
         compose.runOnIdle { assertEquals(StudioScreen.Plate, nav.current) }
+    }
+
+    @Test fun beforeTheProfilesLoadTheChipsOnlyNameTheirSettings() {
+        show(Studio(host, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)))
+        text("Printer").assertExists()
+        text("Nozzle").performClick()
+        text("Size").assertExists(); text("Type").assertDoesNotExist()
+        text("Done").performClick()
+        text("Size").assertDoesNotExist()
+    }
+
+    @Test fun theNozzleSheetSetsEachNozzleOfATwoNozzlePrinter() {
+        val x2d = "Bambu Lab X2D 0.4 nozzle"; val x2d6 = "Bambu Lab X2D 0.6 nozzle"
+        fun machine(name: String, d: String) = """{"type":"machine","name":"$name","instantiation":"true","printer_model":"Bambu Lab X2D","nozzle_diameter":["$d","$d"],
+            "extruder_type":["Direct Drive","Bowden"],"extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow","Bowden Standard,Bowden High Flow"],
+            "default_filament_profile":["Bambu PLA Basic @BBL X1C"],"printable_height":"260"}"""
+        val two = files.mapValues { (_, v) -> v.replace("\"Bambu Lab A1 mini 0.4 nozzle\"]", "\"Bambu Lab A1 mini 0.4 nozzle\",\"$x2d\",\"$x2d6\"]") } + mapOf(
+            "profiles/BBL.json" to files.getValue("profiles/BBL.json").replace("\"machine_list\":[", "\"machine_list\":[{\"name\":\"$x2d\",\"sub_path\":\"machine/x2d.json\"},{\"name\":\"$x2d6\",\"sub_path\":\"machine/x2d6.json\"},"),
+            "profiles/BBL/machine/x2d.json" to machine(x2d, "0.4"), "profiles/BBL/machine/x2d6.json" to machine(x2d6, "0.6"))
+        val studio = Studio(StudioTestHost(two), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).also { runBlocking { it.load(x2d, preferRequested = true).join() } }
+        studio.setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A")
+        val screen = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) {
+                AppTheme { if (screen.value) Home(studio, nav) else PlateScreen(studio, nav) }
+            }
+        }
+        text("Nozzles").assertExists(); text("0.4 mm · HF left").assertExists() // on Studio's first screen too
+        compose.runOnIdle { screen.value = false }
+        text("X2D").assertExists()
+        text("0.4 mm · HF left").performClick()
+        text("Nozzles").assertExists(); text("Size of both nozzles").assertExists(); text("Left nozzle").assertExists(); text("Right nozzle").assertExists()
+        assertEquals(1, count("E3D High Flow")) // the left one only
+        evidence("nozzle-sheet")
+        compose.onAllNodesWithText("High Flow")[1].performClick() // the right one's
+        compose.runOnIdle { assertEquals(listOf("High Flow", "High Flow"), studio.nozzleVolumeTypes()) }
+        text("The connected printer has 0.4 mm, High Flow left, Standard right. It won't print a plate sliced for other nozzles.").assertExists()
+        evidence("nozzle-sheet-mismatch")
+        text("0.6 mm").performClick()
+        compose.runOnIdle { assertEquals(x2d6, studio.printer!!.name); assertEquals(null, studio.nozzleVolumeTypes()) }
+        text("Done").performClick()
+        text("Nozzles").assertDoesNotExist(); text("0.6 mm").assertExists()
     }
 
     @Test fun theBuildPlateChipOpensItsPickerAndChoosesCoolPlate() {

@@ -35,6 +35,16 @@ class PresetLibraryTest {
         assertFailsWith<IllegalArgumentException> { library(cyclic).includes("P 0.4 nozzle") }
     }
 
+    @Test fun aPrinterKeepsTheNozzleSizeItIsAskedForOrFallsBackTo04() {
+        fun preset(d: String) = Preset("Bambu Lab X9 $d nozzle", "machine", mapOf("nozzle_diameter" to Setting.Many(listOf(d, d))))
+        val m = PrinterModel("Bambu Lab X9", listOf("0.2", "0.4", "0.6").map(::preset))
+        assertEquals("X9", m.displayName); assertEquals("X series", m.series)
+        assertEquals("0.6", m.nozzle("0.6").nozzleDiameter)
+        assertEquals("0.4", m.nozzle("0.8").nozzleDiameter); assertEquals("0.4", m.nozzle(null).nozzleDiameter)
+        assertEquals("0.2", PrinterModel("Bambu Lab X9", listOf(preset("0.2"))).nozzle("0.8").nozzleDiameter)
+        assertEquals("?", Preset("Bambu Lab X9", "machine", emptyMap()).nozzleDiameter)
+    }
+
     @Test fun malformedIndexAndMismatchedNamesAreRejected() {
         val invalid = files + ("profiles/BBL.json" to """{"machine_list":[{"name":"P"}],"process_list":[],"filament_list":[]}""")
         assertFailsWith<IllegalArgumentException> { PresetLibrary(ProfileSource { invalid[it] }) }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Adjust
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Verified
@@ -45,6 +46,7 @@ fun Home(studio: Studio, nav: StudioNav, printer: io.github.gccammelli.pandy.Pri
     val scope = rememberCoroutineScope()
     var engineSheet by remember { mutableStateOf(false) }
     var printerSheet by remember { mutableStateOf(false) }
+    var nozzleSheet by remember { mutableStateOf(false) }
     /** What "Open another" or a recent file will open once the user has agreed to replace the project. */
     var replaceWith by remember { mutableStateOf<(() -> Unit)?>(null) }
     val open = studio.scene.allObjects.isNotEmpty()
@@ -120,11 +122,14 @@ fun Home(studio: Studio, nav: StudioNav, printer: io.github.gccammelli.pandy.Pri
         }
         Gap(20.dp)
         Card(padding = PaddingValues(0.dp)) {
-            val p = studio.printer
-            NavRow(printerRowLabel(printer), p?.name?.removePrefix("Bambu Lab ")?.let { name -> io.github.gccammelli.pandy.nozzleFlowLabel(studio.nozzleVolumeTypes(), short = true)?.let { "$name · $it" } ?: name } ?: if (studio.loadError != null) "Unavailable" else "Loading…",
+            val missing = if (studio.loadError != null) "Unavailable" else "Loading…"
+            NavRow(printerRowLabel(printer), printerLabel(studio) ?: missing,
                 leading = { Icon(Icons.Default.Print, null, tint = printerRowTint(printer), modifier = Modifier.size(22.dp)) }) { printerSheet = true }
             Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))
-            NavRow("Slicing engine", studio.engine?.let { "${it.name} ${it.version}".trim() } ?: if (studio.loadError != null) "Unavailable" else "Loading…",
+            NavRow(if (studio.nozzleFlowOptions().size > 1) "Nozzles" else "Nozzle", nozzleLabel(studio) ?: missing,
+                leading = { Icon(Icons.Default.Adjust, null, tint = C.Sub, modifier = Modifier.size(22.dp)) }) { nozzleSheet = true }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))
+            NavRow("Slicing engine", studio.engine?.let { "${it.name} ${it.version}".trim() } ?: missing,
                 leading = { Icon(Icons.Default.Verified, null, tint = C.Ok, modifier = Modifier.size(22.dp)) }) { engineSheet = true }
         }
         studio.loadError?.let {
@@ -159,6 +164,7 @@ fun Home(studio: Studio, nav: StudioNav, printer: io.github.gccammelli.pandy.Pri
         OutlineButton("About this engine", C.Accent) { engineSheet = false; nav.go(StudioScreen.About) }
     }
     if (printerSheet) PrinterSheet(studio) { printerSheet = false }
+    if (nozzleSheet) NozzleSheet(studio) { nozzleSheet = false }
     // Opening another file replaces this project, which can't be got back: said before anything is picked or opened.
     replaceWith?.let { go ->
         Sheet({ replaceWith = null }, "Open another project?", confirm = "Open another", onConfirm = { replaceWith = null; go() }) {
