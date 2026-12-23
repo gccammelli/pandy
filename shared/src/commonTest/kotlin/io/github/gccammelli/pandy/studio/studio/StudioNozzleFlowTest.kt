@@ -223,6 +223,41 @@ class StudioNozzleFlowTest {
         setConnectedNozzles(x2d, null, "A")
         setConnectedNozzles(x2d, listOf("Standard", "Standard"), "B")
         assertNull(nozzleVolumeTypes(), "another X2D")
+        setConnectedNozzles(null, null, "none")
+        chooseNozzleFlow(0, "High Flow")
+        setConnectedNozzles(x2d, null, "A")
+        assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes())
+        setConnectedNozzles(x2d, null, "B")
+        assertNull(nozzleVolumeTypes(), "another X2D, before it says its flow types")
+    }
+
+    @Test fun oneNozzlesChangeEndsTheChoiceWhileTheOtherHasNotSaid() = studio {
+        setConnectedNozzles(x2d, listOf("High Flow", null), "A")
+        assertEquals("0.4 mm, High Flow left", nozzleMismatch(), "the plate is still for Standard nozzles")
+        chooseNozzleFlow(0, "High Flow")
+        assertNull(nozzleMismatch())
+        chooseNozzleFlow(0, "E3D High Flow")
+        assertEquals("0.4 mm, High Flow left", nozzleMismatch())
+        assertIs<SliceState.Done>(sliced())
+        // Quiet, the same again, and the other nozzle's first report: no nozzle changed.
+        setConnectedNozzles(x2d, null, "A")
+        setConnectedNozzles(x2d, listOf("High Flow", null), "A")
+        setConnectedNozzles(x2d, listOf(null, "Standard"), "A")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes())
+        assertIs<SliceState.Done>(state)
+        setConnectedNozzles(null, null, "A2")
+        setConnectedNozzles(x2d, listOf(null, "High Flow"), "B")
+        chooseNozzleFlow(0, "E3D High Flow")
+        assertIs<SliceState.Done>(sliced())
+        // Another printer shown meanwhile doesn't make Pandy forget what B said.
+        setConnectedNozzles(x1c, listOf("Standard"), "X")
+        setConnectedNozzles(x2d, listOf("Standard", null), "B")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes(), "the left nozzle's first report")
+        assertIs<SliceState.Done>(state)
+        setConnectedNozzles(x2d, listOf(null, "Standard"), "B")
+        assertNull(nozzleVolumeTypes(), "the right nozzle was swapped")
+        assertEquals(SliceState.Idle, state)
+        assertNull(nozzleMismatch())
     }
 
     @Test fun aTypeChosenForNozzlesStillToBeFittedStaysWhenTheyAre() = studio {
