@@ -114,10 +114,65 @@ class LanTransportTest {
             input.packet(); socket.outputStream.write(byteArrayOf(0x20, 2, 0, 0)); socket.outputStream.flush()
             input.packet(); over.await(5, java.util.concurrent.TimeUnit.SECONDS)
         }.use { peer ->
-            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, subscribeWaitMs = 300)
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, setupWaitMs = 1000)
             try { assertFailsWith<ApiException> { withTimeout(4000) { link.run({ fail("not subscribed") }, {}) } } }
             finally { over.countDown(); link.close() }
         }
+    }
+
+    /** A printer that went silent (power cut, lost Wi-Fi) without closing the connection: [answers] says how far it still answered. */
+    private fun silentPrinter(answers: Int, use: (PahoLink) -> Unit) {
+        val over = java.util.concurrent.CountDownLatch(1)
+        Peer { socket ->
+            val input = DataInputStream(socket.inputStream); val output = socket.outputStream
+            input.packet()
+            if (answers > 0) { output.write(byteArrayOf(0x20, 2, 0, 0)); output.flush() }
+            if (answers > 1) {
+                val subscription = input.packet()
+                output.write(byteArrayOf(0x90.toByte(), 3, subscription.second[0], subscription.second[1], 0)); output.flush()
+            }
+            over.await(20, java.util.concurrent.TimeUnit.SECONDS)
+        }.use { peer ->
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300, setupWaitMs = 1000)
+            try { use(link) } finally { over.countDown() }
+        }
+    }
+
+    /** Runs [block] on its own thread, so one that never returns fails the test instead of hanging it. */
+    private fun returnsWithin(ms: Long, what: String, block: () -> Unit) {
+        val t = thread(isDaemon = true) { block() }
+        t.join(ms); assertFalse(t.isAlive, "$what didn't return; it is at ${t.stackTrace.take(14).joinToString(" < ")}")
+    }
+
+    @Test fun closingReturnsWhenASilentPrinterKeepsTheConnectionOpen() {
+        for ((answers, step) in listOf(0 to "connecting", 1 to "subscribing")) silentPrinter(answers) { link ->
+            returnsWithin(6000, "the failed attempt ($step)") { assertFailsWith<ApiException> { runBlocking { link.run({}, {}) } } }
+            returnsWithin(3000, "close after $step") { link.close() }
+        }
+    }
+
+    @Test fun closingOrStoppingASubscribedConnectionReturnsWhenThePrinterIsSilent() {
+        for (stop in listOf(false, true)) silentPrinter(2) { link ->
+            val connected = java.util.concurrent.CountDownLatch(1)
+            val scope = CoroutineScope(Dispatchers.IO)
+            val job = scope.launch { link.run({ connected.countDown() }, {}) }
+            assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            if (stop) returnsWithin(3000, "stopping") { runBlocking { job.cancelAndJoin() } }
+            returnsWithin(3000, "close") { link.close() }
+            scope.cancel()
+        }
+    }
+
+    @Test fun aSendThatNeverGetsThroughFailsAndEndsTheConnection() = silentPrinter(2) { link ->
+        val connected = java.util.concurrent.CountDownLatch(1)
+        var end: Result<Unit>? = null
+        val run = thread(isDaemon = true) { end = runCatching { runBlocking { link.run({ connected.countDown() }, {}) } } }
+        assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // More than the network buffers take, so it stays stuck on a printer that doesn't read.
+        returnsWithin(3000, "the send") { assertFailsWith<ApiException> { link.publish("x".repeat(20_000_000)) } }
+        run.join(3000); assertFalse(run.isAlive, "the connection was kept")
+        assertTrue(end!!.exceptionOrNull() is ApiException, "$end")
+        returnsWithin(5000, "close") { link.close() }
     }
 
     /** The printer drops the connection while the first requests are sent: one failure or a plain end, never "Already resumed". */
