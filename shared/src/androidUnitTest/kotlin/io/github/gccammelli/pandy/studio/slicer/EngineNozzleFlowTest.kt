@@ -2,7 +2,6 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.slicer
 
-import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.SliceState
@@ -14,14 +13,12 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -47,59 +44,16 @@ abstract class EngineNozzleFlowTest(private val engineId: String, env: String) {
     private val cli = System.getenv("${env}_CLI")?.let(::File)
     private val resources = System.getenv("${env}_RESOURCES")?.let(::File)
 
-    private inner class Desktop : Platform {
-        val settings = mutableMapOf<String, String>()
-        val jobs = mutableListOf<SliceJob>()
-        override suspend fun pickModels() = emptyList<Pair<String, ByteArray>>()
-        override suspend fun engineInfo() = EngineInfo("desktop", "desktop", "desktop", id = engineId, name = engineId)
-        override fun loadSetting(key: String) = settings[key]
-        override fun saveSetting(key: String, value: String) { settings[key] = value }
-        override suspend fun profiles() = ProfileSource { File(resources!!, it).takeIf { f -> f.isFile }?.readText() }
-        override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun = run(job)
-        lateinit var studio: Studio
-        fun run(job: SliceJob): SliceRun {
-            jobs += job
-            val dir = kotlin.io.path.createTempDirectory("pandy-flow").toFile()
-            for ((name, bytes) in job.resolvedFiles(studio.library!!)) File(dir, name).writeBytes(bytes)
-            val started = System.currentTimeMillis()
-            val extra = ArrayList<String>()
-            val pb = ProcessBuilder()
-            if (engineId == "orca") {
-                // OrcaSlicer resolves presets through its user registry (pandy-studio-orca engine/orca/smoke.py): a
-                // version on each preset, the release's caches under system/, the job's presets linked as user presets.
-                val home = File(dir, "home"); val data = File(home, "data"); val system = File(data, "system").apply { mkdirs() }
-                File(cli!!.parentFile, "resources/profiles").listFiles { f -> f.name.endsWith(".opc") }!!.forEach { it.copyTo(File(system, it.name)) }
-                for (f in dir.listFiles { f -> f.name.endsWith(".json") }!!) {
-                    val o = Json.parseToJsonElement(f.readText()) as JsonObject
-                    f.writeText(JsonObject(o + ("version" to JsonPrimitive(ORCA_VERSION))).toString())
-                    val kind = when { f.name == "machine.json" -> "machine"; f.name == "process.json" -> "process"; else -> "filament" }
-                    val name = (o["name"] as JsonPrimitive).content
-                    File(data, "user/default/$kind/$name.json").apply { parentFile.mkdirs(); java.nio.file.Files.createSymbolicLink(toPath(), f.toPath()) }
-                }
-                File(home, "runtime").mkdirs()
-                pb.environment().putAll(mapOf("HOME" to home.path, "LC_ALL" to "C", "XDG_RUNTIME_DIR" to File(home, "runtime").path))
-                extra += listOf("--strict", "--datadir", data.path)
-            }
-            val p = pb.command(listOf(cli!!.path) + job.arguments().let { it.dropLast(1) + extra + it.last() } + listOf("--outputdir", dir.path)).directory(dir)
-                .redirectErrorStream(true).redirectOutput(File(dir, "log.txt")).start()
-            try { assertTrue(p.waitFor(10, TimeUnit.MINUTES), "the slicer finished") } finally { if (p.isAlive) p.destroyForcibly().waitFor() }
-            val out = File(dir, SliceJob.OUTPUT).takeIf { it.isFile }?.readBytes()
-            val outcome = SliceOutcome.parse(File(dir, "result.json").takeIf { it.isFile }?.readText())
-            return SliceRun(outcome, p.exitValue(), out, System.currentTimeMillis() - started, File(dir, "log.txt").readLines().takeLast(40), dir)
-        }
-    }
-
     companion object {
-        const val ORCA_VERSION = "2.5.0"
         /** enum NozzleVolumeType in both engines' PrintConfig.hpp. */
         val VOLUME_TYPE_NUMBERS = mapOf("Standard" to 0, "High Flow" to 1, "TPU High Flow" to 3, "E3D High Flow" to 5)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Executors.newSingleThreadExecutor().asCoroutineDispatcher())
 
-    private fun studio(printer: String, process: String, filaments: Int = 1): Pair<Studio, Desktop> = runBlocking {
+    private fun studio(printer: String, process: String, filaments: Int = 1): Pair<Studio, EngineDesktop> = runBlocking {
         assumeTrue("the $engineId command line and resources are set", cli?.canExecute() == true && resources?.isDirectory == true)
-        val host = Desktop()
+        val host = EngineDesktop(engineId, cli!!, resources!!, strict = true)
         val s = Studio(host, scope); host.studio = s
         s.load(printer).join()
         assertNull(s.loadError, s.loadError)
@@ -202,7 +156,7 @@ abstract class EngineNozzleFlowTest(private val engineId: String, env: String) {
     /** The engine's own profiles, no slicing: every printer opens, keeps its nozzle size and offers only types its profile has. */
     @Test fun everyPrinterAndNozzleOfTheEngineCanBeChosen() = runBlocking {
         assumeTrue("the $engineId resources are set", resources?.isDirectory == true)
-        val s = Studio(Desktop(), this)
+        val s = Studio(EngineDesktop(engineId, cli ?: File("not needed"), resources!!), this)
         s.load().join()
         assertNull(s.loadError, s.loadError)
         for (m in s.printers) {
