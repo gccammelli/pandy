@@ -181,6 +181,36 @@ class StudioNozzleFlowTest {
         assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes(), "another printer forgets the choice")
     }
 
+    @Test fun aTypeChosenBeforeThePrinterReportsItsNozzlesStays() = studio {
+        setConnectedNozzles(x1c, listOf("High Flow"), "X")
+        chooseNozzleFlow(0, "E3D High Flow") // for a printer that isn't the connected one
+        setConnectedNozzles(null, null, "A")
+        setConnectedNozzles(x2d, null, "A")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes(), "its first report isn't a change")
+        assertEquals("0.4 mm, Standard", nozzleMismatch())
+        setConnectedNozzles(x2d, listOf("Standard", "High Flow"), "A")
+        assertEquals(listOf("Standard", "High Flow"), nozzleVolumeTypes(), "a nozzle was swapped")
+        // Chosen while C was connected but hadn't said: that stays for C, and isn't a choice for B.
+        setConnectedNozzles(x2d, null, "C")
+        chooseNozzleFlow(0, "High Flow")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "C")
+        assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes())
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "B")
+        assertNull(nozzleVolumeTypes())
+    }
+
+    @Test fun aChosenTypeStaysWhilePandyShowsAnotherPrinter() = studio {
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        chooseNozzleFlow(0, "E3D High Flow")
+        setConnectedNozzles(x1c, listOf("High Flow"), "B")
+        setConnectedNozzles(x2d, null, "A")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "A")
+        assertEquals(listOf("E3D High Flow", "Standard"), nozzleVolumeTypes(), "the same printer with the same nozzles")
+        setConnectedNozzles(x2d, listOf("Standard", "Standard"), "C")
+        assertNull(nozzleVolumeTypes(), "another X2D")
+    }
+
     @Test fun anotherEngineKeepsTheChoiceOnlyIfItsProfileHasTheType() = runBlocking {
         fun host(id: String): Platform = object : Platform by StudioTestHost(if (id == "orca") profiles.mapValues { it.value.replace(",Direct Drive E3D High Flow", "") } else profiles) {
             override suspend fun engineInfo() = EngineInfo("version", "hash", id, id, id)
@@ -210,7 +240,7 @@ class StudioNozzleFlowTest {
     @Test fun choosingTheSamePrinterOrNozzleAgainKeepsTheSlice() = studio {
         assertIs<SliceState.Done>(sliced())
         chooseModel(model!!); chooseNozzle(printer!!)
-        chooseNozzleFlow(2, "High Flow") // there is no third nozzle
+        chooseNozzleFlow(2, "High Flow"); chooseNozzleFlow(-1, "High Flow") // there are no such nozzles
         assertIs<SliceState.Done>(state)
     }
 

@@ -74,8 +74,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** The connected printer (its serial), its preset and the flow type of each of its nozzles (left first), as it reports them. */
     private data class Connected(val printer: String?, val preset: String, val types: List<String>?)
     private var connected by mutableStateOf<Connected?>(null)
-    /** The nozzle flow types the user chose for [preset] (left first), used instead of the connected printer's. */
-    private data class ChosenFlow(val preset: String, val types: List<String>)
+    /** The nozzle flow types the user chose for [preset] (left first), used instead of what the printer said it had then ([over]). */
+    private data class ChosenFlow(val preset: String, val types: List<String>, val over: Connected?)
     private var chosenFlow by mutableStateOf<ChosenFlow?>(null)
     /** The host the tab started with keeps the engine choice, whichever engine's settings are in use. */
     private val root = platform
@@ -215,7 +215,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         if (type !in nozzleFlowOptions().getOrElse(index) { return }) return
         val now = nozzleFlow()
         if (now[index] == type) return
-        chosenFlow = ChosenFlow(p.name, now.toMutableList().also { it[index] = type })
+        chosenFlow = ChosenFlow(p.name, now.toMutableList().also { it[index] = type }, connected?.takeIf { it.preset == p.name })
         invalidate()
     }
 
@@ -262,8 +262,11 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             else types.mapIndexed { i, t -> t ?: kept?.takeIf { it.size == types.size }?.get(i) }.takeIf { null !in it }?.filterNotNull()
         val before = nozzleVolumeTypes()
         val reported = p?.let { Connected(printer, it, next) }
-        // Other nozzles than it had (or another printer): what it has now replaces what was chosen by hand.
-        if (reported != connected && reported?.types != null && reported.preset == chosenFlow?.preset) chosenFlow = null
+        val chosen = chosenFlow
+        if (chosen != null && reported?.types != null && reported.preset == chosen.preset && reported != chosen.over)
+            // The first report since the choice isn't a change. Other nozzles than it had then (or another printer) are:
+            // what it has now replaces what was chosen by hand.
+            chosenFlow = if (chosen.over == null || chosen.over == reported.copy(types = null)) chosen.copy(over = reported) else null
         connected = reported
         if (nozzleVolumeTypes() != before) invalidate()
     }
