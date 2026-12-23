@@ -13,12 +13,12 @@ import kotlin.test.fail
 /** The scope Studio gets in the app: its state only changes on the main thread. */
 internal fun mainScope() = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-/** A Studio whose profiles have finished loading. Call it on the test's main thread. */
-internal fun loadedStudio(host: Platform): Studio {
+/** A Studio whose profiles have finished loading, on [printer] if one is given. Call it on the test's main thread. */
+internal fun loadedStudio(host: Platform, printer: String? = null): Studio {
     val scope = mainScope()
     try {
         val studio = Studio(host, scope)
-        val loading = studio.load()
+        val loading = studio.load(printer, preferRequested = printer != null)
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!loading.isCompleted) {
             if (System.nanoTime() > deadline) fail("Studio did not load its profiles")

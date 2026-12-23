@@ -114,7 +114,7 @@ class StudioHomeTest {
         assertEquals(0, count("Reload profiles"))
     }
 
-    @Test fun beforeTheEngineHasLoadedBothRowsSayLoadingAndAfterAFailedLoadUnavailable() {
+    @Test fun beforeTheEngineHasLoadedItsRowsSayLoadingAndAfterAFailedLoadUnavailable() {
         var failing = false
         val unloaded = Studio(object : Platform by host {
             override suspend fun engineInfo(): EngineInfo = if (failing) error("The plugin stopped.") else host.engineInfo()
@@ -123,10 +123,10 @@ class StudioHomeTest {
         compose.setContent {
             CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { Home(unloaded, StudioNav()) } }
         }
-        compose.runOnIdle { assertNull(unloaded.engine); assertNull(unloaded.loadError); assertEquals(2, count("Loading…")); assertEquals(0, count("Slicer plugin")) }
+        compose.runOnIdle { assertNull(unloaded.engine); assertNull(unloaded.loadError); assertEquals(3, count("Loading…")); assertEquals(0, count("Slicer plugin")) }
         failing = true
         runBlocking { unloaded.load().join() }
         compose.waitForIdle()
-        compose.runOnIdle { assertNull(unloaded.engine); assertEquals(2, count("Unavailable")); assertEquals(0, count("Loading…")) }
+        compose.runOnIdle { assertNull(unloaded.engine); assertEquals(3, count("Unavailable")); assertEquals(0, count("Loading…")) }
     }
 }

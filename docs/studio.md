@@ -55,6 +55,12 @@ slicer** again.
   installed, Studio opens on the plugin's default engine.
 * **Presets**: the selected engine's printer, filament and process presets, read from the plugin. A new plate starts on the
   printer selected in Pandy.
+* **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
+  the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
+  one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
+  made there replaces what the connected printer reports until its nozzles change, another preset is chosen, or an
+  engine is selected whose profile doesn't have that flow type. A type chosen for a size the printer doesn't have yet
+  stays when nozzles of that size are fitted; the nozzle sheet says so if the printer then reports another type.
 * **Layer heights** (tap an object, then its **Uniform** button): each object can have its own layer heights, as
   with Bambu Studio's and OrcaSlicer's variable layer height tool:
   * **Adaptive**: thin layers where the surface is close to flat, thick ones on upright walls. **Quality** goes from
@@ -78,7 +84,7 @@ slicer** again.
   * Layer heights are read from 3MF files made by Bambu Studio and OrcaSlicer (their height profile and height
     ranges) and written with every slice, with Pandy's own settings alongside.
 * **Slice**, then **Preview** shows the layers, time and filament. A plate for the connected printer is sliced for the
-  nozzles it reports: with a High Flow (or TPU or E3D High Flow) nozzle, Studio shows "HF" next to the printer and the
+  nozzles it reports: with a High Flow (or TPU or E3D High Flow) nozzle, Studio shows "HF" next to the nozzle size and the
   slicer uses that nozzle's settings, as Bambu Studio does after syncing the printer. The printer refuses a file sliced
   for other nozzles, so the print sheet does too, and asks to slice again. This needs a slicer plugin newer
   than 0.1.4; an older one says so instead of slicing for Standard nozzles. In Home Assistant mode an E3D High Flow nozzle
