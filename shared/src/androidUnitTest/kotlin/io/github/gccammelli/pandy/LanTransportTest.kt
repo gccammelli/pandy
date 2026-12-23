@@ -41,6 +41,7 @@ class LanTransportTest {
 
     @Test fun mqttAuthenticatesSubscribesReceivesAndPublishesWithoutAPrinter() = runBlocking<Unit> {
         val published = CompletableDeferred<String>()
+        val sent = java.util.concurrent.CountDownLatch(1)
         val peer = Peer { socket ->
             val input = DataInputStream(socket.inputStream)
             val output = socket.outputStream
@@ -62,6 +63,7 @@ class LanTransportTest {
             val topicSize = ((publish.second[0].toInt() and 255) shl 8) + (publish.second[1].toInt() and 255)
             assertEquals("device/${config.serial}/request", String(publish.second, 2, topicSize))
             published.complete(String(publish.second, 2 + topicSize, publish.second.size - 2 - topicSize))
+            sent.await(5, java.util.concurrent.TimeUnit.SECONDS) // closing during the send is the next test
         }
         peer.use {
             val link = PahoLink(config, { peer.context.socketFactory }, peer.port)
@@ -71,10 +73,37 @@ class LanTransportTest {
                 withTimeout(5000) { connected.await() }
                 assertTrue(withTimeout(5000) { received.await() }.contains("IDLE"))
                 link.publish("{\"test\":true}")
+                sent.countDown()
                 assertEquals("{\"test\":true}", withTimeout(5000) { published.await() })
                 withTimeout(5000) { run.join() } // Peer disconnect is delivered through connectionLost.
                 assertFailsWith<ApiException> { link.publish("disconnected") }
             } finally { run.cancelAndJoin(); link.close() }
+        }
+    }
+
+    /** The printer closing right after a message arrives sometimes left the sender waiting forever (about one time in seven). */
+    @Test fun aPrinterThatClosesDuringASendNeverLeavesTheSenderWaiting() {
+        repeat(40) { round ->
+            Peer { socket ->
+                val input = DataInputStream(socket.inputStream); val output = socket.outputStream
+                input.packet(); output.write(byteArrayOf(0x20, 2, 0, 0)); output.flush()
+                val subscription = input.packet()
+                output.write(byteArrayOf(0x90.toByte(), 3, subscription.second[0], subscription.second[1], 0)); output.flush()
+                input.packet()
+            }.use { peer ->
+                val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300)
+                val connected = java.util.concurrent.CountDownLatch(1)
+                val scope = CoroutineScope(Dispatchers.IO)
+                scope.launch { link.run({ connected.countDown() }, {}) }
+                try {
+                    assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS), "round $round connected")
+                    var outcome: Result<Unit>? = null
+                    val sender = thread(isDaemon = true) { outcome = runCatching { link.publish("{}") } }
+                    sender.join(5000)
+                    assertFalse(sender.isAlive, "round $round is still waiting")
+                    outcome!!.onFailure { assertTrue(it is ApiException, "round $round: $it") }
+                } finally { scope.cancel(); link.close() }
+            }
         }
     }
 

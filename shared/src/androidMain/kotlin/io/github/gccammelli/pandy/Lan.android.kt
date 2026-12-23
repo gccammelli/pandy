@@ -11,6 +11,7 @@ import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttCallback
 import org.eclipse.paho.client.mqttv3.MqttClient
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
+import org.eclipse.paho.client.mqttv3.MqttException
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.io.ByteArrayInputStream
@@ -84,6 +85,7 @@ internal class PahoLink(
     private val c: LanConfig,
     private val socketFactory: suspend (String) -> SSLSocketFactory = BambuTls::factory,
     private val port: Int = 8883,
+    private val publishWaitMs: Long = 5000,
 ) : LanLink {
     private var client: MqttClient? = null
 
@@ -107,9 +109,11 @@ internal class PahoLink(
                         isAutomaticReconnect = false
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
+                    // Without a limit, a message sent just as the printer closes the connection is waited for forever.
+                    cl.timeToWait = publishWaitMs
                     onConnected()
                 } catch (e: Exception) {
-                    cont.resumeWith(Result.failure(ApiException(when ((e as? org.eclipse.paho.client.mqttv3.MqttException)?.reasonCode) {
+                    cont.resumeWith(Result.failure(ApiException(when ((e as? MqttException)?.reasonCode) {
                         4, 5 -> "The printer refused the access code"
                         else -> e.cause?.message ?: e.message ?: "Couldn't connect to the printer"
                     })))
@@ -121,7 +125,12 @@ internal class PahoLink(
 
     override fun publish(payload: String) {
         val cl = client?.takeIf { it.isConnected } ?: throw ApiException("Not connected to the printer")
-        cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
+        try {
+            cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
+        } catch (e: MqttException) {
+            // It may have arrived all the same, so it is never sent again on its own: a repeated command could act twice.
+            throw ApiException("The connection to the printer dropped while sending. Check what the printer did before trying again.")
+        }
     }
 
     override fun close() { runCatching { client?.disconnectForcibly(200, 200); client?.close() } }
