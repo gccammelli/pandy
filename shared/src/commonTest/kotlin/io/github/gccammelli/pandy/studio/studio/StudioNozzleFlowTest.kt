@@ -6,6 +6,8 @@ import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.EngineChoice
+import io.github.gccammelli.pandy.studio.slicer.EngineInfo
 import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceOutcome
 import io.github.gccammelli.pandy.studio.slicer.SliceRun
@@ -177,6 +179,23 @@ class StudioNozzleFlowTest {
         chooseModel(printers.first { it.displayName == "X1 Carbon" }); assertNull(nozzleMismatch(), "another printer altogether")
         chooseModel(printers.first { it.displayName == "X2D" })
         assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes(), "another printer forgets the choice")
+    }
+
+    @Test fun anotherEngineKeepsTheChoiceOnlyIfItsProfileHasTheType() = runBlocking {
+        fun host(id: String): Platform = object : Platform by StudioTestHost(if (id == "orca") profiles.mapValues { it.value.replace(",Direct Drive E3D High Flow", "") } else profiles) {
+            override suspend fun engineInfo() = EngineInfo("version", "hash", id, id, id)
+            override suspend fun engines() = listOf("bambu", "orca").map { EngineChoice(it, it, "version") }
+            override fun forEngine(id: String) = host(id)
+        }
+        val s = Studio(host("bambu"), this); s.load(x2d, preferRequested = true).join()
+        s.chooseNozzleFlow(0, "High Flow")
+        s.chooseEngine("orca")!!.join()
+        assertEquals(listOf("High Flow", "Standard"), s.nozzleFlow(), "both engines have it")
+        s.chooseEngine("bambu")!!.join()
+        s.chooseNozzleFlow(0, "E3D High Flow")
+        s.chooseEngine("orca")!!.join()
+        assertEquals(listOf("Standard", "Standard"), s.nozzleFlow())
+        assertNull(s.nozzleProblem())
     }
 
     @Test fun flowTypesAreOfferedOnlyWherePandyCanCheckThem() {

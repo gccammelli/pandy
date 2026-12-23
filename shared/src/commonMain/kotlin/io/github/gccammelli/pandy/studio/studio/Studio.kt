@@ -158,8 +158,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     fun choosePrinter(p: Preset) {
         val lib = library ?: return
-        if (p.name != chosenFlow?.preset) chosenFlow = null
         printer = p
+        // Another preset, or the same one from an engine whose profile lacks a chosen type: the choice is forgotten.
+        chosenFlow = chosenFlow?.takeIf { c -> c.preset == p.name && c.types.zip(nozzleFlowOptions()).all { (type, offered) -> type in offered } }
         platform.saveSetting("printer", p.name)
         scene.bed = io.github.gccammelli.pandy.studio.studio.Bed.of((p["printable_area"] as? Setting.Many)?.values, p.string("printable_height"),
             (p["bed_exclude_area"] as? Setting.Many)?.values)
