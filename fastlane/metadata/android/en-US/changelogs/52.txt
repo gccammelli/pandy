@@ -1,0 +1,5 @@
+Studio shows the slicer's own warnings, such as floating regions without supports, on the preview and before printing. This needs the next slicer add-on.
+
+H3C: direct LAN connection and all nine AMS 3H slots. Start prints from Bambu Studio.
+
+H2S, H2D Pro, H2C and A2L are recognised by Bambu's own codes.
