@@ -28,7 +28,7 @@ import kotlin.time.Clock
  * Direct mode: Pandy talks to the printer itself on the local network, the way Bambu Studio does in LAN mode.
  *  - MQTT over TLS on port 8883 (user "bblp", password the printer's access code): the printer reports its state on
  *    device/<serial>/report and takes commands on device/<serial>/request.
- *  - Camera: RTSP over TLS on port 322 (X1, H2) or a JPEG stream over TLS on port 6000 (P1, A1).
+ *  - Camera: RTSP over TLS on port 322 (X1, H2, H3C) or a JPEG stream over TLS on port 6000 (P1, A1).
  * The printer's certificate is checked against Bambu's device CAs (bundled) and must name the printer's serial.
  *
  * [DirectPrinter] presents all this as a small pretend Home Assistant (same entities as the Bambu Lab integration),
@@ -66,7 +66,7 @@ private val BAMBU_MODELS = listOf(
     BambuModel("P1P", "01S", "C11"), BambuModel("P1S", "01P", "C12"), BambuModel("P2S", "22E", "N7"),
     BambuModel("A1", "039", "N2S"), BambuModel("A1 mini", "030", "N1"), BambuModel("A2L", "26A", "N9"),
     BambuModel("H2S", "093", "O1S"), BambuModel("H2D", "094", "O1D"), BambuModel("H2D Pro", "239", "O1E", "H2DPRO"),
-    BambuModel("H2C", "31B", "O1C", "O1C2"), BambuModel("X2D", "20P", "N6"),
+    BambuModel("H2C", "31B", "O1C", "O1C2"), BambuModel("X2D", "20P", "N6"), BambuModel("H3C", "32X", "N10"),
 )
 
 /** The model a real Bambu serial number names, or null. */
@@ -95,8 +95,8 @@ private const val UNKNOWN_MODEL = "Bambu printer"
 fun savedModel(saved: String?, serial: String): String =
     serialModel(serial) ?: modelName(saved?.takeUnless { it == UNKNOWN_MODEL }, serial)
 
-/** X1 and H2 cameras stream RTSP; P1 and A1 send JPEG frames. */
-fun rtspCamera(model: String) = model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
+/** X1, X2, H2, H3C and P2 cameras stream RTSP; P1 and A1 send JPEG frames. */
+fun rtspCamera(model: String) = model == "H3C" || model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
 
 /** Merges a report into the last one: printers (P1, A1) send only what changed. Objects merge; arrays and values replace. */
 fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + new.mapValues { (k, v) ->
@@ -109,30 +109,67 @@ fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + n
  * always sends) lists every AMS unit, so its list replaces the old one: unplugged units and fields the firmware
  * stopped sending go. Anything else is a delta that names only what changed: its units and their trays merge by id.
  */
-fun mergeReport(old: JsonObject, msg: JsonObject): JsonObject {
+fun mergeReport(old: JsonObject, msg: JsonObject, h3c: Boolean = false): JsonObject {
     val merged = deepMerge(old, msg)
     val print = msg.o("print") ?: return merged
     if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
-    val units = print.o("ams")?.get("ams") as? JsonArray ?: return merged
-    val oldUnits = old.o("print")?.o("ams")?.get("ams") as? JsonArray ?: return merged
+    // Tool ids change when picked up. Keep deltas keyed by the physical address.
+    val previous = old.o("print") ?: return merged
+    var current = merged.getValue("print").jsonObject
+    val nozzles = print.o("device")?.o("nozzle")?.a("info")
+    val last = previous.o("device")?.o("nozzle")?.a("info")
+    if (h3c && nozzles != null && last != null) {
+        val tools = last.filterIsInstance<JsonObject>()
+        val updates = nozzles.filterIsInstance<JsonObject>().mapNotNull { delta ->
+            if ("addr_id" in delta) return@mapNotNull delta
+            val id = delta.int("id") ?: return@mapNotNull null
+            val address = tools.singleOrNull { it.int("id") == id }?.get("addr_id") ?: return@mapNotNull null
+            JsonObject(delta + ("addr_id" to address))
+        }
+        // A pickup may arrive before the return. Don't keep two mounted tools or a stale heat target.
+        val pickup = updates.singleOrNull { it.int("id") == 0 }?.int("addr_id")
+        val prior = JsonArray(tools.map {
+            if (pickup != null && it.int("id") == 0 && it.int("addr_id") != pickup)
+                JsonObject(it - "id" - "temp") else it
+        })
+        val info = mergeById(prior, JsonArray(updates), "addr_id") { prev, delta ->
+            val changed = "id" in delta && delta.int("id") != prev.int("id")
+            deepMerge(if (changed) JsonObject(prev - "temp") else prev, delta)
+        }
+        current = deepMerge(current, buildJsonObject { putJsonObject("device") { putJsonObject("nozzle") { put("info", info) } } })
+    }
+    val virtual = print.a("vir_slot")
+    val oldVirtual = previous.a("vir_slot")
+    if (h3c && virtual != null && oldVirtual != null) {
+        current = JsonObject(current + ("vir_slot" to mergeById(oldVirtual, virtual) { prev, slot ->
+            if (slot.keys.all { it == "id" || it == "state" }) slot else deepMerge(prev, slot)
+        }))
+    }
+    fun result() = JsonObject(merged + ("print" to current))
+    val units = print.o("ams")?.a("ams") ?: return result()
+    val oldUnits = previous.o("ams")?.a("ams") ?: return result()
     val list = mergeById(oldUnits, units) { prev, unit ->
-        val u = deepMerge(prev, unit)
+        var u = deepMerge(prev, unit)
+        val zones = unit.a("zone_info")
+        val prior = prev.a("zone_info")
+        if (h3c && zones != null && prior != null)
+            u = JsonObject(u + ("zone_info" to mergeById(prior, zones, "zone_id", ::deepMerge)))
         val prevTrays = prev["tray"] as? JsonArray ?: return@mergeById u
         val trays = unit["tray"] as? JsonArray ?: return@mergeById u
         // A tray named by its id alone (or id and state) was emptied: its old filament must not survive.
         JsonObject(u + ("tray" to mergeById(prevTrays, trays) { pt, t -> if (t.keys.all { it == "id" || it == "state" }) t else deepMerge(pt, t) }))
     }
     // The message had print.ams.ams, so the merged report has them too.
-    val mergedPrint = merged.getValue("print").jsonObject
+    val mergedPrint = current
     return JsonObject(merged + ("print" to JsonObject(mergedPrint + ("ams" to JsonObject(mergedPrint.getValue("ams").jsonObject + ("ams" to list))))))
 }
 
 /** [old] with each entry of [new] merged into the one with its id, or added after them. Entries without an id are left out. */
-private fun mergeById(old: JsonArray, new: JsonArray, merge: (JsonObject, JsonObject) -> JsonObject): JsonArray {
+private fun mergeById(old: JsonArray, new: JsonArray, key: String = "id", merge: (JsonObject, JsonObject) -> JsonObject): JsonArray {
     val byId = LinkedHashMap<Int, JsonObject>()
-    for (o in old.filterIsInstance<JsonObject>()) byId[o.int("id") ?: continue] = o
+    for (o in old.filterIsInstance<JsonObject>()) byId[o.int(key) ?: continue] = o
     for (n in new.filterIsInstance<JsonObject>()) {
-        val id = n.int("id") ?: continue
+        val id = n.int(key) ?: continue
         val prev = byId[id]
         byId[id] = if (prev != null) merge(prev, n) else n
     }
@@ -336,7 +373,6 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         add("sensor", "${key}_speed", pct)
     }
     add("sensor", "heatbreak_fan_speed", fanPercent(p.str("heatbreak_fan_speed")))
-    add("number", "target_nozzle_temperature", p.dbl("nozzle_target_temper")?.toInt() ?: 0, buildJsonObject { put("min", 0); put("max", 320) })
     add("number", "target_bed_temperature", p.dbl("bed_target_temper")?.toInt() ?: 0, buildJsonObject { put("min", 0); put("max", 120) })
     val speed = when (p.int("spd_lvl")) { 1 -> "silent"; 3 -> "sport"; 4 -> "ludicrous"; else -> "standard" }
     add("select", "printing_speed", speed, buildJsonObject { putJsonArray("options") { listOf("silent", "standard", "sport", "ludicrous").forEach { add(JsonPrimitive(it)) } } })
@@ -363,7 +399,17 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         add("sensor", "active_nozzle", if (activeIdx == 1) "left" else "right")
     }
     val nozzleInfo = (deviceObj?.o("nozzle")?.get("info") as? JsonArray)?.mapNotNull { it as? JsonObject }
-    if (nozzleInfo != null && nozzleInfo.size > 1) {
+    val h3c = c.model == "H3C"
+    val tools = if (h3c) nozzleInfo.orEmpty().filter { it.int("addr_id") in 0..8 } else emptyList()
+    val mounted = tools.singleOrNull { it.int("id") == 0 }
+    if (h3c) {
+        val rack = buildJsonObject {
+            put("tools", JsonArray(tools.map { tool ->
+                JsonObject(tool.filterKeys { it in setOf("addr_id", "id", "type", "diameter", "temp", "snow") })
+            }))
+        }
+        add("sensor", "print_tools", mounted?.int("addr_id")?.plus(1), rack)
+    } else if (nozzleInfo != null && nozzleInfo.size > 1) {
         nozzleInfo.forEach { entry ->
             val id = entry.int("id")
             val prefix = if (id == 1) "left" else if (id == 0) "right" else null
@@ -373,13 +419,18 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             }
         }
     }
-    add("sensor", "nozzle_temp", p.dbl("nozzle_temper"))
-    add("sensor", "target_nozzle_temp", p.dbl("nozzle_target_temper")?.toInt())
+    // The H3C legacy fields can show a parked tool while another is printing.
+    val packed = mounted?.int("temp")
+    val actual = if (h3c) packed?.and(65535)?.takeIf { it in 0..500 }?.toDouble() else p.dbl("nozzle_temper")
+    val target = if (h3c) packed?.ushr(16)?.takeIf { it in 0..500 } else p.dbl("nozzle_target_temper")?.toInt()
+    add("sensor", "nozzle_temp", actual)
+    add("sensor", "target_nozzle_temp", target)
+    add("number", "target_nozzle_temperature", if (h3c) target else target ?: 0, buildJsonObject { put("min", 0); put("max", 320) })
     add("sensor", "bed_temp", p.dbl("bed_temper"))
     add("sensor", "target_bed_temp", p.dbl("bed_target_temper")?.toInt())
     (p.str("bed_type") ?: p.str("print_bed_type"))?.let { add("sensor", "print_bed_type", it) }
-    // Only enclosed printers with a chamber sensor report it (X1, H2); P1S shows none, like Handy. Newer firmware moved it under device.ctc.
-    (p.dbl("chamber_temper") ?: p.o("device")?.o("ctc")?.o("info")?.dbl("temp"))?.takeIf { c.model.startsWith("X1") || c.model.startsWith("H2") || c.model.startsWith("P2") || c.model.startsWith("X2") }?.let { add("sensor", "chamber_temp", it) }
+    // Only enclosed printers with a chamber sensor report it (X1, H2, H3C); P1S shows none, like Handy. Newer firmware moved it under device.ctc.
+    (p.dbl("chamber_temper") ?: p.o("device")?.o("ctc")?.o("info")?.dbl("temp"))?.takeIf { c.model == "H3C" || c.model.startsWith("X1") || c.model.startsWith("H2") || c.model.startsWith("P2") || c.model.startsWith("X2") }?.let { add("sensor", "chamber_temp", it) }
     val status = if (!online) "offline" else printStatus(p.str("gcode_state"))
     add("sensor", "print_status", status)
     add("sensor", "stage", stageName(p.int("stg_cur")))
@@ -392,8 +443,13 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
     add("sensor", "subtask_name", p.str("subtask_name")?.takeIf { it.isNotBlank() })
     add("sensor", "gcode_file", p.str("gcode_file"))
     add("sensor", "printer_name", c.name.ifBlank { c.model })
-    p.str("nozzle_diameter")?.let { add("sensor", "nozzle_diameter", it) }
-    p.str("nozzle_type")?.let { add("sensor", "nozzle_type", nozzleTypeName(it)) }
+    if (h3c) {
+        add("sensor", "nozzle_diameter", mounted?.str("diameter"))
+        add("sensor", "nozzle_type", toolKind(mounted?.str("type")))
+    } else {
+        p.str("nozzle_diameter")?.let { add("sensor", "nozzle_diameter", it) }
+        p.str("nozzle_type")?.let { add("sensor", "nozzle_type", nozzleTypeName(it)) }
+    }
     p.str("wifi_signal")?.let { add("sensor", "wifi_signal", it.removeSuffix("dBm")) }
     add("sensor", "ip_address", c.ip)
     add("sensor", "serial", c.serial)
@@ -417,6 +473,8 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
     // AMS units and the external spool.
     val ams = p.o("ams")
     val trayNow = ams?.str("tray_now")
+    val source = mounted?.int("snow")?.takeIf { it in 0..65535 && !it.emptyInput() }
+    val virtualSlots = p.a("vir_slot").orEmpty().filterIsInstance<JsonObject>()
     var htFallback = 0
     val modules = ((r.o("info") ?: p.o("info"))?.get("module") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
     (ams?.get("ams") as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.forEachIndexed { amsIndex, a ->
@@ -429,7 +487,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         }
         // The first name the module really gives: a blank one must not hide the others.
         val amsProduct = listOfNotNull(amsModule?.str("product_name"), amsModule?.str("project_name"), amsModule?.str("name")).firstOrNull { it.isNotBlank() }.orEmpty()
-        val deviceModel = amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
+        val deviceModel = if (h3c && ai == 32) "AMS 3H" else amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
         val isHt = deviceModel == "AMS HT"
         val htId = if (isHt) ai.takeIf { it >= 128 } ?: (128 + htFallback++) else ai
         (ams?.flag("power_on_flag") ?: a.flag("startup_read_option"))?.let { add("switch", "ams_read_on_startup", if (it) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_ams_read_on_startup", deviceModel = deviceModel) }
@@ -475,17 +533,42 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             val targetTemp = if (setTemp != null && setTemp < 0.0) 0.0 else setTemp?.takeIf { it > 0.0 } ?: a.dbl("target_temp") ?: a.dbl("drying_temp") ?: setTemp
             targetTemp?.let { add("sensor", "drying_target_temp", it, device = dev, uid = "AMS_${amsIndex + 1}_drying_target_temp", deviceModel = deviceModel) }
         }
-        (0 until if (deviceModel == "AMS HT") 1 else 4).forEach { ti ->
+        val rack = deviceModel == "AMS 3H"
+        if (rack) {
+            val zones = a.a("zone_info").orEmpty().filterIsInstance<JsonObject>()
+            add("sensor", "rack_zones", zones.size, buildJsonObject {
+                put("zones", JsonArray(zones.map { zone ->
+                    JsonObject(zone.filterKeys { it in setOf("zone_id", "zone_slots", "humidity_raw", "temp", "dry_time") })
+                }))
+            }, dev, "AMS_${amsIndex + 1}_zones", deviceModel, ai)
+        }
+        val count = when { rack -> 9; isHt -> 1; else -> 4 }
+        (0 until count).forEach { ti ->
             val t = trays.firstOrNull { it.int("id") == ti } ?: JsonObject(emptyMap())
             val type = t.str("tray_type").orEmpty()
             val name = t.str("tray_sub_brands")?.takeIf { it.isNotBlank() }?.let { if (it.startsWith(type)) "Bambu $it" else it } ?: type
-            val trayId = if (isHt) htId else ai * 4 + ti
-            add("sensor", "tray", if (type.isEmpty()) "Empty" else name, trayAttrs(t, name, trayId.toString() == trayNow, ti + 1), dev, "AMS_${amsIndex + 1}_tray_${ti + 1}", deviceModel, htId)
+            val active = when {
+                h3c && source != null -> source == (ai shl 8) + ti
+                h3c -> rack && mounted?.int("addr_id") == ti && trayNow == ti.toString() && mounted.int("snow") == null
+                isHt -> htId.toString() == trayNow
+                else -> (ai * 4 + ti).toString() == trayNow
+            }
+            add("sensor", "tray", if (type.isEmpty()) "Empty" else name, trayAttrs(t, name, active, ti + 1), dev, "AMS_${amsIndex + 1}_tray_${ti + 1}", deviceModel, htId)
         }
     }
-    val virSlots = (p["vir_slot"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-    if (virSlots.isNotEmpty()) {
-        virSlots.sortedBy { it.str("id")?.toIntOrNull() ?: it.int("id") ?: 0 }.forEach { t ->
+    if (h3c) {
+        // External inputs run backwards from 255. An unused input is not a loaded spool.
+        // Register every input up front so a later load can appear without reconnecting.
+        for (id in 255 downTo 247) {
+            val t = virtualSlots.firstOrNull { it.int("id") == id } ?: JsonObject(emptyMap())
+            val type = t.str("tray_type")?.takeUnless { it.isBlank() || it == "Empty" }.orEmpty()
+            val name = t.str("tray_sub_brands")?.takeIf { it.isNotBlank() } ?: type
+            val attr = trayAttrs(t, name, source == (id shl 8), 0)
+            add("sensor", "external_spool", if (type.isEmpty()) "Empty" else name, JsonObject(attr + ("external_id" to JsonPrimitive(id))),
+                uid = "tool_${256 - id}_external_spool")
+        }
+    } else if (virtualSlots.isNotEmpty()) {
+        virtualSlots.sortedBy { it.str("id")?.toIntOrNull() ?: it.int("id") ?: 0 }.forEach { t ->
             val id = t.str("id")?.toIntOrNull() ?: t.int("id") ?: 254
             val type = t.str("tray_type").orEmpty()
             val name = t.str("tray_sub_brands")?.takeIf { it.isNotBlank() } ?: type
@@ -949,7 +1032,7 @@ class DirectPrinter(
                     }) { text ->
                         val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
                         if (msg.o("print") == null && msg.o("info") == null) return@run
-                        report = mergeReport(report, msg)
+                        report = mergeReport(report, msg, config.model == "H3C")
                         lastReport = Clock.System.now().toEpochMilliseconds()
                         // A late report from a stopped attempt neither marks nor completes the next attempt's signal (they can share it).
                         if (msg.o("print")?.str("command") == "push_status") { if (link === l) { reported = true; first.complete(Unit) }; checkJob() }
@@ -1044,7 +1127,12 @@ class DirectPrinter(
         d.s("device_id")?.let { if (!it.startsWith("${config.serial}_")) throw ApiException(UNKNOWN_CONTROL) }
         // Likewise an entity it doesn't have, also for the controls that don't need the row (light, speed).
         if (path.endsWith("/light/turn_on") || path.endsWith("/light/turn_off") || path.endsWith("/select/select_option")) target?.let { knownRow(it) }
-        when (val service = path.removePrefix("/api/services/")) {
+        val service = path.removePrefix("/api/services/")
+        if (config.model == "H3C" && service in setOf("bambu_lab/load_filament", "bambu_lab/unload_filament",
+                "bambu_lab/set_filament", "bambu_lab/print_project_file", "bambu_lab/start_filament_drying",
+                "bambu_lab/stop_filament_drying", "bambu_lab/ams_user_setting", "bambu_lab/select_extruder", "bambu_lab/extrude_retract"))
+            throw ApiException(H3C_TOOL_BLOCK)
+        when (service) {
             "light/turn_on", "light/turn_off" -> publish(buildJsonObject {
                 putJsonObject("system") {
                     put("sequence_id", nextSeq()); put("command", "ledctrl"); put("led_node", "chamber_light")

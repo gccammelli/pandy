@@ -32,6 +32,15 @@ class PrinterTrustTest {
         }
     }
 
+    @Test fun bundledAuthoritiesIncludeTheH3cIssuer() = runBlocking {
+        @Suppress("UNCHECKED_CAST")
+        val provider = Class.forName("org.jetbrains.compose.resources.AndroidContextProvider") as Class<android.content.ContentProvider>
+        org.robolectric.Robolectric.buildContentProvider(provider).create()
+        BambuTls.factory("32XTEST00000000")
+        val manager = BambuTls::class.java.getDeclaredField("trust").apply { isAccessible = true }.get(null) as X509TrustManager
+        assertTrue(manager.acceptedIssuers.any { it.subjectX500Principal.name.contains("CN=BBL Device CA N10,") })
+    }
+
     @Test fun productionFactoriesLoadBundledAuthoritiesAndReuseThePrinterContext() = runBlocking {
         @Suppress("UNCHECKED_CAST")
         val provider = Class.forName("org.jetbrains.compose.resources.AndroidContextProvider") as Class<android.content.ContentProvider>

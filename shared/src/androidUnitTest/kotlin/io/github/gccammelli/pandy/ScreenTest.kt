@@ -320,6 +320,59 @@ class ScreenTest {
     }
 
     @Test fun skipShowsObjects() = show("Skip Parts") { SkipScreen(printer) }
+    @Test fun h3cBypassShowsTheExternalMaterialOnlyWhenStorageIsEmpty() {
+        val delta = json.parseToJsonElement("""
+            {"print":{"msg":1,"vir_slot":[{"id":"248","tray_type":"TPU"}],
+              "ams":{"ams":[{"id":"32","tray":[{"id":"7","state":160}]}]}}}
+        """).jsonObject
+        val p = h3cPrinter(mergeReport(h3cStatus(), delta, h3c = true))
+        show("Filament") { FilamentScreen(p) }
+        compose.onNodeWithText("8 Ext").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Set filament price").assertExists()
+        compose.onNodeWithText("Edit filament").assertDoesNotExist()
+    }
+
+    @Test fun h3cFilamentLayout() {
+        val p = h3cPrinter()
+        show("Filament") { FilamentScreen(p) }
+        compose.onNodeWithText("AMS 3H").assertIsDisplayed()
+        compose.onNodeWithText("PrintTools").assertExists()
+        compose.onNodeWithText("Right / Aux", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Tool 4 mounted").assertIsDisplayed()
+        compose.onNodeWithText("Slot 9").assertExists()
+        compose.onNodeWithText("Ext 8").assertExists()
+        compose.onAllNodesWithText("4").onFirst().performClick()
+        compose.onNodeWithText("84%").assertIsDisplayed()
+        compose.onNodeWithText("Set filament price").assertExists()
+        compose.onNodeWithText("Load").assertDoesNotExist()
+    }
+
+    @Test fun h3cLeavesExtrusionToBambuStudio() {
+        val p = h3cPrinter()
+        show("Device Control") { ControlScreen(p) }
+        compose.onNodeWithText("Nozzle & Extruder").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Use Bambu Studio to extrude or retract on the H3C.").assertExists()
+        val refused = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        compose.runOnIdle { for (push in listOf(true, false)) p.extrude(push) { refused += it } }
+        compose.waitUntil(5000) { compose.waitForIdle(); refused.size == 2 }
+        assertEquals(listOf(H3C_TOOL_BLOCK, H3C_TOOL_BLOCK), refused.toList())
+        assertTrue(commands.none { "extrude_retract" in it.first })
+    }
+
+    @Test fun h3cAmsSettingsPointToBambuStudio() {
+        show("AMS Settings") { AmsSettingsScreen(h3cPrinter()) }
+        compose.onNodeWithText("Use Bambu Studio to change AMS settings on the H3C.").assertExists()
+    }
+
+    @Test fun h3cReprintSaysWhereToPrintInstead() {
+        show("Print") { ReprintSheet(h3cPrinter(), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
+        compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
+        compose.onNodeWithText("Send").performClick()
+        compose.waitForIdle()
+        assertTrue(commands.none { "print_project_file" in it.first })
+    }
+
     @Test fun filamentShowsSpools() = show("Filament") { FilamentScreen(printer) }
     @Test fun settingsShowPrinter() = show("Settings") { PrinterSettingsScreen(printer) }
     @Test fun calibrationShowsOptions() = show("Calibration") { CalibrationScreen(printer) }

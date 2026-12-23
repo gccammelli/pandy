@@ -92,7 +92,7 @@ fun ControlScreen(p: Printer) {
                         TempChip("bed", p.bed, p.bedTarget, Modifier.align(Alignment.BottomStart), background = C.Card)
                     }
                 } else {
-                    TempChip("nozzle", p.nozzle, p.nozzleTarget, Modifier.align(Alignment.TopStart), background = C.Card)
+                    TempChip("nozzle", p.nozzle, p.nozzleTarget, Modifier.align(Alignment.TopStart), label = p.state("sensor.print_tools")?.let { "T$it" }, background = C.Card)
                     if (p.chamber != null) TempChip("chamber", p.chamber, p.chamberTarget, Modifier.align(Alignment.TopEnd), background = C.Card)
                     TempChip("bed", p.bed, p.bedTarget, Modifier.align(Alignment.BottomStart), background = C.Card)
                 }
@@ -180,7 +180,7 @@ private fun NozzleSheet(p: Printer, err: (String) -> Unit, close: () -> Unit) {
         else p.state("sensor.nozzle_type")
     val targetKey = if (curNozzle == "left") "left_nozzle" else if (curNozzle == "right") "right_nozzle" else "nozzle"
     val isSwitching = nozzleSwitching(p.printing, pendingSwitch, p.isDualNozzle, selectedNozzle, p.activeNozzle)
-    val canExtrude = extrudeAllowed(p.printing, isSwitching, p.isDualNozzle, selectedNozzle, p.activeNozzle, curTemp)
+    val canExtrude = p.model != "H3C" && extrudeAllowed(p.printing, isSwitching, p.isDualNozzle, selectedNozzle, p.activeNozzle, curTemp)
     fun pickNozzle(side: String) {
         selectedNozzle = side
         if (shouldSwitchNozzle(p.printing, p.activeNozzle, pendingSwitch, side)) {
@@ -214,7 +214,8 @@ private fun NozzleSheet(p: Printer, err: (String) -> Unit, close: () -> Unit) {
                 KeyButton(Icons.Default.ArrowDropDown, enabled = canExtrude) { p.extrude(true, err) }
             }
         }
-        if (p.printing) T("Extrusion is unavailable while printing.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
+        if (p.model == "H3C") T("Use Bambu Studio to extrude or retract on the H3C.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
+        else if (p.printing) T("Extrusion is unavailable while printing.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
         else if (isSwitching) T("Switching Extruder...", 12.sp, C.Accent, modifier = Modifier.padding(top = 6.dp))
         else if ((curTemp ?: 0.0) < 170) T("Heat the nozzle to 170°C or more before extruding.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
         Gap(16.dp)

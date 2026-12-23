@@ -441,6 +441,8 @@ fun Printer.move(axis: String, mm: Int, err: (String) -> Unit) = Repo.act(err) {
 
 /** [extrude] true pushes filament out, false pulls it back. */
 fun Printer.extrude(extrude: Boolean, err: (String) -> Unit) = Repo.act(err) {
+    // The command can't name a tool, and Bambu Studio may have swapped it since the temperature shown was read.
+    if (model == "H3C") throw ApiException(H3C_TOOL_BLOCK)
     bambu("extrude_retract", this@extrude, buildJsonObject { put("type", if (extrude) "Extrude" else "Retract"); put("force", false) })
 }
 
