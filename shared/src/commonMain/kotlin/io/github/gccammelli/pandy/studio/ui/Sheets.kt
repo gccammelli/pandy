@@ -41,7 +41,7 @@ internal fun printerLabel(studio: Studio): String? = studio.model?.displayName
 
 /** The chosen printer's nozzle size, and its flow type unless Standard: "0.4 mm", "0.4 mm · HF left". */
 internal fun nozzleLabel(studio: Studio): String? = studio.printer?.let { p ->
-    "${p.nozzleDiameter ?: "?"} mm" + (nozzleFlowLabel(studio.nozzleVolumeTypes(), short = true)?.let { " · $it" } ?: "")
+    "${p.nozzleDiameter} mm" + (nozzleFlowLabel(studio.nozzleVolumeTypes(), short = true)?.let { " · $it" } ?: "")
 }
 
 /** The printers of the engine in use, by product line. The nozzles are chosen in [NozzleSheet]. */
@@ -55,7 +55,7 @@ fun PrinterSheet(studio: Studio, onDismiss: () -> Unit) = Sheet(onDismiss, "Prin
             Gap(12.dp)
         }
         studio.printers.groupBy { it.series }.forEach { (series, models) ->
-            Choices(series, models, { it.displayName }, { it.model == studio.model?.model }) { studio.chooseModel(it); onDismiss() }
+            Choices(series, models, { it.displayName }, { it == studio.model }) { studio.chooseModel(it); onDismiss() }
         }
         Gap(8.dp)
     }
@@ -67,8 +67,8 @@ fun NozzleSheet(studio: Studio, onDismiss: () -> Unit) {
     val flows = studio.nozzleFlowOptions()
     Sheet(onDismiss, if (flows.size > 1) "Nozzles" else "Nozzle", confirm = "Done", onConfirm = onDismiss) {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-            Choices(if (flows.size > 1) "Size of both nozzles" else "Size", studio.model?.nozzles.orEmpty(), { "${it.nozzleDiameter ?: "?"} mm" },
-                { it.name == studio.printer?.name }) { studio.chooseNozzle(it) }
+            Choices(if (flows.size > 1) "Size of both nozzles" else "Size", studio.model?.nozzles.orEmpty(), { "${it.nozzleDiameter} mm" },
+                { it == studio.printer }) { studio.chooseNozzle(it) }
             if (flows.any { it.size > 1 }) flows.forEachIndexed { i, types ->
                 val title = when { flows.size == 1 -> "Type"; i == 0 -> "Left nozzle"; else -> "Right nozzle" }
                 Choices(title, types, { it }, { it == studio.nozzleFlow().getOrNull(i) }) { studio.chooseNozzleFlow(i, it) }

@@ -183,16 +183,16 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     val connectedModel: String? get() = connected?.preset?.removePrefix("Bambu Lab ")?.replace(Regex(" [0-9.]+ nozzle$"), "")
 
     /** Whether the engine has a preset for the connected printer and its nozzle size; true while that isn't known. */
-    val connectedSupported: Boolean get() = connected?.let { c -> printers.isEmpty() || printers.any { m -> m.nozzles.any { it.name == c.preset } } } ?: true
+    val connectedSupported: Boolean get() = printers.isEmpty() || connected.let { c -> c == null || printers.any { m -> m.nozzles.any { it.name == c.preset } } }
 
     /** Switches to printer [m]: with the nozzle size it reports if it is the connected one, else the current size if it has it. */
     fun chooseModel(m: PrinterModel) {
-        if (m.model == model?.model) return
+        if (m == model) return
         choosePrinter(m.nozzles.firstOrNull { it.name == connected?.preset } ?: m.nozzle(printer?.nozzleDiameter))
     }
 
     /** Switches the chosen printer to another of its nozzle sizes. */
-    fun chooseNozzle(p: Preset) { if (p.name != printer?.name) choosePrinter(p) }
+    fun chooseNozzle(p: Preset) { if (p != printer) choosePrinter(p) }
 
     /** The flow types each nozzle of the chosen printer can be sliced for, left first. */
     fun nozzleFlowOptions(): List<List<String>> {
@@ -203,7 +203,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             val own = variants.getOrElse(i) { "" }.split(',').map(String::trim)
             types.filter { "${kinds.getOrElse(i) { "Direct Drive" }} $it" in own }
         }
-        return io.github.gccammelli.pandy.nozzleFlowOptions(model?.displayName.orEmpty(), p.nozzleDiameter, profile)
+        return io.github.gccammelli.pandy.nozzleFlowOptions(p.name.removePrefix("Bambu Lab "), p.nozzleDiameter, profile)
     }
 
     /** The flow type each nozzle is sliced for, left first, Standard ones included. */
@@ -223,10 +223,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun nozzleMismatch(): String? {
         val c = connected ?: return null
         val p = printer ?: return null
-        if (model?.nozzles?.any { it.name == c.preset } != true) return null
+        val own = model?.nozzles?.firstOrNull { it.name == c.preset } ?: return null
         if (c.preset == p.name && (c.types == null || c.types == nozzleFlow())) return null
-        val size = Regex("([0-9.]+) nozzle$").find(c.preset)?.groupValues?.get(1) ?: return null
-        return "$size mm" + (c.types?.let { ", ${io.github.gccammelli.pandy.nozzleFlowName(it)}" } ?: "")
+        val flow = if (c.types == null) "" else ", ${io.github.gccammelli.pandy.nozzleFlowName(c.types)}"
+        return "${own.nozzleDiameter} mm$flow"
     }
 
     private var plateJob: Job? = null

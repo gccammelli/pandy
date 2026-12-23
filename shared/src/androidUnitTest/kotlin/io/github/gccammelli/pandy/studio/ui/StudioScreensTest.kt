@@ -416,6 +416,19 @@ class StudioScreensTest {
         text("A1 mini").assertExists()
     }
 
+    @Test fun homeOpensTheNozzleSheetWithTheTypeOfASingleNozzle() {
+        val hf = files + ("profiles/BBL/machine/x1c.json" to files.getValue("profiles/BBL/machine/x1c.json").replace("\"nozzle_diameter\"",
+            "\"extruder_type\":[\"Direct Drive\"],\"extruder_variant_list\":[\"Direct Drive Standard,Direct Drive High Flow\"],\"nozzle_diameter\""))
+        val s = runBlocking { Studio(StudioTestHost(hf), this).also { it.load().join() } }
+        show { Home(s, StudioNav()) }
+        text("Nozzle").performClick()
+        text("Size").assertExists(); text("Type").assertExists()
+        text("High Flow").performClick()
+        compose.runOnIdle { assertEquals(listOf("High Flow"), s.nozzleVolumeTypes()) }
+        text("Done").performClick()
+        text("Type").assertDoesNotExist(); text("0.4 mm · HF").assertExists()
+    }
+
     @Test fun theEngineSheetOffersEnginesAboutAndTheLoadErrorRetry() {
         val n = StudioNav()
         show { Home(studio, n) }

@@ -148,6 +148,15 @@ class PlateScreenTest {
         compose.runOnIdle { assertEquals(StudioScreen.Plate, nav.current) }
     }
 
+    @Test fun beforeTheProfilesLoadTheChipsOnlyNameTheirSettings() {
+        show(Studio(host, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)))
+        text("Printer").assertExists()
+        text("Nozzle").performClick()
+        text("Size").assertExists(); text("Type").assertDoesNotExist()
+        text("Done").performClick()
+        text("Size").assertDoesNotExist()
+    }
+
     @Test fun theNozzleSheetSetsEachNozzleOfATwoNozzlePrinter() {
         val x2d = "Bambu Lab X2D 0.4 nozzle"; val x2d6 = "Bambu Lab X2D 0.6 nozzle"
         fun machine(name: String, d: String) = """{"type":"machine","name":"$name","instantiation":"true","printer_model":"Bambu Lab X2D","nozzle_diameter":["$d","$d"],
@@ -158,7 +167,14 @@ class PlateScreenTest {
             "profiles/BBL/machine/x2d.json" to machine(x2d, "0.4"), "profiles/BBL/machine/x2d6.json" to machine(x2d6, "0.6"))
         val studio = Studio(StudioTestHost(two), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)).also { runBlocking { it.load(x2d, preferRequested = true).join() } }
         studio.setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A")
-        show(studio)
+        val screen = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent {
+            CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) {
+                AppTheme { if (screen.value) Home(studio, nav) else PlateScreen(studio, nav) }
+            }
+        }
+        text("Nozzles").assertExists(); text("0.4 mm · HF left").assertExists() // on Studio's first screen too
+        compose.runOnIdle { screen.value = false }
         text("X2D").assertExists()
         text("0.4 mm · HF left").performClick()
         text("Nozzles").assertExists(); text("Size of both nozzles").assertExists(); text("Left nozzle").assertExists(); text("Right nozzle").assertExists()

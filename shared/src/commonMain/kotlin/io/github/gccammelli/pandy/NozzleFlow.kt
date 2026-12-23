@@ -49,7 +49,7 @@ fun nozzleFlows(p: Printer): List<String?>? {
 }
 
 /**
- * The flow types Studio offers for each nozzle of the slicer printer [model] ("X2D"), left first, given what its profile
+ * The flow types Studio offers for each nozzle of the slicer printer [model] ("X2D", or its preset "X2D 0.4 nozzle"), left first, given what its profile
  * has settings for ([profile]). Follows [nozzleFlows]: Standard only for a 0.2 mm nozzle, the X1E and
  * the printers with a rack of nozzles or tools (H2C, H3C, P3C), whose mounted one doesn't speak for the rest.
  */

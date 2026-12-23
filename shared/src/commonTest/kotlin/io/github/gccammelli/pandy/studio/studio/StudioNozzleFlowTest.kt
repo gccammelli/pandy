@@ -198,6 +198,34 @@ class StudioNozzleFlowTest {
         assertNull(s.nozzleProblem())
     }
 
+    @Test fun beforeTheProfilesLoadThereIsNothingToChoose() = runBlocking {
+        val s = Studio(host, this)
+        s.setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A")
+        assertNull(s.model); assertEquals(emptyList(), s.nozzleFlowOptions()); assertEquals(emptyList(), s.nozzleFlow())
+        s.chooseNozzleFlow(0, "High Flow")
+        assertNull(s.nozzleVolumeTypes()); assertNull(s.nozzleMismatch())
+        assertTrue(s.connectedSupported, "not known yet, so nothing is said")
+    }
+
+    @Test fun choosingTheSamePrinterOrNozzleAgainKeepsTheSlice() = studio {
+        assertIs<SliceState.Done>(sliced())
+        chooseModel(model!!); chooseNozzle(printer!!)
+        assertIs<SliceState.Done>(state)
+    }
+
+    @Test fun aConnectedPrinterThatDoesNotSayItsFlowIsComparedBySizeOnly() = studio(short) {
+        assertEquals(listOf(listOf("Standard", "High Flow"), listOf("Standard")), nozzleFlowOptions(), "a profile that lists only the left extruder")
+        setConnectedNozzles(short, null, "A")
+        assertNull(nozzleMismatch())
+        setConnectedNozzles(x2d, null, "B")
+        assertEquals("0.4 mm", nozzleMismatch())
+        chooseModel(printers.first { it.displayName == "H2S" })
+        assertNull(nozzleMismatch())
+        assertEquals(listOf(listOf("Standard", "High Flow")), nozzleFlowOptions(), "a profile that doesn't name the extruder's kind")
+        chooseModel(printers.first { it.displayName == "X2D" })
+        assertEquals(x2d, printer!!.name, "the connected printer's own nozzle")
+    }
+
     @Test fun flowTypesAreOfferedOnlyWherePandyCanCheckThem() {
         val profile = listOf(listOf("Standard", "High Flow"))
         assertEquals(profile, io.github.gccammelli.pandy.nozzleFlowOptions("X1 Carbon", "0.4", profile))

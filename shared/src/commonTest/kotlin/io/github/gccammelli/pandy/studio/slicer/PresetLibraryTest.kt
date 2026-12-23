@@ -42,6 +42,7 @@ class PresetLibraryTest {
         assertEquals("0.6", m.nozzle("0.6").nozzleDiameter)
         assertEquals("0.4", m.nozzle("0.8").nozzleDiameter); assertEquals("0.4", m.nozzle(null).nozzleDiameter)
         assertEquals("0.2", PrinterModel("Bambu Lab X9", listOf(preset("0.2"))).nozzle("0.8").nozzleDiameter)
+        assertEquals("?", Preset("Bambu Lab X9", "machine", emptyMap()).nozzleDiameter)
     }
 
     @Test fun malformedIndexAndMismatchedNamesAreRejected() {
