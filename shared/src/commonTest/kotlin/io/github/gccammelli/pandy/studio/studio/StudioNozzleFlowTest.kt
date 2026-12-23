@@ -146,6 +146,47 @@ class StudioNozzleFlowTest {
         assertNull(nozzleVolumeTypes())
     }
 
+    @Test fun eachNozzleOffersItsProfilesTypesAndTheChoiceIsSliced() = studio {
+        assertEquals(listOf(listOf("Standard", "High Flow", "E3D High Flow"), listOf("Standard", "High Flow")), nozzleFlowOptions())
+        assertEquals(listOf("Standard", "Standard"), nozzleFlow())
+        assertNull(nozzleMismatch(), "no printer connected")
+        chooseNozzleFlow(1, "High Flow")
+        assertEquals(listOf("Standard", "High Flow"), job()!!.nozzleVolumeTypes)
+        val done = assertIs<SliceState.Done>(sliced())
+        assertEquals(listOf("Standard", "High Flow"), done.nozzleVolumeTypes)
+        chooseNozzleFlow(1, "High Flow") // the same again: the slice stays
+        chooseNozzleFlow(1, "E3D High Flow"); chooseNozzleFlow(2, "High Flow") // not offered: ignored
+        assertIs<SliceState.Done>(state)
+        chooseNozzleFlow(1, "Standard")
+        assertEquals(SliceState.Idle, state)
+        assertNull(job()!!.nozzleVolumeTypes, "Standard everywhere: the job as before")
+    }
+
+    @Test fun aChosenTypeWinsOverTheConnectedPrintersUntilThatChanges() = studio {
+        setConnectedNozzles(x2d, listOf("High Flow", "High Flow"), "A")
+        assertNull(nozzleMismatch())
+        chooseNozzleFlow(0, "Standard"); chooseNozzleFlow(1, "Standard")
+        assertNull(nozzleVolumeTypes())
+        assertEquals("0.4 mm, High Flow", nozzleMismatch())
+        setConnectedNozzles(x2d, null, "A"); setConnectedNozzles(x2d, listOf("High Flow", "High Flow"), "A") // offline and back
+        assertEquals(listOf("Standard", "Standard"), nozzleFlow(), "the same nozzles: the choice stays")
+        setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A") // a nozzle was swapped
+        assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes())
+        assertNull(nozzleMismatch())
+        chooseNozzleFlow(1, "High Flow")
+        chooseModel(printers.first { it.displayName == "X1 Carbon" }); assertNull(nozzleMismatch(), "another printer altogether")
+        chooseModel(printers.first { it.displayName == "X2D" })
+        assertEquals(listOf("High Flow", "Standard"), nozzleVolumeTypes(), "another printer forgets the choice")
+    }
+
+    @Test fun flowTypesAreOfferedOnlyWherePandyCanCheckThem() {
+        val profile = listOf(listOf("Standard", "High Flow"))
+        assertEquals(profile, io.github.gccammelli.pandy.nozzleFlowOptions("X1 Carbon", "0.4", profile))
+        for ((model, size) in listOf("X1 Carbon" to "0.2", "X1E" to "0.4", "H2C" to "0.4", "H3C" to "0.4", "P3C" to "0.4", "X1 Carbon" to null))
+            assertEquals(listOf(listOf("Standard")), io.github.gccammelli.pandy.nozzleFlowOptions(model, size, profile), "$model $size")
+        assertEquals(listOf(listOf("Standard")), io.github.gccammelli.pandy.nozzleFlowOptions("A1", "0.4", listOf(emptyList())), "a profile without variants")
+    }
+
     @Test fun aNozzleTheProfileHasNoSettingsForIsRefusedBeforeSlicing() = studio {
         setConnectedNozzles(x2d, listOf("Standard", "E3D High Flow")) // the right extruder's list has no E3D variant
         assertEquals(SliceState.Failed("X2D 0.4 nozzle has no slicer settings for an E3D High Flow nozzle (the right nozzle the printer reports). " +

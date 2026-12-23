@@ -164,13 +164,31 @@ class StudioScreensTest {
 
     // ---------- Sheets ----------
 
-    @Test fun thePrinterAndQualitySheetsSwitchThePreset() {
+    @Test fun thePrinterSheetListsPrintersOnlyAndSwitches() {
         var closed = 0
         show { PrinterSheet(studio) { closed++ } }
-        text("Printer").assertExists(); text("A1 mini").assertExists()
-        text("X1 Carbon").assertExists()
-        compose.onAllNodesWithText("0.4 mm")[studio.printers.indexOfFirst { it.displayName == "A1 mini" }].performClick()
+        text("Printer").assertExists(); text("A series").assertExists(); text("X series").assertExists(); text("X1 Carbon").assertExists()
+        text("0.4 mm").assertDoesNotExist() // nozzles have their own sheet
+        text("A1 mini").performClick()
         compose.runOnIdle { assertEquals(1, closed); assertEquals("Bambu Lab A1 mini 0.4 nozzle", studio.printer!!.name) }
+    }
+
+    @Test fun thePrinterSheetSaysWhetherTheEngineKnowsTheConnectedPrinter() {
+        studio.setConnectedNozzles("Bambu Lab X1 Carbon 0.4 nozzle", listOf("Standard"), "A")
+        show { PrinterSheet(studio) {} }
+        text("Connected: X1 Carbon").assertExists()
+        compose.runOnIdle { studio.setConnectedNozzles("Bambu Lab H3C 0.4 nozzle", listOf("Standard"), "B") }
+        text("Connected: H3C").assertDoesNotExist()
+        text("Bambu Studio 02.08.02.61 has no profile for the connected H3C, so a plate sliced here can't be printed on it.").assertExists()
+    }
+
+    @Test fun theNozzleSheetOffersNoTypeWhereTheProfileHasOnlyStandard() {
+        var closed = 0
+        show { NozzleSheet(studio) { closed++ } }
+        text("Nozzle").assertExists(); text("Size").assertExists(); text("0.4 mm").assertExists()
+        text("Type").assertDoesNotExist(); text("Standard").assertDoesNotExist()
+        text("Done").performClick()
+        compose.runOnIdle { assertEquals(1, closed) }
     }
 
     @Test fun theProcessSheetListsLayerHeightsAndChoosesOne() {
@@ -216,7 +234,7 @@ class StudioScreensTest {
     @Test fun homeWithNoProjectOffersToOpenOneOrStartFromASample() {
         val n = StudioNav()
         show { Home(studio, n) }
-        text("What are you printing?").assertExists(); text("X1 Carbon 0.4 nozzle").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
+        text("What are you printing?").assertExists(); text("X1 Carbon").assertExists(); text("Nozzle").assertExists(); text("0.4 mm").assertExists(); text("Bambu Studio 02.08.02.61").assertExists()
         text("Open a file").assertExists(); text("Nothing to print yet? Try one of these").assertExists()
         // Nothing is open: nothing to continue, add to or replace.
         for (absent in listOf("Current project", "Continue", "Add a model", "Open another", "Add a sample")) text(absent).assertDoesNotExist()
@@ -411,7 +429,7 @@ class StudioScreensTest {
     @Test fun anEngineThatFailedToLoadShowsWhyAndCanRetry() {
         val broken = runBlocking { Studio(StudioTestHost(emptyMap()), this).also { it.load().join() } }
         show { Home(broken, StudioNav()) }
-        assertEquals(2, count("Unavailable")) // the printer row and the engine row
+        assertEquals(3, count("Unavailable")) // the printer, nozzle and engine rows
         assertEquals(1, count("Couldn't load slicer profiles")); text("Try again").assertExists()
     }
 }
