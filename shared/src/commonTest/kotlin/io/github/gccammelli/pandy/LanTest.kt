@@ -70,6 +70,7 @@ class LanTest {
         for (code in listOf("O1S", "O1D", "O1E", "O1C2", "N6", "N7")) assertEquals(modelName(code), modelName("$code-V2"))
         for (code in listOf("O1C", "O1C2", "O1E")) assertTrue(rtspCamera(modelName(code, "31B123")), "$code found on the network streams RTSP")
         assertTrue(isDualNozzleModel(modelName(null, "239123")))
+        for (code in listOf("N10", "H3C", "O1D", "Bambu Lab X1C", "new-code", null)) assertEquals("H3C", modelName(code, "32X123"), "$code")
         for (code in listOf("bambu lab h2c", "BAMBU LAB H2C", "o1c-v2")) assertEquals("H2C", modelName(code), code)
         assertEquals("H2D Pro", modelName(null, "mock-h2dpro-1")); assertEquals("H2C", modelName(null, "mock-h2c-1"))
         assertEquals("P2S", modelName("N7-new", "22E123")) // a code Pandy doesn't know: the serial number tells

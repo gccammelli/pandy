@@ -74,6 +74,8 @@ private fun serialModel(serial: String) = BAMBU_MODELS.firstOrNull { serial.star
 
 /** Bambu's model codes (SSDP) or, without one Pandy knows, the serial number → the names Handy shows. */
 fun modelName(code: String?, serial: String = ""): String {
+    // An H3C's serial number wins over any name: the commands Pandy must not send it are held back by its model.
+    serialModel(serial)?.let { if (it == "H3C") return it }
     // "O1S-V2" is a later revision of the O1S; "Bambu Lab H2C" and "H2C" are the name itself.
     val plain = code?.trim()?.replace(CODE_EXTRAS, "").orEmpty()
     BAMBU_MODELS.firstOrNull { m -> m.name.equals(plain, true) || m.codes.any { it.equals(plain, true) } }?.let { return it.name }

@@ -22,6 +22,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
@@ -348,11 +349,17 @@ class ScreenTest {
     }
 
     @Test fun h3cLeavesExtrusionToBambuStudio() {
-        val p = h3cPrinter()
+        // Idle and hot: nothing but the H3C itself holds the buttons back.
+        val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
+        val p = h3cPrinter(idle)
+        assertTrue(!p.printing); assertTrue((p.num("sensor.nozzle_temp") ?: 0.0) >= 170)
         show("Device Control") { ControlScreen(p) }
         compose.onNodeWithText("Nozzle & Extruder").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Use Bambu Studio to extrude or retract on the H3C.").assertExists()
+        val buttons = compose.onAllNodes(hasClickAction() and hasAnySibling(hasText("Extruder")) and SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
+        buttons.assertCountEquals(2)
+        for (i in 0..1) buttons[i].assertIsNotEnabled()
         val refused = java.util.concurrent.ConcurrentLinkedQueue<String>()
         compose.runOnIdle { for (push in listOf(true, false)) p.extrude(push) { refused += it } }
         compose.waitUntil(5000) { compose.waitForIdle(); refused.size == 2 }
