@@ -83,6 +83,8 @@ abstract class EngineWarningTest(private val engineId: String, env: String) {
 
     @Test fun layersWithNothingToPrintAreRefused() {
         val state = slice("gap" to cube + cube.moved(0f, 0f, 14f))
-        assertTrue(state is SliceState.Failed && "no_check" !in state.message, state.toString())
+        assertTrue(state is SliceState.Failed, state.toString())
+        // The slicer's own refusal, not a failure to run it or the tail of a log line.
+        assertTrue("Failed slicing the model" in state.message && "no_check" !in state.message, state.message)
     }
 }
