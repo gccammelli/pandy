@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -260,6 +261,15 @@ class PlateScreenTest {
         evidence("preview-floating-regions")
         text("Print").performClick()
         compose.runOnIdle { assertEquals(listOf(warning), assertNotNull(StudioSession.print).warnings) }
+    }
+
+    @Test fun aLongListOfWarningsLeavesPrintInReach() {
+        val warnings = List(20) { "It seems object Mochi $it has floating regions. Please re-orient the object or enable support generation." }
+        cube(); sliced(slicerWarnings = warnings); show()
+        text(warnings.first()).assertIsDisplayed()
+        text("Print").assertIsDisplayed().assertIsEnabled()
+        text(warnings.last()).performScrollTo().assertIsDisplayed()
+        text("Print").assertIsDisplayed()
     }
 
     @Test fun thePreviewPanelShowsTheResultsAndHandsThePlateToPrinting() {

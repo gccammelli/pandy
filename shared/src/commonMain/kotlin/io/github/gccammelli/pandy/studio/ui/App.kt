@@ -8,6 +8,10 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -16,6 +20,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.WebDownload
 import io.github.gccammelli.pandy.printerPreset
@@ -52,9 +57,12 @@ class StudioNav {
 class StudioPrint(val file: ByteArray, val name: String, val printer: String, val filaments: List<Map<String, String>>,
                   val nozzleVolumeTypes: List<String>? = null, val warnings: List<String> = emptyList())
 
-/** What the slicer warned about a plate, on the preview and again on the print sheet. */
+/** What the slicer warned about a plate, on the preview and again on the print sheet. A long list scrolls, so Print stays in reach. */
 @Composable
-internal fun SlicerWarnings(warnings: List<String>) = warnings.forEach { Gap(8.dp); T(it, 13.sp, C.Orange, lh = 18.sp) }
+internal fun SlicerWarnings(warnings: List<String>) {
+    if (warnings.isEmpty()) return
+    Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) { warnings.forEach { Gap(8.dp); T(it, 13.sp, C.Orange, lh = 18.sp) } }
+}
 
 /** The Studio tab's state, kept while the user is on Pandy's other tabs: the plate, where they were, files to open. */
 object StudioSession {

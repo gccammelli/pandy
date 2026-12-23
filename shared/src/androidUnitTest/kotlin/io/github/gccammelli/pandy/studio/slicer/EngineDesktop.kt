@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /**
@@ -49,7 +50,11 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
 
     /** The slicer's own warnings where each engine reports them, as the plugin's SliceWarnings reads them. */
     private fun warnings(result: String?, log: List<String>): List<String> =
-        if (engineId == "orca") Json.parseToJsonElement(result!!).jsonObject["warnings"]!!.jsonArray.map { it.jsonObject["text"]!!.jsonPrimitive.content }
+        if (engineId == "orca") Json.parseToJsonElement(result!!).jsonObject["warnings"]!!.jsonArray.map {
+            // Any other class (a replaced config value) makes the plugin refuse the slice.
+            assertEquals("slicing_warning_non_critical", it.jsonObject["class"]!!.jsonPrimitive.content)
+            it.jsonObject["text"]!!.jsonPrimitive.content
+        }
         else log.mapNotNull { it.substringAfter("found NON_CRITICAL slicing warnings: ", "").trim().ifEmpty { null } }
 
     /** OrcaSlicer resolves presets through its user registry: a version on each preset, the release's caches, links to the job's presets. */
