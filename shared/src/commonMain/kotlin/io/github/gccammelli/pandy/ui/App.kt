@@ -176,7 +176,7 @@ private enum class ConnectMode { Direct, HomeAssistant, DirectPlusHomeAssistant 
 @Composable
 fun Connect() {
     var mode by remember { mutableStateOf(ConnectMode.Direct) }
-    Column(Modifier.fillMaxSize().background(C.Card).statusBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
+    Column(Modifier.fillMaxSize().background(C.Card).statusBarsPadding().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp)) {
         Gap(24.dp)
         PandaMark(Modifier.size(64.dp))
         Gap(16.dp)
