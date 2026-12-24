@@ -85,6 +85,7 @@ import io.github.gccammelli.pandy.hexColor
 import io.github.gccammelli.pandy.colorHex
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import io.github.gccammelli.pandy.printerStorage
 import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.isSingleSlot
 import io.github.gccammelli.pandy.unmatchedFallbackTray
@@ -192,7 +193,8 @@ private enum class PreviewScheme { Model, Printer }
  * goes to, Handy's print options; then Pandy Slicer slices it and puts it on the printer, and the print starts.
  */
 @Composable
-fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer, registerBack: (((() -> Unit)?) -> Unit) = {}) {
+fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer,
+                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, registerBack: (((() -> Unit)?) -> Unit) = {}) {
     val st by Repo.state.collectAsState()
     val p = st.printer() ?: return close()
     val err = errorToast()
@@ -365,7 +367,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     step = Step.Starting
                     refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-                    val remotePath = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.printerStorage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
+                    val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
                     Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }

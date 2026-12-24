@@ -816,7 +816,7 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model")
         val before = keys.associateWith { store.settings.getString(it) }
@@ -859,7 +859,7 @@ class ScreenTest {
         val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val download = WebDownload(null,if(model==null) "Test model.3mf" else "Test model.stl",null,model ?: modelBytes(),true)
         compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
-            if (sheetShown.value) PrintModelSheet(download,{closed.set(true)},slicerClient=slicer)
+            if (sheetShown.value) PrintModelSheet(download,{closed.set(true)},slicerClient=slicer,storage=storage)
         } } }
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
@@ -1061,16 +1061,16 @@ class ScreenTest {
         "It seems object Bamboo has floating cantilever. Please re-orient the object or enable support generation.")
     private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
 
-    /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool. */
-    private fun liveStatus(status: String, loaded: Boolean = true) {
+    /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool. Without a [status] it never reports. */
+    private fun liveStatus(status: String?, loaded: Boolean = true) {
         val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
         val backend = field.get(Repo) as HaBackend
         val spools = printer.info.ams.flatMap { it.trays.values }.toSet() + printer.info.external
-        val states = snapshot.values.filter { loaded || it.id !in spools } + listOf("sensor.print_status" to status, "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
+        val states = snapshot.values.filter { loaded || it.id !in spools } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
             .map { (role, state) -> Entity(printer.info.ids.getValue(role), state, JsonObject(emptyMap())) }
         field.set(Repo, object : HaBackend by backend {
             override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
-                onEvent(buildJsonObject { put("a", JsonObject(states.associate { it.id to buildJsonObject { put("s", it.state); put("a", it.attrs) } })) })
+                if (status != null) onEvent(buildJsonObject { put("a", JsonObject(states.associate { it.id to buildJsonObject { put("s", it.state); put("a", it.attrs) } })) })
                 kotlinx.coroutines.awaitCancellation()
             }
         })
@@ -1148,6 +1148,17 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    @Test fun aPrinterThatStaysSilentAfterTheWarningsIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus(null)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(16_000)
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("could not refresh the printer") } }
+        compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
     @Test fun aPlateWithoutWarningsStartsWithoutAQuestion() {
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=emptyList())
         compose.onNodeWithText("Start",substring=false).performClick()
@@ -1181,6 +1192,27 @@ class ScreenTest {
         compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
         org.junit.Assert.assertTrue(uploads.isEmpty()); org.junit.Assert.assertTrue(messages.isEmpty())
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPlateSlicedOnThePhoneIsUploadedAndStartedOnceAfterPrint() {
+        val sent = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, ByteArray>>()
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage={ c ->
+            assertEquals("127.0.0.1",c.ip)
+            object : PrinterStorage {
+                override suspend fun list(dir: String) = emptyList<FileEntry>()
+                override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
+                override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) { sent += path to data }
+            }
+        })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        org.junit.Assert.assertTrue(sent.isEmpty())
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        val (path,file) = sent.single()
+        assertEquals("Metadata/plate_1.gcode",java.util.zip.ZipInputStream(file.inputStream()).use { it.nextEntry?.name })
+        assertEquals(1,startedPrints())
+        org.junit.Assert.assertTrue(commands.first { it.first.endsWith("/print_project_file") }.second.contains(path.substringAfterLast('/')))
     }
 
     @Test fun aPlateSlicedOnThePhoneIsNotSentToAPrinterThatGotBusyWhileTheWarningsWereOpen() {
