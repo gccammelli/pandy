@@ -256,14 +256,15 @@ class DirectPrinterTest {
 
     @Test fun aFreshStatusWaitsForTheNextConnectionWhenTheLastOneFailed() = runBlocking<Unit> {
         val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
-        val link = Answering(idle); var links = 0
+        val link = Answering(idle); val failed = CompletableDeferred<Unit>(); var links = 0
         val printer = DirectPrinter(config, true, { if (links++ > 0) link else object : LanLink {
             override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) = throw ApiException("no route")
             override fun publish(payload: String) = Unit
-            override fun close() = Unit
+            override fun close() { failed.complete(Unit) }
         } })
         try {
-            assertFailsWith<ApiException> { printer.freshStatus() } // the first connection fails while it waits
+            printer.ws(listOf(buildJsonObject { put("type", "other") })) // connects without waiting for it
+            failed.await()
             printer.freshStatus() // asked before the next one is made
             assertEquals(1, link.asked)
         } finally { printer.stop() }
