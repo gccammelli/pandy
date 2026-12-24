@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
@@ -127,8 +128,8 @@ fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + n
  * stopped sending go. Anything else is a delta that names only what changed: its units and their trays merge by id.
  */
 fun mergeReport(old: JsonObject, msg: JsonObject, h3c: Boolean = false): JsonObject {
-    // An empty state says nothing: the last known one stays, rather than passing for "idle".
-    val said = msg.o("print")?.takeIf { it.str("gcode_state")?.isBlank() == true }?.let { JsonObject(msg + ("print" to JsonObject(it - "gcode_state"))) } ?: msg
+    // An empty or odd state says nothing: the last known one stays, rather than passing for "idle".
+    val said = msg.o("print")?.takeIf { "gcode_state" in it && it.jobState() == null }?.let { JsonObject(msg + ("print" to JsonObject(it - "gcode_state"))) } ?: msg
     val merged = deepMerge(old, said)
     val print = said.o("print") ?: return merged
     if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
@@ -196,6 +197,8 @@ private fun mergeById(old: JsonArray, new: JsonArray, key: String = "id", merge:
 }
 
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+/** What a report says the printer is doing; null when it doesn't say, also as an empty, null or odd value. */
+private fun JsonObject.jobState() = (this["gcode_state"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.ifBlank { null }
 private fun JsonObject.int(k: String) = str(k)?.toDoubleOrNull()?.toInt()
 private fun JsonObject.dbl(k: String) = str(k)?.toDoubleOrNull()
 private fun JsonElement?.flagValue(): Boolean? = (this as? JsonPrimitive)?.contentOrNull?.let {
@@ -1036,6 +1039,8 @@ class DirectPrinter(
         @kotlin.concurrent.Volatile var setUp = false
         /** A status report came, perhaps while the link was still being set up. */
         @kotlin.concurrent.Volatile var heard = false
+        /** Counts its reports that say what the printer is doing; many only bring a temperature. */
+        val told = MutableStateFlow(0L)
         val ready get() = setUp && heard
         /** True once it is [ready], false when it ended without, or why it failed: always answered, for whoever waits for it. */
         val answer = CompletableDeferred<Boolean>()
@@ -1046,8 +1051,6 @@ class DirectPrinter(
     private val latest = MutableStateFlow<Attempt?>(null)
     private val link get() = current.value?.link
     private val running = MutableStateFlow<Job?>(null)
-    /** Counts the reports that say what the printer is doing; many only bring a temperature. */
-    private val told = MutableStateFlow(0L)
     /** Wakes the live stream; replaced and cleared atomically, as an old stream can end while the next one starts. */
     private val onReport = MutableStateFlow<(() -> Unit)?>(null)
 
@@ -1083,7 +1086,7 @@ class DirectPrinter(
                     report = mergeReport(report, msg, config.model == "H3C")
                     lastReport = Clock.System.now().toEpochMilliseconds()
                     if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
-                    if (!msg.o("print")?.str("gcode_state").isNullOrBlank()) told.update { it + 1 }
+                    if (msg.o("print")?.jobState() != null) attempt.told.update { it + 1 }
                     onReport.value?.invoke()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1157,14 +1160,21 @@ class DirectPrinter(
     }
 
     override suspend fun freshStatus() {
-        val before = told.value; val connected = ready // from here on, whatever it reports is new
+        // From here on, whatever a connection reports is new. One made later has asked by itself, and asking a P1 twice in a
+        // row can slow it down.
+        val asked = current.value?.takeIf { it.ready }; val before = asked?.told?.value ?: 0
         ensureRunning()
         withTimeoutOrNull(statusMs) {
-            awaitReady(latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value }) // one that has failed or dropped: the next one is on its way
-            // A connection made since then has asked by itself, and asking a P1 twice in a row can slow it down.
-            // Sent aside, as a stalled connection can hold the sending thread for longer than this waits.
-            if (connected) scope.async { publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }) }.await()
-            told.first { it != before }
+            var last = latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value } // one that has failed or dropped: the next one is on its way
+            while (true) {
+                val attempt = awaitReady(last)
+                // Sent aside, as a stalled connection can hold the sending thread for longer than this waits. When it fails, so does the connection.
+                if (attempt === asked) scope.async { attempt.link.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString()) }
+                val from = if (attempt === asked) before else 0
+                // Its own word counts, not that of one it replaced: a later report without a state would then pass for the current one.
+                if (combine(attempt.told, current) { told, now -> if (told > from) true else if (now !== attempt) false else null }.filterNotNull().first()) break
+                last = attempt
+            }
         } ?: throw ApiException("The printer didn't say what it is doing. Check its connection and try again.")
     }
 

@@ -111,25 +111,49 @@ class RepositoryCoverageTest {
         } finally { Repo.logout() }
     }
 
-    @Test fun leavingWhileThePrinterIsReadAnewKeepsTheLiveUpdates() = runBlocking<Unit> {
+    @Test fun aStreamThatWasStoppedDoesNotChangeTheStateAnyMore() = runBlocking<Unit> {
         boot(emptyMap())
         val demo = FakeHomeAssistant()
-        val streams = java.util.concurrent.atomic.AtomicInteger(); val closing = CompletableDeferred<Unit>(); val closed = CompletableDeferred<Unit>()
+        val event = CompletableDeferred<(JsonObject) -> Unit>(); val streams = java.util.concurrent.atomic.AtomicInteger()
         backend(object : HaBackend by demo {
             override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
-                val first = streams.incrementAndGet() == 1
-                try { demo.stream(subscribe, onEvent) } finally { if (first) withContext(NonCancellable) { closing.complete(Unit); closed.await() } }
+                if (streams.incrementAndGet() == 1) { onEvent(buildJsonObject {}); event.complete(onEvent) }
+                awaitCancellation() // the second one never hears from the printer
+            }
+        })
+        try {
+            Repo.start()
+            val late = withTimeout(5000) { event.await() }
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            late(buildJsonObject {}) // it was still busy with this event
+            delay(100)
+            assertFalse(Repo.state.value.live); assertTrue(refresh.isActive)
+            refresh.cancelAndJoin()
+        } finally { Repo.logout() }
+    }
+
+    @Test fun leavingWhileThePrinterIsReadAnewKeepsTheLiveUpdates() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant(); val quiet = java.util.concurrent.atomic.AtomicBoolean(); val streams = java.util.concurrent.atomic.AtomicInteger()
+        val ready = CompletableDeferred<Unit>()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                streams.incrementAndGet()
+                if (quiet.get()) ready.await()
+                demo.stream(subscribe, onEvent)
             }
         })
         try {
             Repo.start()
             withTimeout(5000) { Repo.state.first { it.live } }
+            quiet.set(true)
             val refresh = launch(Dispatchers.Default) { Repo.refresh() }
-            withTimeout(5000) { closing.await() } // the old connection is ending
-            refresh.cancel(); closed.complete(Unit); refresh.join()
-            withTimeout(5000) { while (streams.get() < 2) delay(20) }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            refresh.cancelAndJoin() // left before the printer reported
+            ready.complete(Unit)
             withTimeout(5000) { Repo.state.first { it.live } }
-        } finally { closed.complete(Unit); Repo.logout() }
+        } finally { ready.complete(Unit); Repo.logout() }
     }
 
     @Test fun anAuthenticationFailureStopsRetrying() = runBlocking {

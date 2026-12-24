@@ -6,13 +6,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -349,6 +350,9 @@ object Repo {
     }
 
     private fun live(b: HaBackend) = scope.launch(Dispatchers.Default, CoroutineStart.LAZY) {
+        val me = currentCoroutineContext().job
+        /** Changes the state while this is the live stream: one that was replaced can still be busy with an event. */
+        fun update(change: (UiState) -> UiState) = state.update { if (liveJob.value === me) change(it) else it }
         var wait = 1_000L
         while (isActive) {
             try {
@@ -365,7 +369,7 @@ object Repo {
                     // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
                     // by the name read before it (a rename changes the state, so this update retries and rereads it).
                     var now: List<Printer> = emptyList()
-                    state.update {
+                    update {
                         now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
                         it.copy(printers = now, live = true, error = null)
                     }
@@ -376,13 +380,13 @@ object Repo {
                 throw e
             } catch (e: AuthException) {
                 AppLog.log("ERROR", "connection", "Authentication failed")
-                state.update { it.copy(live = false, error = e.message) }
+                update { it.copy(live = false, error = e.message) }
                 return@launch // a new token is needed; retrying won't help
             } catch (e: Exception) {
                 AppLog.log("ERROR", "connection", "Connection failed; retrying")
-                state.update { it.copy(live = false, error = e.message ?: e.toString()) }
+                update { it.copy(live = false, error = e.message ?: e.toString()) }
             }
-            state.update { it.copy(live = false) }
+            update { it.copy(live = false) }
             delay(wait)
             wait = (wait * 2).coerceAtMost(30_000L)
         }
@@ -408,13 +412,9 @@ object Repo {
     /** Reads the printers anew, so that [state] holds what they are doing now and nothing from before; throws when it can't. */
     suspend fun refresh() {
         ha?.freshStatus()
-        try {
-            do { val old = liveJob.getAndUpdate { null }; old?.cancelAndJoin() } while (old != null) // its last event must not count as the new one
-        } finally { // also when whoever asked has left meanwhile: the rest of the app still needs live updates
-            stop()
-            state.update { it.copy(live = false) }
-            start()
-        }
+        stop() // from here on, the old stream can't change the state
+        state.update { it.copy(live = false) }
+        restart() // not start(): a stream that someone started just now may have reported before the line above
         state.first { it.live }
     }
 

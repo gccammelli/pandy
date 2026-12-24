@@ -339,10 +339,23 @@ class DirectPrinterTest {
 
     @Test fun anEmptyStateDoesNotReplaceTheLastOne() {
         val running = json.parseToJsonElement("""{"print":{"command":"push_status","gcode_state":"RUNNING"}}""").jsonObject
-        for (msg in listOf(0, 1)) {
-            val merged = mergeReport(running, json.parseToJsonElement("""{"print":{"command":"push_status","msg":$msg,"gcode_state":"","bed_temper":60}}""").jsonObject)
+        for (msg in listOf(0, 1)) for (state in listOf("\"\"", "null", "0", "{}")) {
+            val merged = mergeReport(running, json.parseToJsonElement("""{"print":{"command":"push_status","msg":$msg,"gcode_state":$state,"bed_temper":60}}""").jsonObject)
             assertEquals("RUNNING", merged.o("print")!!.s("gcode_state")); assertEquals("60", merged.o("print")!!.s("bed_temper"))
         }
+    }
+
+    @Test fun theWordOfAConnectionThatDroppedDoesNotCountForTheNextOne() = runBlocking<Unit> {
+        var links = 0
+        val printer = DirectPrinter(config, true, { if (links++ > 0) Answering("""{"print":{"command":"push_status","bed_temper":60}}""") else object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); onMessage("""{"print":{"gcode_state":"IDLE"}}""") } // and drops before its full report
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } }, statusMs = 2_000)
+        try {
+            assertContains(assertFailsWith<ApiException> { printer.freshStatus() }.message!!, "didn't say what it is doing")
+            assertEquals(2, links)
+        } finally { printer.stop() }
     }
 
     @Test fun aWaiterHeldUpWhileTheConnectionIsReplacedDoesNotGetTheOldOnesData() = runBlocking<Unit> {

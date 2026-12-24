@@ -1072,11 +1072,11 @@ class ScreenTest {
     private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
 
     /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool. Without a [status] it never reports. */
-    private fun liveStatus(status: String?, loaded: Boolean = true) {
+    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null) {
         val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
         val backend = field.get(Repo) as HaBackend
         val spools = printer.info.ams.flatMap { it.trays.values }.toSet() + printer.info.external
-        val states = snapshot.values.filter { loaded || it.id !in spools } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
+        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
             .map { (role, state) -> Entity(printer.info.ids.getValue(role), state, JsonObject(emptyMap())) }
         field.set(Repo, object : HaBackend by backend {
             override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
@@ -1279,6 +1279,21 @@ class ScreenTest {
         compose.onNodeWithText("Print",substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no longer ready") } }
         org.junit.Assert.assertTrue(uploads.isEmpty()); assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolPickedForAProjectIsNotReplacedByAnotherWhileTheWarningsWereOpen() {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" }
+        val before = Repo.filamentPreset(printer.serial)
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot)) // not the one Pandy would pick
+        try {
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,warnings=floating,
+                beforePrint={ compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() }) // use my filament presets
+            liveStatus("idle",unloaded=spool.entityId)
+            startAndWaitForTheWarnings()
+            compose.onNodeWithText("Print",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
     }
 
     @Test fun aSpoolThatWasChangedWhileTheWarningsWereOpenIsNotPrintedWith() {

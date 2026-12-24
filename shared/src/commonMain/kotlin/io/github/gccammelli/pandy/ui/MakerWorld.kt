@@ -382,10 +382,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 if (asked) refreshPrinter()
                 val fresh = phone || asked
                 val livePrinter = if (fresh) requireReady(Repo.state.value.takeIf { it.live }?.printer()) else p // a lost connection keeps the old state
-                if (fresh && plainSpool != null && livePrinter.loadedSpools().none { (slot, spool) ->
-                    slot == plainSpool.first && spool.type == plainSpool.second.type && spool.color == plainSpool.second.color && spool.filamentId == plainSpool.second.filamentId
-                })
-                    throw ApiException("The selected filament has changed. Review the print and try again.")
+                /** [tray] still holds the spool it held when the user started the print. */
+                fun unchanged(tray: Int): Boolean {
+                    fun loaded(printer: Printer) = printer.loadedSpools().firstOrNull { it.first == tray }?.second?.let { Triple(it.type, it.color, it.filamentId) }
+                    return !fresh || loaded(p).let { it != null && it == loaded(livePrinter) }
+                }
+                fun changed(): Nothing = throw ApiException("The selected filament has changed. Review the print and try again.")
+                if (plainSpool != null && !unchanged(plainSpool.first)) changed()
                 val mapping = if (sliced == null) {
                     if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     null
@@ -396,7 +399,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val valid = livePrinter.loadedTrayIds()
                     // A plain model prints in the spool the user picked; a project's filaments are matched to the loaded ones.
                     val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { !fresh || it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
-                        (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]?.takeIf { slot -> slot in valid } else null) ?: auto?.getOrNull(i) ?: livePrinter.unmatchedFallbackTray()
+                        (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]
+                            ?.takeIf { slot -> slot in valid || slot in p.loadedTrayIds() }?.also { slot -> if (!unchanged(slot)) changed() } // never another one than the user picked
+                            else null) ?: auto?.getOrNull(i) ?: livePrinter.unmatchedFallbackTray()
                     }
                     if (chosen.any { it < 0 }) throw ApiException("Load a matching filament before printing")
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->
