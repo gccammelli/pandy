@@ -94,6 +94,27 @@ class RepositoryCoverageTest {
         } finally { Repo.logout() }
     }
 
+    @Test fun leavingWhileThePrinterIsReadAnewKeepsTheLiveUpdates() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant()
+        val streams = java.util.concurrent.atomic.AtomicInteger(); val closing = CompletableDeferred<Unit>(); val closed = CompletableDeferred<Unit>()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                val first = streams.incrementAndGet() == 1
+                try { demo.stream(subscribe, onEvent) } finally { if (first) withContext(NonCancellable) { closing.complete(Unit); closed.await() } }
+            }
+        })
+        try {
+            Repo.start()
+            withTimeout(5000) { Repo.state.first { it.live } }
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { closing.await() } // the old connection is ending
+            refresh.cancel(); closed.complete(Unit); refresh.join()
+            withTimeout(5000) { while (streams.get() < 2) delay(20) }
+            withTimeout(5000) { Repo.state.first { it.live } }
+        } finally { closed.complete(Unit); Repo.logout() }
+    }
+
     @Test fun anAuthenticationFailureStopsRetrying() = runBlocking {
         boot(emptyMap())
         var attempts = 0

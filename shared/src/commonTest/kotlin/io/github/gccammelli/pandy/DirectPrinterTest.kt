@@ -254,6 +254,21 @@ class DirectPrinterTest {
         try { printer.freshStatus(); assertEquals(2, link.asked) } finally { printer.stop() }
     }
 
+    @Test fun aFreshStatusWaitsForTheNextConnectionWhenTheLastOneFailed() = runBlocking<Unit> {
+        val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
+        val link = Answering(idle, idle); var links = 0
+        val printer = DirectPrinter(config, true, { if (links++ > 0) link else object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) = throw ApiException("no route")
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } })
+        try {
+            assertFailsWith<ApiException> { printer.freshStatus() } // the first connection fails while it waits
+            printer.freshStatus() // asked before the next one is made
+            assertEquals(2, link.asked)
+        } finally { printer.stop() }
+    }
+
     @Test fun aWaiterHeldUpWhileTheConnectionIsReplacedDoesNotGetTheOldOnesData() = runBlocking<Unit> {
         val connected = CompletableDeferred<Unit>(); val report = CompletableDeferred<Unit>(); val replaced = kotlinx.coroutines.flow.MutableStateFlow(false)
         var links = 0
@@ -279,7 +294,8 @@ class DirectPrinterTest {
 
     @Test fun aPrinterThatDoesNotSayWhatItIsDoingHasNoFreshStatus() = runBlocking<Unit> {
         val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
-        for (answers in listOf(arrayOf(idle), arrayOf(idle, """{"print":{"command":"push_status","bed_temper":60}}"""))) {
+        for (answers in listOf(arrayOf(idle), arrayOf(idle, """{"print":{"command":"push_status","bed_temper":60}}"""),
+            arrayOf(idle, """{"print":{"command":"push_status","gcode_state":""}}"""))) {
             val printer = DirectPrinter(config, true, { Answering(*answers) }, statusMs = 200)
             try {
                 registry(printer)

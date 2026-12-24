@@ -332,7 +332,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     suspend fun refreshPrinter() {
         // Pandy may have stopped its live connection while it was in the background, and the state from before slicing is old.
         try {
-            withTimeout(20_000) { withContext(Dispatchers.Default) { Repo.refresh() } }
+            // A silent direct printer takes 15 s of this; Home Assistant needs time after that.
+            withTimeout(35_000) { withContext(Dispatchers.Default) { Repo.refresh() } }
         } catch (e: TimeoutCancellationException) {
             throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
         }

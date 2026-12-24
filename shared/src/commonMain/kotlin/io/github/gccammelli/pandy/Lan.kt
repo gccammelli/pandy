@@ -1080,7 +1080,7 @@ class DirectPrinter(
                     report = mergeReport(report, msg, config.model == "H3C")
                     lastReport = Clock.System.now().toEpochMilliseconds()
                     if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
-                    if (msg.o("print")?.str("gcode_state") != null) told.update { it + 1 }
+                    if (!msg.o("print")?.str("gcode_state").isNullOrBlank()) told.update { it + 1 }
                     onReport.value?.invoke()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1156,7 +1156,7 @@ class DirectPrinter(
     override suspend fun freshStatus() {
         ensureRunning()
         withTimeoutOrNull(statusMs) {
-            awaitReady()
+            awaitReady(latest.value?.takeIf { it.answer.isCancelled }) // one that has failed already: the next one is on its way
             val before = told.value
             publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } })
             told.first { it != before }

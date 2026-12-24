@@ -1172,7 +1172,7 @@ class ScreenTest {
         liveStatus(null)
         startAndWaitForTheWarnings()
         compose.onNodeWithText("Print",substring=false).performClick()
-        compose.waitForIdle(); compose.mainClock.advanceTimeBy(21_000)
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(36_000)
         compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("could not refresh the printer") } }
         compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())

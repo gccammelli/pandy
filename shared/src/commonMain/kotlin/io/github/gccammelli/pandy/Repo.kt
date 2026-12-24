@@ -399,10 +399,13 @@ object Repo {
     /** Reads the printers anew, so that [state] holds what they are doing now and nothing from before; throws when it can't. */
     suspend fun refresh() {
         ha?.freshStatus()
-        liveJob?.cancelAndJoin() // its last event must not count as the new one
-        stop()
-        state.update { it.copy(live = false) }
-        start()
+        try {
+            liveJob?.cancelAndJoin() // its last event must not count as the new one
+        } finally { // also when whoever asked has left meanwhile: the rest of the app still needs live updates
+            stop()
+            state.update { it.copy(live = false) }
+            start()
+        }
         state.first { it.live }
     }
 
