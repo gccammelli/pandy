@@ -75,6 +75,11 @@ interface HaBackend {
      * drops (then it returns or throws; the caller reconnects).
      */
     suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit)
+    /**
+     * Returns once this backend knows what the printer is doing now, and throws when it can't find out. A direct printer is
+     * asked; Home Assistant has nothing to ask, as every new [stream] starts with its current states.
+     */
+    suspend fun freshStatus() {}
 }
 
 class HaHttp(url: String, private val token: String) : HaBackend {
@@ -190,6 +195,7 @@ internal class PreferPrimaryBackend(
 
     override suspend fun get(path: String) = read { get(path) }
     override suspend fun bytes(path: String) = read { bytes(path) }
+    override suspend fun freshStatus() = read { freshStatus() }
     override suspend fun ws(commands: List<JsonObject>): List<JsonElement?> {
         // Reading the entity registry starts a new session (Repo then streams and acts with these IDs): the one place
         // the primary gets its next try. The switch happens only once the primary has answered, so commands sent while

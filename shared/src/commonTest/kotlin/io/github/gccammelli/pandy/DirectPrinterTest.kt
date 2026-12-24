@@ -224,6 +224,70 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
+    /** A printer that answers each question for its status with the next of [answers], and then stays silent. */
+    private class Answering(vararg answers: String, val connectMs: Long = 0) : LanLink {
+        val left = ArrayDeque(answers.toList()); var asked = 0
+        private var message: (String) -> Unit = {}
+        override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { delay(connectMs); message = onMessage; onConnected(); awaitCancellation() }
+        override fun publish(payload: String) { if ("pushall" in payload) { asked++; left.removeFirstOrNull()?.let(message) } }
+        override fun close() = Unit
+    }
+
+    @Test fun aFreshStatusIsAskedFromThePrinterAndNotTakenFromTheLastReport() = runBlocking<Unit> {
+        val link = Answering("""{"print":{"command":"push_status","gcode_state":"IDLE"}}""", """{"print":{"command":"push_status","gcode_state":"RUNNING"}}""")
+        val printer = DirectPrinter(config, true, { link })
+        try {
+            registry(printer)
+            printer.freshStatus()
+            assertEquals(2, link.asked)
+            val status = CompletableDeferred<String?>()
+            val stream = launch { printer.stream(buildJsonObject {}) { event -> status.complete(event.o("a")!!.entries.first { it.key.endsWith("print_status") }.value.jsonObject.s("s")) } }
+            assertEquals("running", withTimeout(3000) { status.await() })
+            stream.cancelAndJoin()
+        } finally { printer.stop() }
+    }
+
+    @Test fun aFreshStatusWaitsForAConnectionThatIsStillBeingMade() = runBlocking<Unit> {
+        val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
+        val link = Answering(idle, idle, connectMs = 200)
+        val printer = DirectPrinter(config, true, { link })
+        try { printer.freshStatus(); assertEquals(2, link.asked) } finally { printer.stop() }
+    }
+
+    @Test fun aWaiterHeldUpWhileTheConnectionIsReplacedDoesNotGetTheOldOnesData() = runBlocking<Unit> {
+        val connected = CompletableDeferred<Unit>(); val report = CompletableDeferred<Unit>(); val replaced = kotlinx.coroutines.flow.MutableStateFlow(false)
+        var links = 0
+        val printer = DirectPrinter(config, true, { val first = links++ == 0; object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                onConnected()
+                if (first) { connected.complete(Unit); report.await(); onMessage(report()); return } // reports, and drops at once
+                replaced.value = true; awaitCancellation()
+            }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } })
+        try {
+            val waiter = async { runCatching { registry(printer) } }
+            connected.await(); delay(100) // the waiter waits for this connection now, on this thread
+            report.complete(Unit)
+            val start = kotlin.time.TimeSource.Monotonic.markNow()
+            while (!replaced.value && start.elapsedNow().inWholeSeconds < 10) { /* holds the waiter up: it needs this thread */ }
+            assertTrue(replaced.value)
+            assertContains(waiter.await().exceptionOrNull()?.message.orEmpty(), "unavailable")
+        } finally { printer.stop() }
+    }
+
+    @Test fun aPrinterThatDoesNotSayWhatItIsDoingHasNoFreshStatus() = runBlocking<Unit> {
+        val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
+        for (answers in listOf(arrayOf(idle), arrayOf(idle, """{"print":{"command":"push_status","bed_temper":60}}"""))) {
+            val printer = DirectPrinter(config, true, { Answering(*answers) }, statusMs = 200)
+            try {
+                registry(printer)
+                assertContains(assertFailsWith<ApiException> { printer.freshStatus() }.message!!, "didn't say what it is doing")
+            } finally { printer.stop() }
+        }
+    }
+
     @Test fun serviceCommandsProduceExpectedMqttPackets() = runBlocking<Unit> {
         val link = Link(report()); val printer = DirectPrinter(config, true, { link })
         try {

@@ -107,7 +107,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.first
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -331,17 +330,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
 
     /** Reads the printer anew into [Repo.state]; refuses when it can't take the print any more. */
     suspend fun refreshPrinter() {
-        // Pandy may have stopped its live connection while it was in the background.
-        // Require a new snapshot rather than trusting the state from before slicing.
-        Repo.stop()
-        Repo.state.value = Repo.state.value.copy(live = false)
-        Repo.start()
-        val current = try {
-            withTimeout(15_000) { Repo.state.first { it.live } }.printer()
+        // Pandy may have stopped its live connection while it was in the background, and the state from before slicing is old.
+        try {
+            withTimeout(20_000) { withContext(Dispatchers.Default) { Repo.refresh() } }
         } catch (e: TimeoutCancellationException) {
             throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
         }
-        requireReady(current)
+        requireReady(Repo.state.value.printer())
     }
 
     fun beginPrint() {
@@ -385,13 +380,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 step = Step.Starting
                 if (asked) refreshPrinter()
                 val fresh = phone || asked
-                val livePrinter = if (fresh) requireReady(Repo.state.value.printer()) else p
+                val livePrinter = if (fresh) requireReady(Repo.state.value.takeIf { it.live }?.printer()) else p // a lost connection keeps the old state
                 if (fresh && plainSpool != null && livePrinter.loadedSpools().none { (slot, spool) ->
                     slot == plainSpool.first && spool.type == plainSpool.second.type && spool.color == plainSpool.second.color && spool.filamentId == plainSpool.second.filamentId
                 })
                     throw ApiException("The selected filament has changed. Review the print and try again.")
                 val mapping = if (sliced == null) {
-                    if (p.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
+                    if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     null
                 } else {
                     if (sliced.filaments.isEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")

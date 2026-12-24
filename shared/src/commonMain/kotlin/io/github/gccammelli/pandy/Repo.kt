@@ -5,8 +5,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -393,6 +395,16 @@ object Repo {
     fun stop() { liveJob?.cancel(); liveJob = null }
 
     fun restart() { stop(); start() }
+
+    /** Reads the printers anew, so that [state] holds what they are doing now and nothing from before; throws when it can't. */
+    suspend fun refresh() {
+        ha?.freshStatus()
+        liveJob?.cancelAndJoin() // its last event must not count as the new one
+        stop()
+        state.update { it.copy(live = false) }
+        start()
+        state.first { it.live }
+    }
 
     // ---------- Actions ----------
 

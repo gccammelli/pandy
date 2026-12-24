@@ -1131,6 +1131,15 @@ class ScreenTest {
         assertEquals(1,startedPrints())
     }
 
+    @Test fun anAmsConnectedWhileTheWarningsWereOpenNeedsAFilamentMapping() {
+        val (_,closed) = prepareRealPrint(null,warnings=floating) // without an AMS, and the slicer left out the plate's details
+        liveStatus("idle") // reports the test printer with its AMS
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no filament mapping") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
     @Test fun leavingWhileTheWarningsAreOpenStartsNothing() {
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
         startAndWaitForTheWarnings()
@@ -1163,9 +1172,20 @@ class ScreenTest {
         liveStatus(null)
         startAndWaitForTheWarnings()
         compose.onNodeWithText("Print",substring=false).performClick()
-        compose.waitForIdle(); compose.mainClock.advanceTimeBy(16_000)
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(21_000)
         compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("could not refresh the printer") } }
         compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPrinterThatDoesNotSayWhatItIsDoingIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus("idle")
+        val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
+        field.set(Repo, object : HaBackend by field.get(Repo) as HaBackend { override suspend fun freshStatus() = throw ApiException("The printer didn't say") })
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("didn't say") } }
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
@@ -1226,6 +1246,15 @@ class ScreenTest {
         assertEquals("Metadata/plate_1.gcode",java.util.zip.ZipInputStream(file.inputStream()).use { it.nextEntry?.name })
         assertEquals(1,startedPrints())
         org.junit.Assert.assertTrue(commands.first { it.first.endsWith("/print_project_file") }.second.contains(path.substringAfterLast('/')))
+    }
+
+    @Test fun aPrinterWhoseConnectionIsLostDuringTheUploadIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { _,_ -> Repo.state.value = Repo.state.value.copy(live=false) })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no longer ready") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
     @Test fun aPrinterWhoseStatusIsLostDuringTheUploadIsNotSentThePrint() {

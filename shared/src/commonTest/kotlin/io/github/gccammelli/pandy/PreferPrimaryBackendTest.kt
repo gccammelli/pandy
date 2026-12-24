@@ -19,6 +19,9 @@ class PreferPrimaryBackendTest {
         var failRead: Exception? = null
         var failWs = false
         var failStream = false
+        var statusFailure: Exception? = null
+        var statusCalls = 0
+        override suspend fun freshStatus() { statusCalls++; statusFailure?.let { throw it } }
         var wsCalls = 0
         var streamCalls = 0
         var postCalls = 0
@@ -70,6 +73,15 @@ class PreferPrimaryBackendTest {
         backend.stream(buildJsonObject {}) {}
         assertEquals(1, remote.streamCalls)
     }
+    @Test fun aPrinterThatIsNotHeardFromLeavesTheStatusToHomeAssistant() = runTest {
+        val primary = Backend("local"); val fallback = Backend("ha"); val backend = PreferPrimaryBackend(primary, fallback)
+        backend.freshStatus()
+        assertEquals(1, primary.statusCalls); assertEquals(0, fallback.statusCalls); assertEquals("local", backend.base)
+        primary.statusFailure = ApiException("silent")
+        backend.freshStatus()
+        assertEquals(1, fallback.statusCalls); assertEquals("ha", backend.base)
+    }
+
     @Test fun failedCommandsAreNeverAutomaticallySentTwice() = runTest {
         val local = Backend("lan://printer").apply { failPost=true }
         val remote = Backend("https://ha.example")

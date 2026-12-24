@@ -18,6 +18,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -747,6 +748,8 @@ class DirectPrinter(
     /** Wait between looks for a job's picture that was not found. */
     private val jobRetryMs: Long = 30_000,
     private val meshReadMs: Long = 60_000,
+    /** How long the printer has to say what it is doing when asked. */
+    private val statusMs: Long = 15_000,
 ) : HaBackend, PrinterFiles {
     override val base = "lan://${config.ip}"
     private var report = JsonObject(emptyMap())
@@ -1040,6 +1043,8 @@ class DirectPrinter(
     private val latest = MutableStateFlow<Attempt?>(null)
     private val link get() = current.value?.link
     private val running = MutableStateFlow<Job?>(null)
+    /** Counts the reports that say what the printer is doing; many only bring a temperature. */
+    private val told = MutableStateFlow(0L)
     /** Wakes the live stream; replaced and cleared atomically, as an old stream can end while the next one starts. */
     private val onReport = MutableStateFlow<(() -> Unit)?>(null)
 
@@ -1075,6 +1080,7 @@ class DirectPrinter(
                     report = mergeReport(report, msg, config.model == "H3C")
                     lastReport = Clock.System.now().toEpochMilliseconds()
                     if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
+                    if (msg.o("print")?.str("gcode_state") != null) told.update { it + 1 }
                     onReport.value?.invoke()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1126,20 +1132,35 @@ class DirectPrinter(
         // With it, a printer that worked and dropped doesn't keep it waiting between attempts.
         if (newest?.knownBefore == true && link == null) throw ApiException("The direct printer connection is unavailable")
         // One that has failed already says nothing new: the next one is on its way.
-        var seen = newest?.takeIf { it.answer.isCancelled }
-        try {
-            withTimeout(15_000) {
-                do {
-                    val attempt = latest.filterNotNull().first { it !== seen && it.owner === running.value }
-                    seen = attempt // stopped, or dropped before it reported: on to the next one
-                } while (!attempt.answer.await())
-            }
-        }
+        val failed = newest?.takeIf { it.answer.isCancelled }
+        val answered = try { withTimeout(15_000) { awaitReady(failed) } }
         catch (e: Exception) {
             currentCoroutineContext().ensureActive() // whoever asked has left: that says nothing about the printer
             if (strict || e.message?.contains("access code") == true) throw ApiException("Couldn't reach the printer at ${config.ip}: ${e.message ?: "no answer"}. Check its IP address and access code, and that LAN mode (with Developer Mode) is on.")
+            null
         }
-        if (strict && link == null) throw ApiException("The direct printer connection is unavailable")
+        // Not just any connection: one that replaced it by now hasn't reported yet.
+        if (strict && current.value !== answered) throw ApiException("The direct printer connection is unavailable")
+    }
+
+    /** The first attempt newer than [seen] that is [Attempt.ready]; throws when one fails. */
+    private suspend fun awaitReady(seen: Attempt? = null): Attempt {
+        var last = seen
+        while (true) {
+            val attempt = latest.filterNotNull().first { it !== last && it.owner === running.value }
+            if (attempt.answer.await()) return attempt
+            last = attempt // stopped, or dropped before it reported: on to the next one
+        }
+    }
+
+    override suspend fun freshStatus() {
+        ensureRunning()
+        withTimeoutOrNull(statusMs) {
+            awaitReady()
+            val before = told.value
+            publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } })
+            told.first { it != before }
+        } ?: throw ApiException("The printer didn't say what it is doing. Check its connection and try again.")
     }
 
     override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
