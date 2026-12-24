@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -1056,7 +1057,7 @@ class DirectPrinter(
             val l = linkFactory(config)
             val attempt = Attempt(l, me, known)
             while (!current.compareAndSet(null, attempt)) delay(10) // a loop that was just stopped is leaving
-            latest.value = attempt
+            latest.update { if (me.isActive) attempt else it } // stopped just now: not in place of the next loop's
             try {
                 l.run(onConnected = {
                     if (current.value === attempt) {
@@ -1121,6 +1122,8 @@ class DirectPrinter(
         val newest = latest.value?.takeIf { it.owner === running.value }
         // Without Home Assistant to turn to, what is known is shown while it reconnects, as offline.
         if (!strict && newest?.knownBefore == true) return
+        // With it, a printer that worked and dropped doesn't keep it waiting between attempts.
+        if (newest?.knownBefore == true && link == null) throw ApiException("The direct printer connection is unavailable")
         // One that has failed already says nothing new: the next one is on its way.
         var seen = newest?.takeIf { it.answer.isCancelled }
         try {

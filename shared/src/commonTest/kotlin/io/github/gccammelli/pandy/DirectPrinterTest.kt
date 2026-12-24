@@ -515,20 +515,30 @@ class DirectPrinterTest {
         }.awaitAll()
     }
 
+    /** Just after the drop, and after another attempt has failed too: the wait between attempts grows to half a minute. */
     @Test fun betweenAttemptsHomeAssistantTakesOverAtOnce() = runBlocking<Unit> {
-        val drop = CompletableDeferred<Unit>(); val closed = CompletableDeferred<Unit>(); val asked = CompletableDeferred<Unit>()
-        var made = 0
-        val printer = DirectPrinter(config, true, { if (made++ > 0) runBlocking { asked.await() }; object : LanLink {
-            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); onMessage(report()); drop.await() }
-            override fun publish(payload: String) = Unit
-            override fun close() { closed.complete(Unit) }
-        } })
-        try {
-            registry(printer)
-            drop.complete(Unit); withTimeout(3000) { closed.await() }
-            val e = assertFailsWith<ApiException> { withTimeout(3000) { registry(printer) } }
-            assertEquals("The direct printer connection is unavailable", e.message)
-        } finally { asked.complete(Unit); printer.stop() }
+        for (failedToo in listOf(false, true)) {
+            val drop = CompletableDeferred<Unit>(); val between = CompletableDeferred<Unit>(); val asked = CompletableDeferred<Unit>()
+            var made = 0
+            val printer = DirectPrinter(config, true, {
+                val n = ++made
+                if (n > (if (failedToo) 2 else 1)) runBlocking { asked.await() }
+                object : LanLink {
+                    override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                        if (n > 1) throw ApiException("no route")
+                        onConnected(); onMessage(report()); drop.await()
+                    }
+                    override fun publish(payload: String) = Unit
+                    override fun close() { if (n == (if (failedToo) 2 else 1)) between.complete(Unit) }
+                }
+            })
+            try {
+                registry(printer)
+                drop.complete(Unit); withTimeout(5000) { between.await() }
+                val e = assertFailsWith<ApiException> { withTimeout(3000) { registry(printer) } }
+                assertEquals("The direct printer connection is unavailable", e.message)
+            } finally { asked.complete(Unit); printer.stop() }
+        }
     }
 
     @Test fun askingFromManyThreadsAtOnceStartsOneConnection() = runBlocking<Unit> {
