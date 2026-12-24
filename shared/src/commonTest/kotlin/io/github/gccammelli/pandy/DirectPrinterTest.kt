@@ -433,6 +433,58 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
+    /** A connection that worked, dropped, and is being set up again by itself. [check] gets the new link, which goes on when told to. */
+    private fun whileReconnecting(strict: Boolean, check: suspend (DirectPrinter, () -> Unit, Link2) -> Unit) = runBlocking<Unit> {
+        val drop = CompletableDeferred<Unit>(); val again = CompletableDeferred<Unit>(); val setUp = CompletableDeferred<Unit>()
+        val b = Link2()
+        var made = 0
+        val printer = DirectPrinter(config, strict, { if (made++ == 0) object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); onMessage(report()); drop.await() }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } else object : LanLink by b {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { again.complete(Unit); setUp.await(); b.run(onConnected, onMessage) }
+        } })
+        try {
+            registry(printer); assertTrue(printer.ready)
+            drop.complete(Unit); withTimeout(5000) { again.await() }
+            assertFalse(printer.ready)
+            check(printer, { setUp.complete(Unit) }, b)
+        } finally { printer.stop() }
+    }
+
+    @Test fun afterADropTheRegistryWaitsForTheNewConnectionsOwnReport() = whileReconnecting(strict = true) { printer, goOn, b ->
+        coroutineScope {
+            val waiting = async(Dispatchers.Default) { registry(printer) }
+            delay(100); assertFalse(waiting.isCompleted, "answered with the old connection's data")
+            goOn(); withTimeout(3000) { b.connected.await() }
+            delay(100); assertFalse(waiting.isCompleted, "answered before the new connection reported")
+            b.reports.send(report()); withTimeout(3000) { waiting.await() }
+            assertTrue(printer.ready)
+        }
+    }
+
+    @Test fun withoutHomeAssistantWhatIsKnownIsShownWhileItReconnects() = whileReconnecting(strict = false) { printer, _, _ ->
+        assertTrue(withTimeout(1000) { registry(printer) }.isNotEmpty())
+    }
+
+    @Test fun whoeverWaitsForAStoppedAttemptGetsTheNextOnesAnswer() = runBlocking<Unit> {
+        val aRuns = CompletableDeferred<Unit>(); val b = Link2(); var made = 0
+        val printer = DirectPrinter(config, true, { if (made++ == 0) object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { aRuns.complete(Unit); awaitCancellation() }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } else b })
+        try {
+            val early = async(Dispatchers.Default) { registry(printer) }
+            withTimeout(3000) { aRuns.await() }; delay(50)
+            printer.stop()
+            val late = async(Dispatchers.Default) { registry(printer) } // starts the next one
+            withTimeout(3000) { b.connected.await() }; b.reports.send(report())
+            withTimeout(3000) { early.await(); late.await() }
+        } finally { printer.stop() }
+    }
+
     @Test fun askingFromManyThreadsAtOnceStartsOneConnection() = runBlocking<Unit> {
         repeat(20) {
             val made = kotlinx.coroutines.flow.MutableStateFlow(0)
