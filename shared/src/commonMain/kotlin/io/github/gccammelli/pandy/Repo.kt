@@ -2,6 +2,7 @@ package io.github.gccammelli.pandy
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -9,6 +10,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,7 +48,7 @@ object Repo {
     /** The printer's own files, for the file manager: in direct mode and in the demo. */
     val files: PrinterFiles? get() = if (demo) ha as? PrinterFiles else directBackend
     val state = MutableStateFlow(UiState())
-    private var liveJob: Job? = null
+    private val liveJob = MutableStateFlow<Job?>(null)
     /** Shows print alerts; null where the platform can't (iOS). */
     var notifier: Notifier? = null
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
@@ -336,46 +338,53 @@ object Repo {
      * [start] when it comes to the foreground and [stop] when it leaves.
      */
     fun start() {
-        if (liveJob?.isActive == true) return
         val b = ha ?: return
-        liveJob = scope.launch(Dispatchers.Default) {
-            var wait = 1_000L
-            while (isActive) {
-                try {
-                    val infos = b.printers()
-                    val states = mutableMapOf<String, Entity>()
-                    val ids = infos.flatMap { Printer(it, emptyMap()).entityIds }
-                    b.stream(buildJsonObject {
-                        put("type", "subscribe_entities")
-                        put("entity_ids", JsonArray(ids.map { JsonPrimitive(it) }))
-                    }) { ev ->
-                        applyEntityEvent(states, ev)
-                        val snapshot = states.toMap()
-                        val before = state.value.printers
-                        // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
-                        // by the name read before it (a rename changes the state, so this update retries and rereads it).
-                        var now: List<Printer> = emptyList()
-                        state.update {
-                            now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
-                            it.copy(printers = now, live = true, error = null)
-                        }
-                        alert(before, now)
-                        wait = 1_000L
+        while (true) { // two callers at once (the app coming to the foreground during a refresh) must not leave two streams
+            val before = liveJob.value
+            if (before?.isCompleted == false && !before.isCancelled) return
+            val job = live(b)
+            if (liveJob.compareAndSet(before, job)) { job.start(); return }
+            job.cancel()
+        }
+    }
+
+    private fun live(b: HaBackend) = scope.launch(Dispatchers.Default, CoroutineStart.LAZY) {
+        var wait = 1_000L
+        while (isActive) {
+            try {
+                val infos = b.printers()
+                val states = mutableMapOf<String, Entity>()
+                val ids = infos.flatMap { Printer(it, emptyMap()).entityIds }
+                b.stream(buildJsonObject {
+                    put("type", "subscribe_entities")
+                    put("entity_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+                }) { ev ->
+                    applyEntityEvent(states, ev)
+                    val snapshot = states.toMap()
+                    val before = state.value.printers
+                    // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
+                    // by the name read before it (a rename changes the state, so this update retries and rereads it).
+                    var now: List<Printer> = emptyList()
+                    state.update {
+                        now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
+                        it.copy(printers = now, live = true, error = null)
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: AuthException) {
-                    AppLog.log("ERROR", "connection", "Authentication failed")
-                    state.update { it.copy(live = false, error = e.message) }
-                    return@launch // a new token is needed; retrying won't help
-                } catch (e: Exception) {
-                    AppLog.log("ERROR", "connection", "Connection failed; retrying")
-                    state.update { it.copy(live = false, error = e.message ?: e.toString()) }
+                    alert(before, now)
+                    wait = 1_000L
                 }
-                state.update { it.copy(live = false) }
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(30_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: AuthException) {
+                AppLog.log("ERROR", "connection", "Authentication failed")
+                state.update { it.copy(live = false, error = e.message) }
+                return@launch // a new token is needed; retrying won't help
+            } catch (e: Exception) {
+                AppLog.log("ERROR", "connection", "Connection failed; retrying")
+                state.update { it.copy(live = false, error = e.message ?: e.toString()) }
             }
+            state.update { it.copy(live = false) }
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(30_000L)
         }
     }
 
@@ -392,7 +401,7 @@ object Repo {
         return p.button(action, err)
     }
 
-    fun stop() { liveJob?.cancel(); liveJob = null }
+    fun stop() { liveJob.getAndUpdate { null }?.cancel() }
 
     fun restart() { stop(); start() }
 
@@ -400,7 +409,7 @@ object Repo {
     suspend fun refresh() {
         ha?.freshStatus()
         try {
-            liveJob?.cancelAndJoin() // its last event must not count as the new one
+            do { val old = liveJob.getAndUpdate { null }; old?.cancelAndJoin() } while (old != null) // its last event must not count as the new one
         } finally { // also when whoever asked has left meanwhile: the rest of the app still needs live updates
             stop()
             state.update { it.copy(live = false) }

@@ -201,7 +201,9 @@ internal class PreferPrimaryBackend(
         // the primary gets its next try. The switch happens only once the primary has answered, so commands sent while
         // it is being asked still go to the fallback whose IDs the app holds.
         if (onFallback && now() - fellBackAt >= retryMs && commands.any { it.s("type") == "config/entity_registry/list" }) {
-            val fromPrimary = try { primary.ws(commands) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            // It has to say what it is doing first: any report would do for the registry, and the state from before it
+            // stopped would then pass for the current one.
+            val fromPrimary = try { primary.freshStatus(); primary.ws(commands) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             // Only a printer whose current connection has answered: a registry alone can come from before it stopped.
             if (fromPrimary != null && primary.ready) { onFallback = false; return fromPrimary }
             fellBackAt = now() // still down: the next try is another retry time away

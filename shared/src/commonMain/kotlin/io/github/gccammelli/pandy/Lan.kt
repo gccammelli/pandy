@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -126,8 +127,10 @@ fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + n
  * stopped sending go. Anything else is a delta that names only what changed: its units and their trays merge by id.
  */
 fun mergeReport(old: JsonObject, msg: JsonObject, h3c: Boolean = false): JsonObject {
-    val merged = deepMerge(old, msg)
-    val print = msg.o("print") ?: return merged
+    // An empty state says nothing: the last known one stays, rather than passing for "idle".
+    val said = msg.o("print")?.takeIf { it.str("gcode_state")?.isBlank() == true }?.let { JsonObject(msg + ("print" to JsonObject(it - "gcode_state"))) } ?: msg
+    val merged = deepMerge(old, said)
+    val print = said.o("print") ?: return merged
     if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
     // Tool ids change when picked up. Keep deltas keyed by the physical address.
     val previous = old.o("print") ?: return merged
@@ -1154,11 +1157,13 @@ class DirectPrinter(
     }
 
     override suspend fun freshStatus() {
+        val connected = ready; val before = told.value // from here on, whatever it reports is new
         ensureRunning()
         withTimeoutOrNull(statusMs) {
-            awaitReady(latest.value?.takeIf { it.answer.isCancelled }) // one that has failed already: the next one is on its way
-            val before = told.value
-            publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } })
+            awaitReady(latest.value?.takeIf { it.answer.isCompleted && it !== current.value }) // one that has failed or dropped: the next one is on its way
+            // A connection made since then has asked by itself, and asking a P1 twice in a row can slow it down.
+            // Sent aside, as a stalled connection can hold the sending thread for longer than this waits.
+            if (connected) scope.async { publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }) }.await()
             told.first { it != before }
         } ?: throw ApiException("The printer didn't say what it is doing. Check its connection and try again.")
     }

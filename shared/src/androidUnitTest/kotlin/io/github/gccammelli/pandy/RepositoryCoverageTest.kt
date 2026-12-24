@@ -94,6 +94,23 @@ class RepositoryCoverageTest {
         } finally { Repo.logout() }
     }
 
+    @Test fun startingFromTwoPlacesAtOnceLeavesOneStream() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant(); val open = java.util.concurrent.atomic.AtomicInteger()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) { open.incrementAndGet(); try { awaitCancellation() } finally { open.decrementAndGet() } }
+        })
+        try {
+            repeat(200) {
+                val go = java.util.concurrent.CyclicBarrier(3)
+                List(3) { launch(Dispatchers.IO) { go.await(); Repo.start() } }.joinAll()
+                withTimeout(5000) { while (open.get() == 0) yield() }
+                Repo.stop()
+                withTimeout(5000) { while (open.get() != 0) yield() } // a stream nobody holds would stay open
+            }
+        } finally { Repo.logout() }
+    }
+
     @Test fun leavingWhileThePrinterIsReadAnewKeepsTheLiveUpdates() = runBlocking<Unit> {
         boot(emptyMap())
         val demo = FakeHomeAssistant()
