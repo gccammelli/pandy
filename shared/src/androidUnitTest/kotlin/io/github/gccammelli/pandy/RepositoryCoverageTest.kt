@@ -156,6 +156,33 @@ class RepositoryCoverageTest {
         } finally { ready.complete(Unit); Repo.logout() }
     }
 
+    @Test fun aStreamHeldUpInTheMiddleOfItsFirstEventDoesNotReportForTheNextOne() = runBlocking<Unit> {
+        boot(emptyMap())
+        val inside = CompletableDeferred<Unit>(); val release = java.util.concurrent.CountDownLatch(1); val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val real = storeField.get(Repo) as PlatformStorage
+        storeField.set(Repo, PlatformStorage(object : KeyValue by real.settings {
+            // Each event reads the printer's name in the middle of changing the state.
+            override fun getString(key: String): String? { if (key.startsWith("printer_name_") && first.getAndSet(false)) { inside.complete(Unit); release.await() }; return real.settings.getString(key) }
+        }, real.secrets, real.files))
+        val demo = FakeHomeAssistant(); val streams = java.util.concurrent.atomic.AtomicInteger()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                if (streams.incrementAndGet() == 1) onEvent(buildJsonObject {})
+                awaitCancellation() // the second one never hears from the printer
+            }
+        })
+        try {
+            Repo.start()
+            withTimeout(5000) { inside.await() } // connecting: not live yet
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            release.countDown()
+            delay(300)
+            assertFalse(Repo.state.value.live, "the old stream's event passed for the new one's"); assertTrue(refresh.isActive)
+            refresh.cancelAndJoin()
+        } finally { release.countDown(); Repo.logout() }
+    }
+
     @Test fun anAuthenticationFailureStopsRetrying() = runBlocking {
         boot(emptyMap())
         var attempts = 0

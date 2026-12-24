@@ -26,7 +26,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** [live]: the websocket stream is up; false while (re)connecting, with the last [error]. */
-data class UiState(val on: Boolean = false, val printers: List<Printer>? = null, val live: Boolean = false, val error: String? = null)
+data class UiState(val on: Boolean = false, val printers: List<Printer>? = null, val live: Boolean = false, val error: String? = null,
+                   /** Goes up with every [Repo.refresh], so that a change worked out before it can't be stored after it. */
+                   val round: Int = 0)
 
 /** The longest name Pandy keeps for a printer. */
 const val MAX_PRINTER_NAME = 40
@@ -413,7 +415,7 @@ object Repo {
     suspend fun refresh() {
         ha?.freshStatus()
         stop() // from here on, the old stream can't change the state
-        state.update { it.copy(live = false) }
+        state.update { it.copy(live = false, round = it.round + 1) }
         restart() // not start(): a stream that someone started just now may have reported before the line above
         state.first { it.live }
     }

@@ -337,6 +337,29 @@ class DirectPrinterTest {
         } finally { release.complete(Unit); printer.stop() }
     }
 
+    @Test fun aReportFromBeforeTheQuestionDoesNotAnswerItWhenTheConnectionIsStillBeingSetUp() = runBlocking<Unit> {
+        for (answers in listOf(true, false)) {
+            val early = CompletableDeferred<Unit>(); val setUp = CompletableDeferred<Unit>(); var asked = 0
+            val printer = DirectPrinter(config, true, { object : LanLink {
+                private var message: (String) -> Unit = {}
+                override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                    message = onMessage; onMessage(report()); early.complete(Unit)
+                    setUp.await(); onConnected(); awaitCancellation()
+                }
+                override fun publish(payload: String) { if ("pushall" in payload) { asked++; if (answers) message(report()) } }
+                override fun close() = Unit
+            } }, statusMs = if (answers) 3000 else 300)
+            try {
+                printer.ws(listOf(buildJsonObject { put("type", "other") })) // connects without waiting for it
+                early.await()
+                val status = async(start = CoroutineStart.UNDISPATCHED) { runCatching { printer.freshStatus() } }
+                setUp.complete(Unit)
+                assertEquals(answers, status.await().isSuccess)
+                assertEquals(1, asked) // the connection asks by itself
+            } finally { printer.stop() }
+        }
+    }
+
     @Test fun anEmptyStateDoesNotReplaceTheLastOne() {
         val running = json.parseToJsonElement("""{"print":{"command":"push_status","gcode_state":"RUNNING"}}""").jsonObject
         for (msg in listOf(0, 1)) for (state in listOf("\"\"", "null", "0", "{}")) {

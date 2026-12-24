@@ -1161,9 +1161,10 @@ class DirectPrinter(
     }
 
     override suspend fun freshStatus() {
-        // From here on, whatever a connection reports is new. One made later has asked by itself, and asking a P1 twice in a
-        // row can slow it down.
-        val asked = current.value?.takeIf { it.ready }; val before = asked?.told?.value ?: 0
+        // From here on, whatever a connection reports is new, also from one that is still being set up. That one, and any made
+        // later, asks by itself, and asking a P1 twice in a row can slow it down.
+        val asked = current.value; val before = asked?.told?.value ?: 0
+        val again = asked?.setUp == true && (asked.heard || before > 0)
         ensureRunning()
         withTimeoutOrNull(statusMs) {
             var last = latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value } // one that has failed or dropped: the next one is on its way
@@ -1171,7 +1172,7 @@ class DirectPrinter(
                 val attempt = awaitReady(last)
                 // Sent aside, as a stalled connection can hold the sending thread for longer than this waits. On Android a failed send
                 // ends the connection, and the next one is waited for; on iOS it doesn't, and the time limit decides.
-                if (attempt === asked) scope.async { attempt.link.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString()) }
+                if (again && attempt === asked) scope.async { attempt.link.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString()) }
                 val from = if (attempt === asked) before else 0
                 // Its own word counts, not that of one it replaced: a later report without a state would then pass for the current one.
                 if (combine(attempt.told, current) { told, now -> if (now !== attempt) false else if (told > from) true else null }.filterNotNull().first()) break
