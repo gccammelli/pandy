@@ -1157,7 +1157,7 @@ class DirectPrinter(
     }
 
     override suspend fun freshStatus() {
-        val connected = ready; val before = told.value // from here on, whatever it reports is new
+        val before = told.value; val connected = ready // from here on, whatever it reports is new
         ensureRunning()
         withTimeoutOrNull(statusMs) {
             awaitReady(latest.value?.takeIf { it.answer.isCompleted && it !== current.value }) // one that has failed or dropped: the next one is on its way
