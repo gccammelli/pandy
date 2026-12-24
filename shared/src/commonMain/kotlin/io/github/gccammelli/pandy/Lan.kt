@@ -1085,8 +1085,9 @@ class DirectPrinter(
                     if (msg.o("print") == null && msg.o("info") == null) return@run
                     report = mergeReport(report, msg, config.model == "H3C")
                     lastReport = Clock.System.now().toEpochMilliseconds()
-                    if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
+                    // Counted before it makes the connection ready: whoever asks from then on must not take this report for a new one.
                     if (msg.o("print")?.jobState() != null) attempt.told.update { it + 1 }
+                    if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
                     onReport.value?.invoke()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1168,11 +1169,12 @@ class DirectPrinter(
             var last = latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value } // one that has failed or dropped: the next one is on its way
             while (true) {
                 val attempt = awaitReady(last)
-                // Sent aside, as a stalled connection can hold the sending thread for longer than this waits. When it fails, so does the connection.
+                // Sent aside, as a stalled connection can hold the sending thread for longer than this waits. On Android a failed send
+                // ends the connection, and the next one is waited for; on iOS it doesn't, and the time limit decides.
                 if (attempt === asked) scope.async { attempt.link.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString()) }
                 val from = if (attempt === asked) before else 0
                 // Its own word counts, not that of one it replaced: a later report without a state would then pass for the current one.
-                if (combine(attempt.told, current) { told, now -> if (told > from) true else if (now !== attempt) false else null }.filterNotNull().first()) break
+                if (combine(attempt.told, current) { told, now -> if (now !== attempt) false else if (told > from) true else null }.filterNotNull().first()) break
                 last = attempt
             }
         } ?: throw ApiException("The printer didn't say what it is doing. Check its connection and try again.")

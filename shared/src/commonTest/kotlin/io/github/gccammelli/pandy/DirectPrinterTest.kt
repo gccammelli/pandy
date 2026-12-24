@@ -345,6 +345,24 @@ class DirectPrinterTest {
         }
     }
 
+    @Test fun aConnectionThatDropsWithoutSayingWhatThePrinterIsDoingLeavesItToTheNextOne() = runBlocking<Unit> {
+        val next = Answering("""{"print":{"command":"push_status","gcode_state":"IDLE"}}"""); val dropped = CompletableDeferred<Unit>()
+        var asked = 0; var links = 0
+        val printer = DirectPrinter(config, true, { if (links++ > 0) next else object : LanLink {
+            private var message: (String) -> Unit = {}
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { message = onMessage; onConnected(); dropped.await() }
+            // Ready with its temperature only; asked again, it drops.
+            override fun publish(payload: String) { if ("pushall" in payload) { if (asked++ == 0) message("""{"print":{"command":"push_status","bed_temper":60}}""") else dropped.complete(Unit) } }
+            override fun close() = Unit
+        } })
+        try {
+            registry(printer)
+            printer.freshStatus()
+            assertEquals(2, asked); assertTrue(dropped.isCompleted)
+            assertEquals(1, next.asked); assertTrue(next.left.isEmpty()) // it took the next one's answer
+        } finally { printer.stop() }
+    }
+
     @Test fun theWordOfAConnectionThatDroppedDoesNotCountForTheNextOne() = runBlocking<Unit> {
         var links = 0
         val printer = DirectPrinter(config, true, { if (links++ > 0) Answering("""{"print":{"command":"push_status","bed_temper":60}}""") else object : LanLink {
