@@ -339,6 +339,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     }
 
     fun beginPrint() {
+        if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
         if (p.model == "H3C") return err(H3C_PRINT_BLOCK)
         val bytes = data ?: return
         val projectNow = project ?: return err("The model is still loading")

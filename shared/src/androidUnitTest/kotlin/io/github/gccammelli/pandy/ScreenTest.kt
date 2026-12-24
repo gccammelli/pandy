@@ -1057,6 +1057,16 @@ class ScreenTest {
         assertEquals(1,Nav.tab)
     }
 
+    @Test fun tappingStartTwiceBeforeTheDialogClosesPrintsOnce() {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<io.ktor.http.Url>())
+        val (uploads,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",requests=requests)
+        compose.onNodeWithText("Start",substring=false).performSemanticsAction(SemanticsActions.OnClick) { it(); it() }
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        compose.waitForIdle()
+        assertEquals(1,requests.count { it.encodedPath.endsWith("/slice") })
+        assertEquals(1,uploads.size); assertEquals(1,startedPrints())
+    }
+
     private val floating = listOf("It seems object Panda has floating regions. Please re-orient the object or enable support generation.",
         "It seems object Bamboo has floating cantilever. Please re-orient the object or enable support generation.")
     private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
