@@ -145,7 +145,7 @@ class LanTransportTest {
     /** Waits for the closing threads of the connection to [port], which no other test uses. */
     private fun noClosingThreadLeft(port: Int) {
         val deadline = System.nanoTime() + 5_000_000_000
-        fun left() = Thread.getAllStackTraces().keys.filter { it.name == "pandy-lan-close ${config.ip}:$port" && it.isAlive }
+        fun left() = Thread.getAllStackTraces().keys.filter { it.name == "pandy-lan-close $port" && it.isAlive }
         while (left().isNotEmpty() && System.nanoTime() < deadline) Thread.sleep(20)
         assertEquals(emptyList(), left(), "a closing thread was left behind")
     }
@@ -184,6 +184,7 @@ class LanTransportTest {
             assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
             Thread.sleep(5)
         }
+        returnsWithin(3000, "close") { link.close() }
     }
 
     /** Screens call stop(): it must not wait for the printer. The connection is closed right after, on another thread. */

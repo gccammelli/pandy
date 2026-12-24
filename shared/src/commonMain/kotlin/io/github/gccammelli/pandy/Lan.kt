@@ -1017,6 +1017,8 @@ class DirectPrinter(
     @kotlin.concurrent.Volatile private var firstReport = CompletableDeferred<Unit>()
     /** The current connection attempt has had a status report (cleared when an attempt starts or the printer stops). */
     @kotlin.concurrent.Volatile private var reported = false
+    /** The link that takes commands: a report that comes while it is still being set up doesn't make the printer ready. */
+    @kotlin.concurrent.Volatile private var connected: LanLink? = null
     private var running: Job? = null
     private var onReport: (() -> Unit)? = null
 
@@ -1033,6 +1035,7 @@ class DirectPrinter(
                 try {
                     l.run(onConnected = {
                         wait = 1_000L
+                        connected = l // from here, not after: the answer to pushall can come at once
                         publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } })
                         publish(buildJsonObject { putJsonObject("info") { put("sequence_id", "0"); put("command", "get_version") } })
                     }) { text ->
@@ -1041,7 +1044,7 @@ class DirectPrinter(
                         report = mergeReport(report, msg, config.model == "H3C")
                         lastReport = Clock.System.now().toEpochMilliseconds()
                         // A late report from a stopped attempt neither marks nor completes the next attempt's signal (they can share it).
-                        if (msg.o("print")?.str("command") == "push_status") { if (link === l) { reported = true; first.complete(Unit) }; checkJob() }
+                        if (msg.o("print")?.str("command") == "push_status") { if (link === l && connected === l) { reported = true; first.complete(Unit) }; checkJob() }
                         onReport?.invoke()
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1049,7 +1052,10 @@ class DirectPrinter(
                 } catch (e: Exception) {
                     // Whoever waits now hears why; anyone asking during the backoff waits for the next attempt instead.
                     if (!first.isCompleted) { first.completeExceptionally(e); if (firstReport === first) firstReport = CompletableDeferred() }
-                } finally { l.close(); if (link === l) link = null; onReport?.invoke() }
+                } finally {
+                    if (link === l) { link = null; reported = false } // closing can take seconds, and it takes no commands any more
+                    l.close(); onReport?.invoke()
+                }
                 delay(wait)
                 wait = (wait * 2).coerceAtMost(30_000L)
             }

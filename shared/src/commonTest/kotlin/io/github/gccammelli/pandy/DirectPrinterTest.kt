@@ -300,6 +300,49 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
+    @Test fun aReportDuringSetupDoesNotMakeThePrinterReady() = runBlocking<Unit> {
+        val early = CompletableDeferred<Unit>(); val setUp = CompletableDeferred<Unit>()
+        val link = object : LanLink {
+            private var open = false
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                onMessage(report()); early.complete(Unit)
+                setUp.await(); open = true
+                onConnected(); onMessage(report())
+                awaitCancellation()
+            }
+            override fun publish(payload: String) { if (!open) throw ApiException("Not connected to the printer") }
+            override fun close() = Unit
+        }
+        val printer = DirectPrinter(config, true, { link })
+        try {
+            val waiting = async(Dispatchers.Default) { registry(printer) }
+            withTimeout(3000) { early.await() }
+            assertFalse(printer.ready)
+            assertNull(withTimeoutOrNull(200) { waiting.join() }, "it went on before commands are taken")
+            setUp.complete(Unit)
+            withTimeout(3000) { waiting.await() }
+            assertTrue(printer.ready); printer.command("light/turn_on")
+        } finally { printer.stop() }
+    }
+
+    @Test fun aPrinterWhoseConnectionFailedIsNotReadyWhileItIsBeingClosed() = runBlocking<Unit> {
+        val fail = CompletableDeferred<Unit>(); val readyInClose = CompletableDeferred<Boolean>()
+        lateinit var printer: DirectPrinter
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                onConnected(); onMessage(report()); fail.await(); throw ApiException("dropped")
+            }
+            override fun publish(payload: String) = Unit
+            override fun close() { readyInClose.complete(printer.ready) }
+        }
+        printer = DirectPrinter(config, true, { link })
+        try {
+            registry(printer); assertTrue(printer.ready)
+            fail.complete(Unit)
+            assertFalse(withTimeout(3000) { readyInClose.await() })
+        } finally { printer.stop() }
+    }
+
     @Test fun aChangedAmsRegistryForcesTheLiveSubscriptionToReconnect() = runBlocking<Unit> {
         val messages=kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
         val initial=CompletableDeferred<Unit>()

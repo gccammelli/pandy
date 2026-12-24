@@ -104,8 +104,10 @@ internal class PahoLink(
                 // The connection can drop while it is still being set up: only the first of the two reports counts.
                 val ended = AtomicBoolean(false)
                 val finish = { why: ApiException? ->
-                    open = false // before anyone hears of it
-                    if (ended.compareAndSet(false, true)) cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
+                    if (ended.compareAndSet(false, true)) {
+                        open = false // before anyone hears of it
+                        cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
+                    }
                 }
                 end = finish
                 cl.setCallback(object : MqttCallback {
@@ -125,7 +127,7 @@ internal class PahoLink(
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
                     cl.timeToWait = publishWaitMs
-                    open = true
+                    open = true; if (ended.get()) open = false // it dropped just now
                     onConnected()
                 } catch (e: Exception) {
                     finish(ApiException(when ((e as? MqttException)?.reasonCode) {
@@ -157,7 +159,7 @@ internal class PahoLink(
      * and nothing from outside can end that send: then the closing is left to its own thread, so reconnecting goes on.
      */
     private fun closeWithin(ms: Long, block: () -> Unit) {
-        runCatching { thread(isDaemon = true, name = "pandy-lan-close ${c.ip}:$port") { runCatching(block) }.join(ms) }
+        runCatching { thread(isDaemon = true, name = "pandy-lan-close $port") { runCatching(block) }.join(ms) }
     }
 }
 
