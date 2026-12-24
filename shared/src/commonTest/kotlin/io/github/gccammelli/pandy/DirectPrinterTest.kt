@@ -1,6 +1,7 @@
 package io.github.gccammelli.pandy
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
@@ -300,14 +301,14 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
-    @Test fun aReportDuringSetupDoesNotMakeThePrinterReady() = runBlocking<Unit> {
+    @Test fun aReportDuringSetupMakesThePrinterReadyOnceItIsSetUpAndNotBefore() = runBlocking<Unit> {
         val early = CompletableDeferred<Unit>(); val setUp = CompletableDeferred<Unit>()
         val link = object : LanLink {
             private var open = false
             override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
                 onMessage(report()); early.complete(Unit)
                 setUp.await(); open = true
-                onConnected(); onMessage(report())
+                onConnected() // and no further report
                 awaitCancellation()
             }
             override fun publish(payload: String) { if (!open) throw ApiException("Not connected to the printer") }
@@ -323,6 +324,95 @@ class DirectPrinterTest {
             withTimeout(3000) { waiting.await() }
             assertTrue(printer.ready); printer.command("light/turn_on")
         } finally { printer.stop() }
+    }
+
+    /** Attempt A was stopped while it was still being set up, as Paho's setup can't be interrupted; B runs, and waits for its report. */
+    private fun withAStoppedAttempt(late: suspend (onConnected: () -> Unit, onMessage: (String) -> Unit) -> Unit,
+                                    check: suspend (DirectPrinter, Link2, Deferred<JsonArray>) -> Unit) = runBlocking<Unit> {
+        val aRuns = CompletableDeferred<Unit>(); val goOn = CompletableDeferred<Unit>(); val aClosed = CompletableDeferred<Unit>()
+        val a = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                aRuns.complete(Unit)
+                withContext(NonCancellable) { goOn.await() }
+                late(onConnected, onMessage)
+            }
+            override fun publish(payload: String) = Unit
+            override fun close() { aClosed.complete(Unit) }
+        }
+        val b = Link2()
+        val links = ArrayDeque(listOf(a, b))
+        val printer = DirectPrinter(config, true, { links.removeFirst() })
+        try {
+            val first = async(Dispatchers.Default) { runCatching { registry(printer) } }
+            withTimeout(3000) { aRuns.await() }
+            printer.stop(); first.cancel()
+            val waiting = async(Dispatchers.Default) { registry(printer) }
+            withTimeout(3000) { b.connected.await() }
+            goOn.complete(Unit); withTimeout(3000) { aClosed.await() }
+            check(printer, b, waiting)
+        } finally { printer.stop() }
+    }
+    private class Link2 : LanLink {
+        val connected = CompletableDeferred<Unit>(); val reports = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val sent = kotlinx.coroutines.flow.MutableStateFlow(0)
+        override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); connected.complete(Unit); for (r in reports) onMessage(r) }
+        override fun publish(payload: String) { sent.value += 1 }
+        override fun close() = Unit
+    }
+    private suspend fun bTakesOver(printer: DirectPrinter, b: Link2, waiting: Deferred<JsonArray>) {
+        assertFalse(printer.ready); assertFalse(waiting.isCompleted)
+        assertEquals(2, b.sent.value, "only B's own first requests")
+        b.reports.send(report()); withTimeout(3000) { waiting.await() }
+        assertTrue(printer.ready)
+    }
+
+    @Test fun aStoppedAttemptThatIsSetUpLateDoesNotHoldUpTheCurrentOne() =
+        withAStoppedAttempt({ onConnected, _ -> onConnected(); awaitCancellation() }, ::bTakesOver)
+
+    @Test fun aStoppedAttemptThatFailsLateDoesNotFailWhoeverWaitsForTheCurrentOne() =
+        withAStoppedAttempt({ _, _ -> throw ApiException("the old connection's error") }, ::bTakesOver)
+
+    @Test fun aStoppedAttemptsLateReportChangesNothing() =
+        withAStoppedAttempt({ _, onMessage -> onMessage(report(",\"ams\":{\"ams\":[{\"id\":0,\"tray\":[{}]}]}")) ; awaitCancellation() }) { printer, b, waiting ->
+            bTakesOver(printer, b, waiting)
+            assertFalse(waiting.await().toString().contains("AMS"), "the old connection's AMS")
+        }
+
+    @Test fun aNewAttemptWaitsForAStoppedOneThatIsStillLeaving() = runBlocking<Unit> {
+        val making = CompletableDeferred<Unit>(); val stopped = CompletableDeferred<Unit>()
+        val aRuns = CompletableDeferred<Unit>(); val aLeaves = CompletableDeferred<Unit>(); val bMade = CompletableDeferred<Unit>()
+        val b = Link2()
+        val a = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { aRuns.complete(Unit); withContext(NonCancellable) { aLeaves.await() } }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        }
+        var made = 0
+        // Stopped at the worst moment: between making A's link and running it.
+        val printer = DirectPrinter(config, true, {
+            if (made++ == 0) { making.complete(Unit); runBlocking { stopped.await() }; a } else { bMade.complete(Unit); b }
+        })
+        try {
+            val first = async(Dispatchers.Default) { runCatching { registry(printer) } }
+            withTimeout(3000) { making.await() }
+            printer.stop(); stopped.complete(Unit); first.cancel()
+            withTimeout(3000) { aRuns.await() }
+            val waiting = async(Dispatchers.Default) { registry(printer) }
+            withTimeout(3000) { bMade.await() }; delay(50)
+            assertFalse(b.connected.isCompleted)
+            aLeaves.complete(Unit)
+            withTimeout(3000) { b.connected.await() }
+            bTakesOver(printer, b, waiting)
+        } finally { printer.stop() }
+    }
+
+    @Test fun askingFromManyThreadsAtOnceStartsOneConnection() = runBlocking<Unit> {
+        repeat(20) {
+            val made = kotlinx.coroutines.flow.MutableStateFlow(0)
+            val printer = DirectPrinter(config, true, { made.update { it + 1 }; Link(report()) })
+            try { List(16) { async(Dispatchers.Default) { registry(printer) } }.awaitAll(); assertEquals(1, made.value) }
+            finally { printer.stop() }
+        }
     }
 
     @Test fun aPrinterWhoseConnectionFailedIsNotReadyWhileItIsBeingClosed() = runBlocking<Unit> {

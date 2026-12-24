@@ -177,6 +177,12 @@ class LanTransportTest {
         }
     }
 
+    @Test fun aLinkThatNeverRanTakesNoCommandsAndCanBeClosed() {
+        val link = PahoLink(config)
+        assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
+        returnsWithin(1000, "close") { link.close() }
+    }
+
     @Test fun noCommandGoesOutWhileTheConnectionIsStillBeingSetUp() = silentPrinter(1) { link ->
         // The login is answered, the subscription isn't: the socket is connected until the setup gives up.
         val run = thread(isDaemon = true) { runCatching { runBlocking { link.run({ fail("not set up") }, {}) } } }

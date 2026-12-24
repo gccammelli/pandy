@@ -2,11 +2,17 @@ package io.github.gccammelli.pandy
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
@@ -742,7 +748,6 @@ class DirectPrinter(
     override val base = "lan://${config.ip}"
     private var report = JsonObject(emptyMap())
     private var rows: List<LanRow> = emptyList()
-    private var link: LanLink? = null
     private var seq = 0
     private var lastReport = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1015,58 +1020,76 @@ class DirectPrinter(
     /** Waits (up to 15 s) for the printer's first full report, so the registry lists the AMS and spools it has. */
     /** The printer's first status report since connecting; a failed attempt is replaced on the next one, so it is never failed for good. */
     @kotlin.concurrent.Volatile private var firstReport = CompletableDeferred<Unit>()
-    /** The current connection attempt has had a status report (cleared when an attempt starts or the printer stops). */
-    @kotlin.concurrent.Volatile private var reported = false
-    /** The link that takes commands: a report that comes while it is still being set up doesn't make the printer ready. */
-    @kotlin.concurrent.Volatile private var connected: LanLink? = null
-    private var running: Job? = null
+    /**
+     * One try at a connection, by the loop [owner]. Its callbacks can come late and on other threads, when it was stopped and
+     * another one runs: so they change only this, and the printer's state only while this is [current].
+     */
+    private class Attempt(val link: LanLink, val owner: Job) {
+        /** The link takes commands. */
+        @kotlin.concurrent.Volatile var setUp = false
+        /** A status report came, perhaps while the link was still being set up. */
+        @kotlin.concurrent.Volatile var heard = false
+        val ready get() = setUp && heard
+    }
+    private val current = MutableStateFlow<Attempt?>(null)
+    private val link get() = current.value?.link
+    private val running = MutableStateFlow<Job?>(null)
     private var onReport: (() -> Unit)? = null
 
     private fun ensureRunning() {
-        if (running?.isActive == true) return
-        running = scope.launch {
-            var wait = 1_000L
-            while (isActive) {
-                // Each attempt has its own signal: a failed one must not stay failed, and a stopped one can't touch the next.
-                val first = firstReport.takeUnless { it.isCancelled } ?: CompletableDeferred<Unit>().also { firstReport = it }
-                reported = false
-                val l = linkFactory(config)
-                link = l
-                try {
-                    l.run(onConnected = {
+        val before = running.value
+        if (before?.isCompleted == false) return
+        val job = scope.launch(start = CoroutineStart.LAZY) { keepConnected(currentCoroutineContext().job) }
+        if (running.compareAndSet(before, job)) job.start() else job.cancel() // someone else just started one
+    }
+
+    private suspend fun keepConnected(me: Job) {
+        var wait = 1_000L
+        while (true) { // until stopped: the delays below end it then
+            val l = linkFactory(config)
+            val attempt = Attempt(l, me)
+            while (!current.compareAndSet(null, attempt)) delay(10) // a loop that was just stopped is leaving
+            try {
+                l.run(onConnected = {
+                    if (current.value === attempt) {
                         wait = 1_000L
-                        connected = l // from here, not after: the answer to pushall can come at once
-                        publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } })
-                        publish(buildJsonObject { putJsonObject("info") { put("sequence_id", "0"); put("command", "get_version") } })
-                    }) { text ->
-                        val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
-                        if (msg.o("print") == null && msg.o("info") == null) return@run
-                        report = mergeReport(report, msg, config.model == "H3C")
-                        lastReport = Clock.System.now().toEpochMilliseconds()
-                        // A late report from a stopped attempt neither marks nor completes the next attempt's signal (they can share it).
-                        if (msg.o("print")?.str("command") == "push_status") { if (link === l && connected === l) { reported = true; first.complete(Unit) }; checkJob() }
-                        onReport?.invoke()
+                        // Before the requests, not after: the answer to pushall can come at once.
+                        attempt.setUp = true; signal(attempt)
+                        l.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString())
+                        l.publish(buildJsonObject { putJsonObject("info") { put("sequence_id", "0"); put("command", "get_version") } }.toString())
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e // stopped: leave the signal to the next start
-                } catch (e: Exception) {
-                    // Whoever waits now hears why; anyone asking during the backoff waits for the next attempt instead.
-                    if (!first.isCompleted) { first.completeExceptionally(e); if (firstReport === first) firstReport = CompletableDeferred() }
-                } finally {
-                    if (link === l) { link = null; reported = false } // closing can take seconds, and it takes no commands any more
-                    l.close(); onReport?.invoke()
+                }) { text ->
+                    if (current.value !== attempt) return@run
+                    val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
+                    if (msg.o("print") == null && msg.o("info") == null) return@run
+                    report = mergeReport(report, msg, config.model == "H3C")
+                    lastReport = Clock.System.now().toEpochMilliseconds()
+                    if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
+                    onReport?.invoke()
                 }
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(30_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // stopped: leave the signal to the next start
+            } catch (e: Exception) {
+                // Whoever waits now hears why; anyone asking during the backoff waits for the next attempt instead.
+                val first = firstReport
+                if (current.value === attempt && !first.isCompleted) { firstReport = CompletableDeferred(); first.completeExceptionally(e) }
+            } finally {
+                current.compareAndSet(attempt, null) // before closing, which can take seconds: it takes no commands any more
+                l.close(); onReport?.invoke()
             }
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(30_000L)
         }
     }
 
+    /** Called for the current attempt when either half of [Attempt.ready] comes true, on whichever thread: the later call sees both. */
+    private fun signal(attempt: Attempt) { if (attempt.ready) firstReport.complete(Unit) }
+
     fun stop() {
-        running?.cancel(); running = null
+        val job = running.getAndUpdate { null }
+        job?.cancel()
+        current.update { if (it?.owner === job) null else it } // commands fail at once instead of reaching a connection that is closing
         // The next start waits for a report from its own connection, not the one just stopped.
-        reported = false
-        link = null // commands fail at once instead of reaching a connection that is closing
         if (firstReport.isCompleted) firstReport = CompletableDeferred()
         camJob?.cancel(); camJob = null; frame = null
     }
@@ -1125,7 +1148,7 @@ class DirectPrinter(
     private fun rowOf(entityId: String?) = rows.firstOrNull { it.id == entityId }
 
     /** This printer's connection is up and has sent a status report since it (re)started. */
-    override val ready get() = link != null && reported
+    override val ready get() = current.value?.ready == true
 
     /** The row a control names; an entity this printer doesn't have is an error, never a silent no-op. */
     private fun knownRow(entityId: String?) = rowOf(entityId) ?: throw ApiException(UNKNOWN_CONTROL)

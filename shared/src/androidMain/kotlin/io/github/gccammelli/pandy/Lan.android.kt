@@ -25,7 +25,7 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -90,8 +90,9 @@ internal class PahoLink(
     private val setupWaitMs: Long = 20_000, // connecting alone may take 10 s
 ) : LanLink {
     @Volatile private var client: MqttClient? = null
-    /** Commands are taken: from when the connection is set up until it first fails, even if its socket lives on for a moment. */
-    @Volatile private var open = false
+    private enum class Stage { SETTING_UP, OPEN, ENDED }
+    /** Commands are taken while OPEN: from when the connection is set up until it first fails, even if its socket lives on for a moment. */
+    private val stage = AtomicReference(Stage.SETTING_UP)
     /** Ends the running connection: null when it was closed, or why it failed. */
     @Volatile private var end: (ApiException?) -> Unit = {}
 
@@ -102,12 +103,8 @@ internal class PahoLink(
             client = cl
             suspendCancellableCoroutine { cont ->
                 // The connection can drop while it is still being set up: only the first of the two reports counts.
-                val ended = AtomicBoolean(false)
                 val finish = { why: ApiException? ->
-                    if (ended.compareAndSet(false, true)) {
-                        open = false // before anyone hears of it
-                        cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
-                    }
+                    if (stage.getAndSet(Stage.ENDED) != Stage.ENDED) cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
                 }
                 end = finish
                 cl.setCallback(object : MqttCallback {
@@ -127,7 +124,7 @@ internal class PahoLink(
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
                     cl.timeToWait = publishWaitMs
-                    open = true; if (ended.get()) open = false // it dropped just now
+                    stage.compareAndSet(Stage.SETTING_UP, Stage.OPEN) // unless it dropped just now
                     onConnected()
                 } catch (e: Exception) {
                     finish(ApiException(when ((e as? MqttException)?.reasonCode) {
@@ -141,7 +138,7 @@ internal class PahoLink(
     }
 
     override fun publish(payload: String) {
-        val cl = client?.takeIf { open && it.isConnected } ?: throw ApiException("Not connected to the printer")
+        val cl = client?.takeIf { stage.get() == Stage.OPEN && it.isConnected } ?: throw ApiException("Not connected to the printer")
         try {
             cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
         } catch (e: MqttException) {
@@ -152,7 +149,7 @@ internal class PahoLink(
         }
     }
 
-    override fun close() = closeWithin(3000) { client?.disconnectForcibly(200, 200); client?.close() }
+    override fun close() = closeWithin(3000) { runCatching { client?.disconnectForcibly(200, 200) }; client?.close() }
 
     /**
      * Closing normally takes a second at most. But closing TLS waits for a send that is stuck on a printer that went silent,
