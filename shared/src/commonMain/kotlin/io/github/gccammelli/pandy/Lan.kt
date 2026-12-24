@@ -845,7 +845,7 @@ class DirectPrinter(
                 UploadRootCache.get(config.serial)?.let { listings.remove(it) }
             }
             jobLoading = null
-            onReport?.invoke()
+            onReport.value?.invoke()
         }
     }
 
@@ -1015,7 +1015,8 @@ class DirectPrinter(
     /** The current connection attempt has had a status report (cleared when an attempt starts or the printer stops). */
     @kotlin.concurrent.Volatile private var reported = false
     private var running: Job? = null
-    private var onReport: (() -> Unit)? = null
+    /** Wakes the live stream; replaced and cleared atomically, as an old stream can end while the next one starts. */
+    private val onReport = kotlinx.coroutines.flow.MutableStateFlow<(() -> Unit)?>(null)
 
     private fun ensureRunning() {
         if (running?.isActive == true) return
@@ -1039,14 +1040,14 @@ class DirectPrinter(
                         lastReport = Clock.System.now().toEpochMilliseconds()
                         // A late report from a stopped attempt neither marks nor completes the next attempt's signal (they can share it).
                         if (msg.o("print")?.str("command") == "push_status") { if (link === l) { reported = true; first.complete(Unit) }; checkJob() }
-                        onReport?.invoke()
+                        onReport.value?.invoke()
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e // stopped: leave the signal to the next start
                 } catch (e: Exception) {
                     // Whoever waits now hears why; anyone asking during the backoff waits for the next attempt instead.
                     if (!first.isCompleted) { first.completeExceptionally(e); if (firstReport === first) firstReport = CompletableDeferred() }
-                } finally { l.close(); if (link === l) link = null; onReport?.invoke() }
+                } finally { l.close(); if (link === l) link = null; onReport.value?.invoke() }
                 delay(wait)
                 wait = (wait * 2).coerceAtMost(30_000L)
             }
@@ -1087,7 +1088,7 @@ class DirectPrinter(
         ensureRunning()
         val changed = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
         val report: () -> Unit = { changed.trySend(Unit) }
-        onReport = report
+        onReport.value = report
         changed.trySend(Unit)
         try {
             while (true) {
@@ -1099,7 +1100,7 @@ class DirectPrinter(
                 onEvent(buildJsonObject { putJsonObject("a") { ents.forEach { (_, e) -> put(e.id, buildJsonObject { put("s", e.state); put("a", e.attrs) }) } } })
                 delay(300) // at most ~3 updates a second
             }
-        } finally { if (onReport === report) onReport = null } // a stream that ends late must not silence the one that replaced it
+        } finally { onReport.compareAndSet(report, null) } // a stream that ends late must not silence the one that replaced it
     }
 
     private fun publish(cmd: JsonObject) {

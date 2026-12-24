@@ -321,6 +321,14 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         return try { asked.answer.await() } finally { review = null }
     }
 
+    /** [current], when it is still the selected printer and can take the print now. */
+    fun requireReady(current: Printer?): Printer {
+        if (current == null || current.model == "H3C" || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+        // Without a status, "not printing" would only be a guess.
+        if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
+        return current
+    }
+
     /** Reads the printer anew into [Repo.state]; refuses when it can't take the print any more. */
     suspend fun refreshPrinter() {
         // Pandy may have stopped its live connection while it was in the background.
@@ -333,9 +341,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         } catch (e: TimeoutCancellationException) {
             throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
         }
-        if (current == null || current.model == "H3C" || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
-        // Without a status, "not printing" would only be a guess.
-        if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
+        requireReady(current)
     }
 
     fun beginPrint() {
@@ -379,8 +385,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 step = Step.Starting
                 if (asked) refreshPrinter()
                 val fresh = phone || asked
-                val livePrinter = if (fresh) Repo.state.value.printer()?.takeIf { it.serial == p.serial && it.online && !it.printing && !it.controlBlocked }
-                    ?: throw ApiException("The selected printer is no longer ready. Review the print and try again.") else p
+                val livePrinter = if (fresh) requireReady(Repo.state.value.printer()) else p
                 if (fresh && plainSpool != null && livePrinter.loadedSpools().none { (slot, spool) ->
                     slot == plainSpool.first && spool.type == plainSpool.second.type && spool.color == plainSpool.second.color && spool.filamentId == plainSpool.second.filamentId
                 })

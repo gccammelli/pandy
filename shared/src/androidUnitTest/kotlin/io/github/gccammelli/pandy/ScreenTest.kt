@@ -1204,16 +1204,19 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    /** The printer's own storage; [onWrite] gets every uploaded file. */
+    private fun printerStorageFor(onWrite: (String, ByteArray) -> Unit): (LanConfig) -> PrinterStorage = { c ->
+        assertEquals("127.0.0.1",c.ip)
+        object : PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<FileEntry>()
+            override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
+            override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) = onWrite(path,data)
+        }
+    }
+
     @Test fun aPlateSlicedOnThePhoneIsUploadedAndStartedOnceAfterPrint() {
         val sent = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, ByteArray>>()
-        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage={ c ->
-            assertEquals("127.0.0.1",c.ip)
-            object : PrinterStorage {
-                override suspend fun list(dir: String) = emptyList<FileEntry>()
-                override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
-                override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) { sent += path to data }
-            }
-        })
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { path,data -> sent += path to data })
         liveStatus("idle")
         startAndWaitForTheWarnings()
         org.junit.Assert.assertTrue(sent.isEmpty())
@@ -1223,6 +1226,21 @@ class ScreenTest {
         assertEquals("Metadata/plate_1.gcode",java.util.zip.ZipInputStream(file.inputStream()).use { it.nextEntry?.name })
         assertEquals(1,startedPrints())
         org.junit.Assert.assertTrue(commands.first { it.first.endsWith("/print_project_file") }.second.contains(path.substringAfterLast('/')))
+    }
+
+    @Test fun aPrinterWhoseStatusIsLostDuringTheUploadIsNotSentThePrint() {
+        val uploaded = java.util.concurrent.atomic.AtomicInteger()
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { _,_ ->
+            uploaded.incrementAndGet()
+            val now = Repo.state.value.printer()!!; val id = now.info.ids.getValue("sensor.print_status")
+            val values = now.info.ids.keys.mapNotNull { now[it] }.associateBy { it.id }
+            Repo.state.value = Repo.state.value.copy(printers=listOf(Printer(now.info,values + (id to Entity(id,"unavailable",JsonObject(emptyMap()))))))
+        })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("doesn't know yet") } }
+        assertEquals(1,uploaded.get()); assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
     @Test fun aPlateSlicedOnThePhoneIsNotSentToAPrinterThatGotBusyWhileTheWarningsWereOpen() {
