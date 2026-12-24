@@ -98,6 +98,7 @@ import io.github.gccammelli.pandy.loadedTrayIds
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.slotForTrayId
 import io.github.gccammelli.pandy.trayId
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -331,6 +332,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
         }
         if (current == null || current.model == "H3C" || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+        // Without a status, "not printing" would only be a guess.
+        if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
     }
 
     fun beginPrint() {
@@ -351,25 +354,25 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         scope.launch {
             runCatching {
                 val preset = io.github.gccammelli.pandy.printerPreset(p.model, p.state("sensor.nozzle_diameter"))
-                val (path, sliced) = if (phone) {
+                val (path, sliced, warnings) = if (phone) {
                     val printer = preset
                     val supported = io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")).associateBy { it.key }
                     if (selectedSettings.any { (key, value) -> supported[key]?.valid(value) != true }) throw ApiException("A selected slicer setting is no longer supported. Review the advanced settings.")
                     val request = io.github.gccammelli.pandy.phoneSliceRequest(selectedPlate, name, printer, buildPlateCode(selectedBuildPlate), plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings)
                     val response = platform.phoneSlicer("SLICE_V1", request, bytes)
-                    val (output, details) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate)) }
-                    if (!acceptsWarnings(details.warnings)) { step = Step.Ready; return@launch }
+                    val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate)) }
+                    if (!acceptsWarnings(phoneWarnings)) { step = Step.Ready; return@launch }
                     step = Step.Starting
                     refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
                     val remotePath = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.printerStorage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
-                    remotePath to details
+                    Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }
                 // Pandy Slicer has already put the file on the printer; it only prints once it is started. The question can
                 // stay open for long, so the printer is checked again after it.
-                val asked = !phone && !sliced?.warnings.isNullOrEmpty()
-                if (asked && !acceptsWarnings(sliced!!.warnings)) { step = Step.Ready; return@launch }
+                val asked = warnings.isNotEmpty()
+                if (!acceptsWarnings(warnings)) { step = Step.Ready; return@launch }
                 step = Step.Starting
                 if (asked) refreshPrinter()
                 val fresh = phone || asked
@@ -399,7 +402,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 withContext(Dispatchers.Default) { Repo.ha!!.startPrint(livePrinter, path, if (phone) sliced!!.index else selectedPlate, mapping, selectedTimelapse, selectedLeveling, selectedFlow, buildPlateCode(selectedBuildPlate)) }
                 if (Repo.lan == null) Repo.saveLan(to)
             }.onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
-                .onFailure { step = Step.Ready; printFailure = io.github.gccammelli.pandy.failureText(it); err(printFailure!!) }
+                .onFailure { ensureActive(); step = Step.Ready; printFailure = io.github.gccammelli.pandy.failureText(it); err(printFailure!!) }
         }
     }
 

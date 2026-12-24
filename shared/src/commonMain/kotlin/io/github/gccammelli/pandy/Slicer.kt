@@ -43,12 +43,12 @@ private val slicerHttp = HttpClient {
     expectSuccess = false
 }.localOnlyCleartext()
 
-/** One plate of a sliced file, as Pandy Slicer reports it. [warnings]: what the slicer warned about it, in its own words; the user decides. */
-data class SlicedPlate(val index: Int, val seconds: Int, val grams: Double, val filaments: List<Map<String, String>>, val warnings: List<String> = emptyList())
+/** One plate of a sliced file, as Pandy Slicer reports it. */
+data class SlicedPlate(val index: Int, val seconds: Int, val grams: Double, val filaments: List<Map<String, String>>)
 
 /** The slicer's warnings in a slice reply (floating regions, for instance). Slicers from before they were passed on send none. */
 internal fun slicerWarnings(reply: JsonObject): List<String> = (reply["warnings"] as? JsonArray).orEmpty()
-    .mapNotNull { w -> (w as? JsonPrimitive)?.contentOrNull?.trim()?.take(500)?.ifEmpty { null } }.distinct().take(20)
+    .mapNotNull { w -> (w as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.take(500)?.ifEmpty { null } }.distinct().take(20)
 
 /**
  * Pandy Slicer, reached at [url] (Docker, or any slicer with an address), or through Home Assistant [ha]: its add-on's
@@ -97,12 +97,13 @@ class SlicerClient(
     }
 
     /**
-     * Slices [plate] of a 3MF (a plain model prints in [filamentType] and [filamentColor]) and puts it on the printer [to]; returns its path there and the plate's details. The
+     * Slices [plate] of a 3MF (a plain model prints in [filamentType] and [filamentColor]) and puts it on the printer [to].
+     * Returns its path there, the plate's details and the slicer's warnings, which can come without the details. The
      * printer's access code goes to the slicer only through Home Assistant over HTTPS; otherwise Pandy downloads the
      * sliced file and sends it to the printer itself, over FTPS.
      */
     suspend fun sliceAndUpload(data: ByteArray, plate: Int, name: String, to: LanConfig, printer: String? = null, bedType: String = "auto",
-                                filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap()): Pair<String, SlicedPlate?> {
+                                filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap()): Triple<String, SlicedPlate?, List<String>> {
         if (to.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
@@ -130,7 +131,7 @@ class SlicerClient(
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
             val file = slicedFileName(r.headers[HttpHeaders.ContentDisposition])
             val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbCache = to.model == "P2S")
-            return remotePath to info?.let { firstPlate(it, plate) }
+            return Triple(remotePath, info?.let { firstPlate(it, plate) }, info?.let(::slicerWarnings).orEmpty())
         }
         val r = http.post("$at/slice?$query&upload=1") {
             auth(cookie)
@@ -141,12 +142,12 @@ class SlicerClient(
         val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
         if (r.status.value != 200 || o == null) throw ApiException(o?.s("error") ?: slicerFailure(r.status.value))
         if (!settingsConfirmed(o, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
-        return (o.s("path") ?: throw ApiException("The slicer didn't say where it put the file")) to firstPlate(o, plate)
+        return Triple(o.s("path") ?: throw ApiException("The slicer didn't say where it put the file"), firstPlate(o, plate), slicerWarnings(o))
     }
 
     private fun firstPlate(o: JsonObject, plate: Int): SlicedPlate? = ((o["plates"] as? JsonArray)?.firstOrNull() as? JsonObject)?.let {
         SlicedPlate(it.s("index")?.toIntOrNull() ?: plate, it.s("seconds")?.toIntOrNull() ?: 0, it.s("grams")?.toDoubleOrNull() ?: 0.0,
-            (it["filaments"] as? JsonArray).orEmpty().mapNotNull { f -> (f as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() } }, slicerWarnings(o))
+            (it["filaments"] as? JsonArray).orEmpty().mapNotNull { f -> (f as? JsonObject)?.mapValues { (_, v) -> (v as? JsonPrimitive)?.contentOrNull.orEmpty() } })
     }
 }
 

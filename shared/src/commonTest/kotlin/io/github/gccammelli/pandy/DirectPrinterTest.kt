@@ -201,6 +201,28 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
+    @Test fun aStreamThatEndsLateDoesNotSilenceTheOneThatReplacedIt() = runBlocking<Unit> {
+        var message: (String) -> Unit = {}
+        val printer = DirectPrinter(config, true, { object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { message = onMessage; onMessage("""{"print":{"command":"push_status","gcode_state":"IDLE"}}"""); awaitCancellation() }
+            override fun publish(payload: String) = Unit
+            override fun close() = Unit
+        } })
+        fun status(event: JsonObject) = event.o("a")!!.entries.first { it.key.endsWith("print_status") }.value.jsonObject.s("s")
+        try {
+            registry(printer)
+            val oldStarted = CompletableDeferred<Unit>(); val newStarted = CompletableDeferred<Unit>(); val running = CompletableDeferred<Unit>()
+            val old = launch { printer.stream(buildJsonObject {}) { oldStarted.complete(Unit) } }
+            withTimeout(3000) { oldStarted.await() }
+            val new = launch { printer.stream(buildJsonObject {}) { newStarted.complete(Unit); if (status(it) == "running") running.complete(Unit) } }
+            withTimeout(3000) { newStarted.await() }
+            old.cancelAndJoin()
+            message("""{"print":{"command":"push_status","gcode_state":"RUNNING"}}""")
+            withTimeout(3000) { running.await() }
+            new.cancel()
+        } finally { printer.stop() }
+    }
+
     @Test fun serviceCommandsProduceExpectedMqttPackets() = runBlocking<Unit> {
         val link = Link(report()); val printer = DirectPrinter(config, true, { link })
         try {

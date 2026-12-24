@@ -1086,7 +1086,8 @@ class DirectPrinter(
     override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
         ensureRunning()
         val changed = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        onReport = { changed.trySend(Unit) }
+        val report: () -> Unit = { changed.trySend(Unit) }
+        onReport = report
         changed.trySend(Unit)
         try {
             while (true) {
@@ -1098,7 +1099,7 @@ class DirectPrinter(
                 onEvent(buildJsonObject { putJsonObject("a") { ents.forEach { (_, e) -> put(e.id, buildJsonObject { put("s", e.state); put("a", e.attrs) }) } } })
                 delay(300) // at most ~3 updates a second
             }
-        } finally { onReport = null }
+        } finally { if (onReport === report) onReport = null } // a stream that ends late must not silence the one that replaced it
     }
 
     private fun publish(cmd: JsonObject) {
