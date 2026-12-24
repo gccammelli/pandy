@@ -11,6 +11,7 @@ import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttCallback
 import org.eclipse.paho.client.mqttv3.MqttClient
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions
+import org.eclipse.paho.client.mqttv3.MqttException
 import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import java.io.ByteArrayInputStream
@@ -24,12 +25,13 @@ import java.security.KeyStore
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
-import kotlin.coroutines.resume
+import kotlin.concurrent.thread
 
 /**
  * TLS to a Bambu printer: its certificate must chain to one of Bambu's device CAs (bundled, from the Home Assistant
@@ -84,8 +86,15 @@ internal class PahoLink(
     private val c: LanConfig,
     private val socketFactory: suspend (String) -> SSLSocketFactory = BambuTls::factory,
     private val port: Int = 8883,
+    private val publishWaitMs: Long = 5000,
+    private val setupWaitMs: Long = 20_000, // connecting alone may take 10 s
 ) : LanLink {
-    private var client: MqttClient? = null
+    @Volatile private var client: MqttClient? = null
+    private enum class Stage { SETTING_UP, OPEN, ENDED }
+    /** Commands are taken while OPEN: from when the connection is set up until it first fails, even if its socket lives on for a moment. */
+    private val stage = AtomicReference(Stage.SETTING_UP)
+    /** Ends the running connection: null when it was closed, or why it failed. */
+    @Volatile private var end: (ApiException?) -> Unit = {}
 
     override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
         val factory = socketFactory(c.serial)
@@ -93,12 +102,19 @@ internal class PahoLink(
             val cl = MqttClient("ssl://${c.ip}:$port", "pandy-${System.currentTimeMillis()}", MemoryPersistence())
             client = cl
             suspendCancellableCoroutine { cont ->
+                // The connection can drop while it is still being set up: only the first of the two reports counts.
+                val finish = { why: ApiException? ->
+                    if (stage.getAndSet(Stage.ENDED) != Stage.ENDED) cont.resumeWith(if (why == null) Result.success(Unit) else Result.failure(why))
+                }
+                end = finish
                 cl.setCallback(object : MqttCallback {
-                    override fun connectionLost(cause: Throwable?) { if (cont.isActive) cont.resume(Unit) }
+                    override fun connectionLost(cause: Throwable?) { finish(null) }
                     override fun messageArrived(topic: String?, message: MqttMessage) { onMessage(String(message.payload)) }
                     override fun deliveryComplete(token: IMqttDeliveryToken?) {}
                 })
                 try {
+                    // Without a limit, Paho waits forever for a printer that doesn't answer, or that closes the connection during a send.
+                    cl.timeToWait = setupWaitMs
                     cl.connect(MqttConnectOptions().apply {
                         userName = "bblp"; password = c.code.toCharArray()
                         socketFactory = factory
@@ -107,24 +123,40 @@ internal class PahoLink(
                         isAutomaticReconnect = false
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
-                    onConnected()
+                    cl.timeToWait = publishWaitMs
+                    if (stage.compareAndSet(Stage.SETTING_UP, Stage.OPEN)) onConnected() // unless it dropped just now
                 } catch (e: Exception) {
-                    cont.resumeWith(Result.failure(ApiException(when ((e as? org.eclipse.paho.client.mqttv3.MqttException)?.reasonCode) {
+                    finish(ApiException(when ((e as? MqttException)?.reasonCode) {
                         4, 5 -> "The printer refused the access code"
                         else -> e.cause?.message ?: e.message ?: "Couldn't connect to the printer"
-                    })))
+                    }))
                 }
-                cont.invokeOnCancellation { runCatching { cl.disconnectForcibly(500, 500) } }
+                // Nothing is closed on cancellation: that would run on, and hold up, the thread that cancels (a screen's). The caller closes.
             }
         }
     }
 
     override fun publish(payload: String) {
-        val cl = client?.takeIf { it.isConnected } ?: throw ApiException("Not connected to the printer")
-        cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
+        val cl = client?.takeIf { stage.get() == Stage.OPEN && it.isConnected } ?: throw ApiException("Not connected to the printer")
+        try {
+            cl.publish("device/${c.serial}/request", MqttMessage(payload.toByteArray()).apply { qos = 0 })
+        } catch (e: MqttException) {
+            // It may have arrived all the same, so it is never sent again on its own: a repeated command could act twice.
+            val why = ApiException("The connection to the printer dropped while sending. Check what the printer did before trying again.")
+            end(why) // nor is a connection in an unknown state used any further
+            throw why
+        }
     }
 
-    override fun close() { runCatching { client?.disconnectForcibly(200, 200); client?.close() } }
+    override fun close() = closeWithin(3000) { runCatching { client?.disconnectForcibly(200, 200) }; client?.close() }
+
+    /**
+     * Closing normally takes a second at most. But closing TLS waits for a send that is stuck on a printer that went silent,
+     * and nothing from outside can end that send: then the closing is left to its own thread, so reconnecting goes on.
+     */
+    private fun closeWithin(ms: Long, block: () -> Unit) {
+        runCatching { thread(isDaemon = true, name = "pandy-lan-close $port") { runCatching(block) }.join(ms) }
+    }
 }
 
 /** P1/A1 camera: TLS on port 6000, an 80-byte login, then frames of a 16-byte header (size, little-endian) and a JPEG. */
