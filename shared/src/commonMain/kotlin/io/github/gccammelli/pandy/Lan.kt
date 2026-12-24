@@ -1021,9 +1021,10 @@ class DirectPrinter(
 
     /**
      * One try at a connection, by the loop [owner]. Its callbacks can come late and on other threads, when it was stopped and
-     * another one runs: so they change only this, and the printer's state only while this is [current].
+     * another one runs: so they change only this, and the printer's state only while this is [current]. [knownBefore]: an
+     * earlier attempt of the same loop was [ready], so the printer's parts are known.
      */
-    private class Attempt(val link: LanLink, val owner: Job) {
+    private class Attempt(val link: LanLink, val owner: Job, val knownBefore: Boolean) {
         /** The link takes commands. */
         @kotlin.concurrent.Volatile var setUp = false
         /** A status report came, perhaps while the link was still being set up. */
@@ -1032,11 +1033,12 @@ class DirectPrinter(
         /** True once it is [ready], false when it ended without, or why it failed: always answered, for whoever waits for it. */
         val answer = CompletableDeferred<Boolean>()
     }
+    /** The attempt whose connection is used; null between attempts. */
     private val current = MutableStateFlow<Attempt?>(null)
+    /** The newest attempt, also after it ended: one that fails at once would be gone from [current] before a waiter sees it. */
+    private val latest = MutableStateFlow<Attempt?>(null)
     private val link get() = current.value?.link
     private val running = MutableStateFlow<Job?>(null)
-    /** Some connection has been [Attempt.ready]: the printer's parts are known. */
-    @kotlin.concurrent.Volatile private var known = false
     private var onReport: (() -> Unit)? = null
 
     private fun ensureRunning() {
@@ -1049,10 +1051,12 @@ class DirectPrinter(
 
     private suspend fun keepConnected(me: Job) {
         var wait = 1_000L
+        var known = false
         while (true) { // until stopped: the delays below end it then
             val l = linkFactory(config)
-            val attempt = Attempt(l, me)
+            val attempt = Attempt(l, me, known)
             while (!current.compareAndSet(null, attempt)) delay(10) // a loop that was just stopped is leaving
+            latest.value = attempt
             try {
                 l.run(onConnected = {
                     if (current.value === attempt) {
@@ -1080,13 +1084,14 @@ class DirectPrinter(
                 end(attempt) // before closing, which can take seconds: it takes no commands any more
                 l.close(); onReport?.invoke()
             }
+            known = known || attempt.ready
             delay(wait)
             wait = (wait * 2).coerceAtMost(30_000L)
         }
     }
 
     /** Called when either half of [Attempt.ready] comes true, on whichever thread: the later call sees both. */
-    private fun signal(attempt: Attempt) { if (attempt.ready) { known = true; attempt.answer.complete(true) } }
+    private fun signal(attempt: Attempt) { if (attempt.ready) attempt.answer.complete(true) }
 
     /** [attempt] takes no more commands, and whoever still waits for it turns to the next one. */
     private fun end(attempt: Attempt) { current.compareAndSet(attempt, null); attempt.answer.complete(false) }
@@ -1113,9 +1118,19 @@ class DirectPrinter(
 
     /** Waits (up to 15 s) for a report from the current connection, or the next one, so the registry lists the AMS and spools it has. */
     private suspend fun awaitFirst() {
+        val newest = latest.value?.takeIf { it.owner === running.value }
         // Without Home Assistant to turn to, what is known is shown while it reconnects, as offline.
-        if (!strict && known) return
-        try { withTimeout(15_000) { while (!current.filterNotNull().first().answer.await()) Unit } }
+        if (!strict && newest?.knownBefore == true) return
+        // One that has failed already says nothing new: the next one is on its way.
+        var seen = newest?.takeIf { it.answer.isCancelled }
+        try {
+            withTimeout(15_000) {
+                do {
+                    val attempt = latest.filterNotNull().first { it !== seen && it.owner === running.value }
+                    seen = attempt // stopped, or dropped before it reported: on to the next one
+                } while (!attempt.answer.await())
+            }
+        }
         catch (e: Exception) {
             currentCoroutineContext().ensureActive() // whoever asked has left: that says nothing about the printer
             if (strict || e.message?.contains("access code") == true) throw ApiException("Couldn't reach the printer at ${config.ip}: ${e.message ?: "no answer"}. Check its IP address and access code, and that LAN mode (with Developer Mode) is on.")
