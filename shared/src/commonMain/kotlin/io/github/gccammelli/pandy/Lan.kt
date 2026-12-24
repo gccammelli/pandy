@@ -1160,7 +1160,7 @@ class DirectPrinter(
         val before = told.value; val connected = ready // from here on, whatever it reports is new
         ensureRunning()
         withTimeoutOrNull(statusMs) {
-            awaitReady(latest.value?.takeIf { it.answer.isCompleted && it !== current.value }) // one that has failed or dropped: the next one is on its way
+            awaitReady(latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value }) // one that has failed or dropped: the next one is on its way
             // A connection made since then has asked by itself, and asking a P1 twice in a row can slow it down.
             // Sent aside, as a stalled connection can hold the sending thread for longer than this waits.
             if (connected) scope.async { publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }) }.await()

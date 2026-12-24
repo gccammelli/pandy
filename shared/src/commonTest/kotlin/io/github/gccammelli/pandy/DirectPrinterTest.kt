@@ -270,6 +270,19 @@ class DirectPrinterTest {
         } finally { printer.stop() }
     }
 
+    /** A failed connection says so just before it stops being the current one: many tries, as that moment is short. */
+    @Test fun anOldFailureIsNotReportedAgain() = runBlocking<Unit> {
+        val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
+        List(200) {
+            var links = 0
+            DirectPrinter(config, true, { if (links++ > 0) Answering(idle) else Link(idle, "no route") })
+        }.map { printer ->
+            async(Dispatchers.Default) {
+                try { if (runCatching { printer.freshStatus() }.isFailure) printer.freshStatus() } finally { printer.stop() }
+            }
+        }.awaitAll()
+    }
+
     @Test fun aFreshStatusWaitsForTheNextConnectionWhenTheLastOneDropped() = runBlocking<Unit> {
         val idle = """{"print":{"command":"push_status","gcode_state":"IDLE"}}"""
         val link = Answering(idle); val drop = CompletableDeferred<Unit>(); val dropped = CompletableDeferred<Unit>(); var links = 0
