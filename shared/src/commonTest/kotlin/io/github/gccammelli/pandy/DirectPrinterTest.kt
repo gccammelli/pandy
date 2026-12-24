@@ -204,7 +204,7 @@ class DirectPrinterTest {
     @Test fun aStreamThatEndsLateDoesNotSilenceTheOneThatReplacedIt() = runBlocking<Unit> {
         var message: (String) -> Unit = {}
         val printer = DirectPrinter(config, true, { object : LanLink {
-            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { message = onMessage; onMessage("""{"print":{"command":"push_status","gcode_state":"IDLE"}}"""); awaitCancellation() }
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { message = onMessage; onConnected(); onMessage("""{"print":{"command":"push_status","gcode_state":"IDLE"}}"""); awaitCancellation() }
             override fun publish(payload: String) = Unit
             override fun close() = Unit
         } })
