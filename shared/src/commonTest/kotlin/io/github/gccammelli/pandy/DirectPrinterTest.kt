@@ -378,6 +378,33 @@ class DirectPrinterTest {
             assertFalse(waiting.await().toString().contains("AMS"), "the old connection's AMS")
         }
 
+    /** Home Assistant would be used for a minute if this looked like the printer's failure. */
+    @Test fun leavingWhileWaitingForTheFirstReportIsNotThePrintersFailure() = runBlocking<Unit> {
+        val b = Link2(); val printer = DirectPrinter(config, true, { b }); val seen = CompletableDeferred<Throwable>()
+        try {
+            val waiting = launch(Dispatchers.Default) { try { registry(printer) } catch (e: Throwable) { seen.complete(e); throw e } }
+            withTimeout(3000) { b.connected.await() }; delay(50)
+            waiting.cancel()
+            assertIs<CancellationException>(withTimeout(3000) { seen.await() })
+        } finally { printer.stop() }
+    }
+
+    @Test fun commandsAreRefusedWhileTheLinkIsBeingSetUpWhateverTheLinkDoes() = runBlocking<Unit> {
+        val runs = CompletableDeferred<Unit>(); val sent = kotlinx.coroutines.flow.MutableStateFlow(0)
+        val printer = DirectPrinter(config, false, { object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { runs.complete(Unit); awaitCancellation() }
+            override fun publish(payload: String) { sent.update { it + 1 } } // as on iOS, whose link takes them at once
+            override fun close() = Unit
+        } })
+        try {
+            val asked = launch(Dispatchers.Default) { registry(printer) }
+            withTimeout(3000) { runs.await() }
+            assertEquals("Not connected to the printer", assertFailsWith<ApiException> { printer.post("/api/services/light/turn_on", "{}") }.message)
+            assertEquals(0, sent.value)
+            asked.cancel()
+        } finally { printer.stop() }
+    }
+
     @Test fun aNewAttemptWaitsForAStoppedOneThatIsStillLeaving() = runBlocking<Unit> {
         val making = CompletableDeferred<Unit>(); val stopped = CompletableDeferred<Unit>()
         val aRuns = CompletableDeferred<Unit>(); val aLeaves = CompletableDeferred<Unit>(); val bMade = CompletableDeferred<Unit>()

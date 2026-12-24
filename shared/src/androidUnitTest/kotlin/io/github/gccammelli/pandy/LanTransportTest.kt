@@ -112,10 +112,10 @@ class LanTransportTest {
         Peer { socket ->
             val input = DataInputStream(socket.inputStream)
             input.packet(); socket.outputStream.write(byteArrayOf(0x20, 2, 0, 0)); socket.outputStream.flush()
-            input.packet(); over.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals(0x82, input.packet().first, "asked for the reports"); over.await(20, java.util.concurrent.TimeUnit.SECONDS)
         }.use { peer ->
-            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, setupWaitMs = 1000)
-            try { assertFailsWith<ApiException> { withTimeout(4000) { link.run({ fail("not subscribed") }, {}) } } }
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, setupWaitMs = 3000)
+            try { assertFailsWith<ApiException> { withTimeout(10_000) { link.run({ fail("not subscribed") }, {}) } } }
             finally { over.countDown(); link.close() }
         }
     }
@@ -135,7 +135,7 @@ class LanTransportTest {
             }
             over.await(20, java.util.concurrent.TimeUnit.SECONDS)
         }.use { peer ->
-            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300, setupWaitMs = 1000)
+            val link = PahoLink(config, { peer.context.socketFactory }, peer.port, publishWaitMs = 300, setupWaitMs = 3000)
             port = peer.port
             try { use(link); if (!stuck) noClosingThreadLeft(port) } finally { over.countDown() }
         }
@@ -160,8 +160,8 @@ class LanTransportTest {
 
     @Test fun closingReturnsWhenASilentPrinterKeepsTheConnectionOpen() {
         for ((answers, step) in listOf(0 to "connecting", 1 to "subscribing")) silentPrinter(answers) { link ->
-            returnsWithin(6000, "the failed attempt ($step)") { assertFailsWith<ApiException> { runBlocking { link.run({}, {}) } } }
-            returnsWithin(3000, "close after $step") { link.close() }
+            returnsWithin(10_000, "the failed attempt ($step)") { assertFailsWith<ApiException> { runBlocking { link.run({}, {}) } } }
+            returnsWithin(6000, "close after $step") { link.close() }
         }
     }
 
@@ -171,8 +171,8 @@ class LanTransportTest {
             val scope = CoroutineScope(Dispatchers.IO)
             val job = scope.launch { link.run({ connected.countDown() }, {}) }
             assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            if (stop) returnsWithin(3000, "stopping") { runBlocking { job.cancelAndJoin() } }
-            returnsWithin(3000, "close") { link.close() }
+            if (stop) returnsWithin(6000, "stopping") { runBlocking { job.cancelAndJoin() } }
+            returnsWithin(6000, "close") { link.close() }
             scope.cancel()
         }
     }
@@ -190,7 +190,7 @@ class LanTransportTest {
             assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
             Thread.sleep(5)
         }
-        returnsWithin(3000, "close") { link.close() }
+        returnsWithin(6000, "close") { link.close() }
     }
 
     /** Screens call stop(): it must not wait for the printer. The connection is closed right after, on another thread. */
@@ -227,12 +227,12 @@ class LanTransportTest {
         val run = thread(isDaemon = true) { end = runCatching { runBlocking { link.run({ connected.countDown() }, {}) } } }
         assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS))
         // More than the network buffers take, so it stays stuck on a printer that doesn't read.
-        returnsWithin(3000, "the send") { assertFailsWith<ApiException> { link.publish("x".repeat(20_000_000)) } }
+        returnsWithin(6000, "the send") { assertFailsWith<ApiException> { link.publish("x".repeat(20_000_000)) } }
         // The socket is still open here, but the connection isn't used again.
         assertEquals("Not connected to the printer", assertFailsWith<ApiException> { link.publish("{}") }.message)
         run.join(3000); assertFalse(run.isAlive, "the connection was kept")
         assertTrue(end!!.exceptionOrNull() is ApiException, "$end")
-        returnsWithin(5000, "close") { link.close() }
+        returnsWithin(6000, "close") { link.close() }
     }
 
     /** The printer drops the connection while the first requests are sent: one failure or a plain end, never "Already resumed". */

@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
@@ -1040,7 +1041,9 @@ class DirectPrinter(
         val before = running.value
         if (before?.isCompleted == false) return
         val job = scope.launch(start = CoroutineStart.LAZY) { keepConnected(currentCoroutineContext().job) }
-        if (running.compareAndSet(before, job)) job.start() else job.cancel() // someone else just started one
+        if (!running.compareAndSet(before, job)) { job.cancel(); return } // someone else just started one
+        if (firstReport.isCompleted) firstReport = CompletableDeferred() // by a stopped attempt's last report
+        job.start()
     }
 
     private suspend fun keepConnected(me: Job) {
@@ -1083,7 +1086,7 @@ class DirectPrinter(
     }
 
     /** Called for the current attempt when either half of [Attempt.ready] comes true, on whichever thread: the later call sees both. */
-    private fun signal(attempt: Attempt) { if (attempt.ready) firstReport.complete(Unit) }
+    private fun signal(attempt: Attempt) { if (attempt.ready && current.value === attempt) firstReport.complete(Unit) }
 
     fun stop() {
         val job = running.getAndUpdate { null }
@@ -1110,6 +1113,7 @@ class DirectPrinter(
     private suspend fun awaitFirst() {
         try { withTimeout(15_000) { firstReport.await() } }
         catch (e: Exception) {
+            currentCoroutineContext().ensureActive() // whoever asked has left: that says nothing about the printer
             if (strict || e.message?.contains("access code") == true) throw ApiException("Couldn't reach the printer at ${config.ip}: ${e.message ?: "no answer"}. Check its IP address and access code, and that LAN mode (with Developer Mode) is on.")
         }
         if (strict && link == null) throw ApiException("The direct printer connection is unavailable")
@@ -1134,7 +1138,7 @@ class DirectPrinter(
     }
 
     private fun publish(cmd: JsonObject) {
-        val l = link ?: throw ApiException("Not connected to the printer")
+        val l = current.value?.takeIf { it.setUp }?.link ?: throw ApiException("Not connected to the printer")
         l.publish(cmd.toString())
     }
 

@@ -124,8 +124,7 @@ internal class PahoLink(
                     })
                     cl.subscribe("device/${c.serial}/report", 0)
                     cl.timeToWait = publishWaitMs
-                    stage.compareAndSet(Stage.SETTING_UP, Stage.OPEN) // unless it dropped just now
-                    onConnected()
+                    if (stage.compareAndSet(Stage.SETTING_UP, Stage.OPEN)) onConnected() // unless it dropped just now
                 } catch (e: Exception) {
                     finish(ApiException(when ((e as? MqttException)?.reasonCode) {
                         4, 5 -> "The printer refused the access code"
