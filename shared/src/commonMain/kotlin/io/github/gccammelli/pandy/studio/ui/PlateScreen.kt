@@ -102,7 +102,6 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
             StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
             when (state) {
-                is SliceState.Running -> SlicingCard(state, Modifier.align(Alignment.Center)) { studio.cancel() }
                 is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.align(Alignment.TopCenter).padding(12.dp)) {
                     // The plugin is too old for this slice: the update is right here.
                     UpdateSlicer(state.message, onClose = { studio.state = SliceState.Idle })
@@ -119,6 +118,8 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             }
         }
     }
+    // Over the whole screen: on a small phone held sideways the 3D view has no room for it, and Cancel is the only way out.
+    if (state is SliceState.Running) Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) { SlicingCard(state, Modifier) { studio.cancel() } }
     when (sheet) {
         "printer" -> PrinterSheet(studio) { sheet = null }
         "nozzle" -> NozzleSheet(studio) { sheet = null }
@@ -269,8 +270,8 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Scale", 13.sp, C.Sub, modifier = Modifier.width(48.dp))
             val pct = o.scale.x * 100f
-            Slider(pct, { v -> val k = v / 100f; o.scale = Vec3(k, k, k); scene.touch() }, Modifier.weight(1f), valueRange = 10f..400f,
-                onValueChangeFinished = { studio.invalidate() }, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track))
+            Slider(pct, { v -> val k = v / 100f; o.scale = Vec3(k, k, k); changed() }, Modifier.weight(1f), valueRange = 10f..400f,
+                colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track))
             T("${pct.toInt()}%", 13.sp, modifier = Modifier.width(44.dp))
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {

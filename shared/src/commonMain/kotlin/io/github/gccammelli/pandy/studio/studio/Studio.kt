@@ -647,6 +647,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                     refusal[1] = line
                     progressOf(line)?.let { (status, p) -> state = SliceState.Running(status, p) }
                 }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                // The platform's own time limit, which stops the slicer too: not the user's Cancel, so it must not leave the plate locked.
+                state = SliceState.Failed("Slicing took too long and was stopped.")
+                return@launch
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -663,12 +667,17 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 return@launch
             }
             state = SliceState.Running("Loading preview", 1f)
-            val (model, warnings, sliced) = withContext(Dispatchers.Default) {
+            val (model, warnings, sliced) = try { withContext(Dispatchers.Default) {
                 val files = Zip.read(run.sliced!!)
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
+            } } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state = SliceState.Failed("Couldn't read the sliced plate: ${e.message ?: e}")
+                return@launch
             }
             // What the file tells the printer, not what was asked: a plugin that dropped the types would slice for Standard.
             val flow = sliced?.takeIf { t -> t.any { it != io.github.gccammelli.pandy.STANDARD_FLOW } }

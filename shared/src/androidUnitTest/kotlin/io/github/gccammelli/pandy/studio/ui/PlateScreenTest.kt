@@ -327,6 +327,24 @@ class PlateScreenTest {
         compose.runOnIdle { assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
     }
 
+    @Test fun scalingAnObjectAfterSlicingDropsTheOldResultBeforeTheFingerLifts() {
+        cube(); sliced(); show()
+        text("Prepare").performClick()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(width / 4f, 0f)) }
+        compose.runOnIdle { assertTrue(scene.objects.single().scale.x > 1f); assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun slicingCanBeCancelledOnASmallPhoneHeldSideways() {
+        cube(); show()
+        studio.state = SliceState.Running("Generating walls", .4f)
+        text("Slicing").assertIsDisplayed()
+        evidence("plate-locked-sideways")
+        val cancel = text("Cancel").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
+        text("Cancel").performClick()
+        compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
+    }
+
     @Test fun aNoticeFromOpeningFilesCanBeDismissed() {
         cube(); StudioSession.notice = "Couldn't open broken.stl: bad file"
         show()
