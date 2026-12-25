@@ -1,5 +1,5 @@
 Studio: printer and nozzles are separate settings. The plate is locked while slicing, and moving an object afterwards drops the old result.
 
-MakerWorld prints: Pandy can show the slicer's warnings and ask before printing. This needs the next slicer version. A printer connected directly must say what it is doing before a phone-sliced print starts; not tried on P1 or A1.
+MakerWorld prints: Pandy can show the slicer's warnings and ask before printing. This needs Pandy Slicer 1.6.0, or the next phone add-on. A printer connected directly must say what it is doing before a phone-sliced print starts; not tried on P1 or A1.
 
 Direct printer: a dropped connection no longer hangs a command.
