@@ -2,13 +2,18 @@ package io.github.gccammelli.pandy
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -21,7 +26,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** [live]: the websocket stream is up; false while (re)connecting, with the last [error]. */
-data class UiState(val on: Boolean = false, val printers: List<Printer>? = null, val live: Boolean = false, val error: String? = null)
+data class UiState(val on: Boolean = false, val printers: List<Printer>? = null, val live: Boolean = false, val error: String? = null,
+                   /** Goes up with every [Repo.refresh], so that a change worked out before it can't be stored after it. */
+                   val round: Int = 0)
 
 /** The longest name Pandy keeps for a printer. */
 const val MAX_PRINTER_NAME = 40
@@ -44,7 +51,7 @@ object Repo {
     /** The printer's own files, for the file manager: in direct mode and in the demo. */
     val files: PrinterFiles? get() = if (demo) ha as? PrinterFiles else directBackend
     val state = MutableStateFlow(UiState())
-    private var liveJob: Job? = null
+    private val liveJob = MutableStateFlow<Job?>(null)
     /** Shows print alerts; null where the platform can't (iOS). */
     var notifier: Notifier? = null
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
@@ -334,46 +341,56 @@ object Repo {
      * [start] when it comes to the foreground and [stop] when it leaves.
      */
     fun start() {
-        if (liveJob?.isActive == true) return
         val b = ha ?: return
-        liveJob = scope.launch(Dispatchers.Default) {
-            var wait = 1_000L
-            while (isActive) {
-                try {
-                    val infos = b.printers()
-                    val states = mutableMapOf<String, Entity>()
-                    val ids = infos.flatMap { Printer(it, emptyMap()).entityIds }
-                    b.stream(buildJsonObject {
-                        put("type", "subscribe_entities")
-                        put("entity_ids", JsonArray(ids.map { JsonPrimitive(it) }))
-                    }) { ev ->
-                        applyEntityEvent(states, ev)
-                        val snapshot = states.toMap()
-                        val before = state.value.printers
-                        // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
-                        // by the name read before it (a rename changes the state, so this update retries and rereads it).
-                        var now: List<Printer> = emptyList()
-                        state.update {
-                            now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
-                            it.copy(printers = now, live = true, error = null)
-                        }
-                        alert(before, now)
-                        wait = 1_000L
+        while (true) { // two callers at once (the app coming to the foreground during a refresh) must not leave two streams
+            val before = liveJob.value
+            if (before?.isCompleted == false && !before.isCancelled) return
+            val job = live(b)
+            if (liveJob.compareAndSet(before, job)) { job.start(); return }
+            job.cancel()
+        }
+    }
+
+    private fun live(b: HaBackend) = scope.launch(Dispatchers.Default, CoroutineStart.LAZY) {
+        val me = currentCoroutineContext().job
+        /** Changes the state while this is the live stream: one that was replaced can still be busy with an event. */
+        fun update(change: (UiState) -> UiState) = state.update { if (liveJob.value === me) change(it) else it }
+        var wait = 1_000L
+        while (isActive) {
+            try {
+                val infos = b.printers()
+                val states = mutableMapOf<String, Entity>()
+                val ids = infos.flatMap { Printer(it, emptyMap()).entityIds }
+                b.stream(buildJsonObject {
+                    put("type", "subscribe_entities")
+                    put("entity_ids", JsonArray(ids.map { JsonPrimitive(it) }))
+                }) { ev ->
+                    applyEntityEvent(states, ev)
+                    val snapshot = states.toMap()
+                    val before = state.value.printers
+                    // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
+                    // by the name read before it (a rename changes the state, so this update retries and rereads it).
+                    var now: List<Printer> = emptyList()
+                    update {
+                        now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
+                        it.copy(printers = now, live = true, error = null)
                     }
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: AuthException) {
-                    AppLog.log("ERROR", "connection", "Authentication failed")
-                    state.update { it.copy(live = false, error = e.message) }
-                    return@launch // a new token is needed; retrying won't help
-                } catch (e: Exception) {
-                    AppLog.log("ERROR", "connection", "Connection failed; retrying")
-                    state.update { it.copy(live = false, error = e.message ?: e.toString()) }
+                    alert(before, now)
+                    wait = 1_000L
                 }
-                state.update { it.copy(live = false) }
-                delay(wait)
-                wait = (wait * 2).coerceAtMost(30_000L)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: AuthException) {
+                AppLog.log("ERROR", "connection", "Authentication failed")
+                update { it.copy(live = false, error = e.message) }
+                return@launch // a new token is needed; retrying won't help
+            } catch (e: Exception) {
+                AppLog.log("ERROR", "connection", "Connection failed; retrying")
+                update { it.copy(live = false, error = e.message ?: e.toString()) }
             }
+            update { it.copy(live = false) }
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(30_000L)
         }
     }
 
@@ -390,9 +407,18 @@ object Repo {
         return p.button(action, err)
     }
 
-    fun stop() { liveJob?.cancel(); liveJob = null }
+    fun stop() { liveJob.getAndUpdate { null }?.cancel() }
 
     fun restart() { stop(); start() }
+
+    /** Reads the printers anew, so that [state] holds what they are doing now and nothing from before; throws when it can't. */
+    suspend fun refresh() {
+        ha?.freshStatus()
+        stop() // from here on, the old stream can't change the state
+        state.update { it.copy(live = false, round = it.round + 1) }
+        restart() // not start(): a stream that someone started just now may have reported before the line above
+        state.first { it.live }
+    }
 
     // ---------- Actions ----------
 

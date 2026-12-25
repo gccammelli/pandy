@@ -94,6 +94,95 @@ class RepositoryCoverageTest {
         } finally { Repo.logout() }
     }
 
+    @Test fun startingFromTwoPlacesAtOnceLeavesOneStream() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant(); val open = java.util.concurrent.atomic.AtomicInteger()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) { open.incrementAndGet(); try { awaitCancellation() } finally { open.decrementAndGet() } }
+        })
+        try {
+            repeat(200) {
+                val go = java.util.concurrent.CyclicBarrier(3)
+                List(3) { launch(Dispatchers.IO) { go.await(); Repo.start() } }.joinAll()
+                withTimeout(5000) { while (open.get() == 0) yield() }
+                Repo.stop()
+                withTimeout(5000) { while (open.get() != 0) yield() } // a stream nobody holds would stay open
+            }
+        } finally { Repo.logout() }
+    }
+
+    @Test fun aStreamThatWasStoppedDoesNotChangeTheStateAnyMore() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant()
+        val event = CompletableDeferred<(JsonObject) -> Unit>(); val streams = java.util.concurrent.atomic.AtomicInteger()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                if (streams.incrementAndGet() == 1) { onEvent(buildJsonObject {}); event.complete(onEvent) }
+                awaitCancellation() // the second one never hears from the printer
+            }
+        })
+        try {
+            Repo.start()
+            val late = withTimeout(5000) { event.await() }
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            late(buildJsonObject {}) // it was still busy with this event
+            delay(100)
+            assertFalse(Repo.state.value.live); assertTrue(refresh.isActive)
+            refresh.cancelAndJoin()
+        } finally { Repo.logout() }
+    }
+
+    @Test fun leavingWhileThePrinterIsReadAnewKeepsTheLiveUpdates() = runBlocking<Unit> {
+        boot(emptyMap())
+        val demo = FakeHomeAssistant(); val quiet = java.util.concurrent.atomic.AtomicBoolean(); val streams = java.util.concurrent.atomic.AtomicInteger()
+        val ready = CompletableDeferred<Unit>()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                streams.incrementAndGet()
+                if (quiet.get()) ready.await()
+                demo.stream(subscribe, onEvent)
+            }
+        })
+        try {
+            Repo.start()
+            withTimeout(5000) { Repo.state.first { it.live } }
+            quiet.set(true)
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            refresh.cancelAndJoin() // left before the printer reported
+            ready.complete(Unit)
+            withTimeout(5000) { Repo.state.first { it.live } }
+        } finally { ready.complete(Unit); Repo.logout() }
+    }
+
+    @Test fun aStreamHeldUpInTheMiddleOfItsFirstEventDoesNotReportForTheNextOne() = runBlocking<Unit> {
+        boot(emptyMap())
+        val inside = CompletableDeferred<Unit>(); val release = java.util.concurrent.CountDownLatch(1); val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val real = storeField.get(Repo) as PlatformStorage
+        storeField.set(Repo, PlatformStorage(object : KeyValue by real.settings {
+            // Each event reads the printer's name in the middle of changing the state.
+            override fun getString(key: String): String? { if (key.startsWith("printer_name_") && first.getAndSet(false)) { inside.complete(Unit); release.await() }; return real.settings.getString(key) }
+        }, real.secrets, real.files))
+        val demo = FakeHomeAssistant(); val streams = java.util.concurrent.atomic.AtomicInteger()
+        backend(object : HaBackend by demo {
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                if (streams.incrementAndGet() == 1) onEvent(buildJsonObject {})
+                awaitCancellation() // the second one never hears from the printer
+            }
+        })
+        try {
+            Repo.start()
+            withTimeout(5000) { inside.await() } // connecting: not live yet
+            val refresh = launch(Dispatchers.Default) { Repo.refresh() }
+            withTimeout(5000) { while (streams.get() < 2) delay(5) }
+            release.countDown()
+            delay(300)
+            assertFalse(Repo.state.value.live, "the old stream's event passed for the new one's"); assertTrue(refresh.isActive)
+            refresh.cancelAndJoin()
+        } finally { release.countDown(); Repo.logout() }
+    }
+
     @Test fun anAuthenticationFailureStopsRetrying() = runBlocking {
         boot(emptyMap())
         var attempts = 0

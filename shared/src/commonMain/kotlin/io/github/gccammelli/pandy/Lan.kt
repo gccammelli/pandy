@@ -6,10 +6,12 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
@@ -18,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -125,8 +128,10 @@ fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + n
  * stopped sending go. Anything else is a delta that names only what changed: its units and their trays merge by id.
  */
 fun mergeReport(old: JsonObject, msg: JsonObject, h3c: Boolean = false): JsonObject {
-    val merged = deepMerge(old, msg)
-    val print = msg.o("print") ?: return merged
+    // An empty or odd state says nothing: the last known one stays, rather than passing for "idle".
+    val said = msg.o("print")?.takeIf { "gcode_state" in it && it.jobState() == null }?.let { JsonObject(msg + ("print" to JsonObject(it - "gcode_state"))) } ?: msg
+    val merged = deepMerge(old, said)
+    val print = said.o("print") ?: return merged
     if (print.str("command") == "push_status" && (print.int("msg") ?: 0) == 0) return merged
     // Tool ids change when picked up. Keep deltas keyed by the physical address.
     val previous = old.o("print") ?: return merged
@@ -192,6 +197,8 @@ private fun mergeById(old: JsonArray, new: JsonArray, key: String = "id", merge:
 }
 
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.contentOrNull
+/** What a report says the printer is doing; null when it doesn't say, also as an empty, null or odd value. */
+private fun JsonObject.jobState() = (this["gcode_state"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.ifBlank { null }
 private fun JsonObject.int(k: String) = str(k)?.toDoubleOrNull()?.toInt()
 private fun JsonObject.dbl(k: String) = str(k)?.toDoubleOrNull()
 private fun JsonElement?.flagValue(): Boolean? = (this as? JsonPrimitive)?.contentOrNull?.let {
@@ -747,6 +754,8 @@ class DirectPrinter(
     /** Wait between looks for a job's picture that was not found. */
     private val jobRetryMs: Long = 30_000,
     private val meshReadMs: Long = 60_000,
+    /** How long the printer has to say what it is doing when asked. */
+    private val statusMs: Long = 15_000,
 ) : HaBackend, PrinterFiles {
     override val base = "lan://${config.ip}"
     private var report = JsonObject(emptyMap())
@@ -856,7 +865,7 @@ class DirectPrinter(
                 UploadRootCache.get(config.serial)?.let { listings.remove(it) }
             }
             jobLoading = null
-            onReport?.invoke()
+            onReport.value?.invoke()
         }
     }
 
@@ -1030,6 +1039,8 @@ class DirectPrinter(
         @kotlin.concurrent.Volatile var setUp = false
         /** A status report came, perhaps while the link was still being set up. */
         @kotlin.concurrent.Volatile var heard = false
+        /** Counts its reports that say what the printer is doing; many only bring a temperature. */
+        val told = MutableStateFlow(0L)
         val ready get() = setUp && heard
         /** True once it is [ready], false when it ended without, or why it failed: always answered, for whoever waits for it. */
         val answer = CompletableDeferred<Boolean>()
@@ -1040,7 +1051,8 @@ class DirectPrinter(
     private val latest = MutableStateFlow<Attempt?>(null)
     private val link get() = current.value?.link
     private val running = MutableStateFlow<Job?>(null)
-    private var onReport: (() -> Unit)? = null
+    /** Wakes the live stream; replaced and cleared atomically, as an old stream can end while the next one starts. */
+    private val onReport = MutableStateFlow<(() -> Unit)?>(null)
 
     private fun ensureRunning() {
         val before = running.value
@@ -1073,8 +1085,10 @@ class DirectPrinter(
                     if (msg.o("print") == null && msg.o("info") == null) return@run
                     report = mergeReport(report, msg, config.model == "H3C")
                     lastReport = Clock.System.now().toEpochMilliseconds()
+                    // Counted before it makes the connection ready: whoever asks from then on must not take this report for a new one.
+                    if (msg.o("print")?.jobState() != null) attempt.told.update { it + 1 }
                     if (msg.o("print")?.str("command") == "push_status") { attempt.heard = true; signal(attempt); checkJob() }
-                    onReport?.invoke()
+                    onReport.value?.invoke()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e // stopped: whoever waits turns to the next start
@@ -1083,7 +1097,7 @@ class DirectPrinter(
                 attempt.answer.completeExceptionally(e)
             } finally {
                 end(attempt) // before closing, which can take seconds: it takes no commands any more
-                l.close(); onReport?.invoke()
+                l.close(); onReport.value?.invoke()
             }
             known = known || attempt.ready
             delay(wait)
@@ -1125,26 +1139,53 @@ class DirectPrinter(
         // With it, a printer that worked and dropped doesn't keep it waiting between attempts.
         if (newest?.knownBefore == true && link == null) throw ApiException("The direct printer connection is unavailable")
         // One that has failed already says nothing new: the next one is on its way.
-        var seen = newest?.takeIf { it.answer.isCancelled }
-        try {
-            withTimeout(15_000) {
-                do {
-                    val attempt = latest.filterNotNull().first { it !== seen && it.owner === running.value }
-                    seen = attempt // stopped, or dropped before it reported: on to the next one
-                } while (!attempt.answer.await())
-            }
-        }
+        val failed = newest?.takeIf { it.answer.isCancelled }
+        val answered = try { withTimeout(15_000) { awaitReady(failed) } }
         catch (e: Exception) {
             currentCoroutineContext().ensureActive() // whoever asked has left: that says nothing about the printer
             if (strict || e.message?.contains("access code") == true) throw ApiException("Couldn't reach the printer at ${config.ip}: ${e.message ?: "no answer"}. Check its IP address and access code, and that LAN mode (with Developer Mode) is on.")
+            null
         }
-        if (strict && link == null) throw ApiException("The direct printer connection is unavailable")
+        // Not just any connection: one that replaced it by now hasn't reported yet.
+        if (strict && current.value !== answered) throw ApiException("The direct printer connection is unavailable")
+    }
+
+    /** The first attempt newer than [seen] that is [Attempt.ready]; throws when one fails. */
+    private suspend fun awaitReady(seen: Attempt? = null): Attempt {
+        var last = seen
+        while (true) {
+            val attempt = latest.filterNotNull().first { it !== last && it.owner === running.value }
+            if (attempt.answer.await()) return attempt
+            last = attempt // stopped, or dropped before it reported: on to the next one
+        }
+    }
+
+    override suspend fun freshStatus() {
+        // From here on, whatever a connection reports is new, also from one that is still being set up. That one, and any made
+        // later, asks by itself, and asking a P1 twice in a row can slow it down.
+        val asked = current.value; val before = asked?.told?.value ?: 0
+        val again = asked?.setUp == true && (asked.heard || before > 0)
+        ensureRunning()
+        withTimeoutOrNull(statusMs) {
+            var last = latest.value?.takeIf { it.answer.isCancelled || it.answer.isCompleted && it !== current.value } // one that has failed or dropped: the next one is on its way
+            while (true) {
+                val attempt = awaitReady(last)
+                // Sent aside, as a stalled connection can hold the sending thread for longer than this waits. On Android a failed send
+                // ends the connection, and the next one is waited for; on iOS it doesn't, and the time limit decides.
+                if (again && attempt === asked) scope.async { attempt.link.publish(buildJsonObject { putJsonObject("pushing") { put("sequence_id", "0"); put("command", "pushall") } }.toString()) }
+                val from = if (attempt === asked) before else 0
+                // Its own word counts, not that of one it replaced: a later report without a state would then pass for the current one.
+                if (combine(attempt.told, current) { told, now -> if (now !== attempt) false else if (told > from) true else null }.filterNotNull().first()) break
+                last = attempt
+            }
+        } ?: throw ApiException("The printer didn't say what it is doing. Check its connection and try again.")
     }
 
     override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
         ensureRunning()
         val changed = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
-        onReport = { changed.trySend(Unit) }
+        val report: () -> Unit = { changed.trySend(Unit) }
+        onReport.value = report
         changed.trySend(Unit)
         try {
             while (true) {
@@ -1156,7 +1197,7 @@ class DirectPrinter(
                 onEvent(buildJsonObject { putJsonObject("a") { ents.forEach { (_, e) -> put(e.id, buildJsonObject { put("s", e.state); put("a", e.attrs) }) } } })
                 delay(300) // at most ~3 updates a second
             }
-        } finally { onReport = null }
+        } finally { onReport.compareAndSet(report, null) } // a stream that ends late must not silence the one that replaced it
     }
 
     private fun publish(cmd: JsonObject) {

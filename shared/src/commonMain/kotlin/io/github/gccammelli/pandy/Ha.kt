@@ -75,6 +75,11 @@ interface HaBackend {
      * drops (then it returns or throws; the caller reconnects).
      */
     suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit)
+    /**
+     * Returns once this backend knows what the printer is doing now, and throws when it can't find out. A direct printer is
+     * asked; Home Assistant has nothing to ask, as every new [stream] starts with its current states.
+     */
+    suspend fun freshStatus() {}
 }
 
 class HaHttp(url: String, private val token: String) : HaBackend {
@@ -190,12 +195,15 @@ internal class PreferPrimaryBackend(
 
     override suspend fun get(path: String) = read { get(path) }
     override suspend fun bytes(path: String) = read { bytes(path) }
+    override suspend fun freshStatus() = read { freshStatus() }
     override suspend fun ws(commands: List<JsonObject>): List<JsonElement?> {
         // Reading the entity registry starts a new session (Repo then streams and acts with these IDs): the one place
         // the primary gets its next try. The switch happens only once the primary has answered, so commands sent while
         // it is being asked still go to the fallback whose IDs the app holds.
         if (onFallback && now() - fellBackAt >= retryMs && commands.any { it.s("type") == "config/entity_registry/list" }) {
-            val fromPrimary = try { primary.ws(commands) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            // It has to say what it is doing first: any report would do for the registry, and the state from before it
+            // stopped would then pass for the current one.
+            val fromPrimary = try { primary.freshStatus(); primary.ws(commands) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             // Only a printer whose current connection has answered: a registry alone can come from before it stopped.
             if (fromPrimary != null && primary.ready) { onFallback = false; return fromPrimary }
             fellBackAt = now() // still down: the next try is another retry time away

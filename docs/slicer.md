@@ -58,6 +58,12 @@ one. **Save** checks it answers. An address entered here is used instead of the 
 3. **Print**: the slicer slices the plate (about a minute), converting a profile made for another printer to yours,
    puts it on the printer, and the print starts with Bambu Studio's usual preparation.
 
+If Bambu Studio warns about the sliced plate, such as floating regions without supports, Pandy shows its warnings before
+the print starts and asks whether to **Print** or **Cancel**. The print waits for your answer. A plate without warnings
+starts by itself. This needs a slicer plugin newer than 0.1.7, or a Pandy Slicer newer than 1.5.4; older ones don't pass the
+warnings on, so the print starts without them. It also starts without asking when the plugin couldn't read the slicer's log
+to its end and found no warning in the part it read.
+
 ### Advanced slicer settings
 
 On **Prepare to Print**, open **Advanced slicer settings** to change quality, walls and infill, support, adhesion, or

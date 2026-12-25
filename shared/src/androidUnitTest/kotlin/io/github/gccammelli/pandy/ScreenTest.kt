@@ -568,7 +568,7 @@ class ScreenTest {
         compose.waitUntil(5_000) { Repo.state.value.printers!!.single() !== renamed }
         assertEquals("Workshop X1", Repo.state.value.printers!!.single().name)
         // Stop the stream and wait for it to end, so it can't touch the next test's state.
-        val live = Repo::class.java.getDeclaredField("liveJob").apply { isAccessible = true }.get(Repo) as kotlinx.coroutines.Job?
+        val live = Repo::class.java.getDeclaredField("liveJob").apply { isAccessible = true }.get(Repo).let { (it as kotlinx.coroutines.flow.StateFlow<*>).value } as kotlinx.coroutines.Job?
         Repo.stop(); runBlocking { live?.join() }
         // Blank goes back to the printer's own name; an overlong name is cut.
         Repo.renamePrinter(serial, "   ")
@@ -815,7 +815,8 @@ class ScreenTest {
             }
         }.toByteArray()
 
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model")
         val before = keys.associateWith { store.settings.getString(it) }
@@ -837,7 +838,8 @@ class ScreenTest {
             else {
                 val applied = request.headers["X-Pandy-Slicer-Settings"]
                 if (applied != null) settingsHeaders?.add(applied)
-                val result = if(filaments==null) "{}" else """{"plates":[{"index":1,"filaments":$filaments}]}"""
+                val said = warnings?.let { ",\"warnings\":" + JsonArray(it.map(::JsonPrimitive)) }.orEmpty()
+                val result = if(filaments==null) (if (warnings==null) "{}" else """{"plates":[]$said}""") else """{"plates":[{"index":1,"filaments":$filaments}]$said}"""
                 val metadata = if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
                 respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
@@ -856,8 +858,8 @@ class ScreenTest {
         })
         val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val download = WebDownload(null,if(model==null) "Test model.3mf" else "Test model.stl",null,model ?: modelBytes(),true)
-        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme {
-            PrintModelSheet(download,{closed.set(true)},slicerClient=slicer)
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
+            if (sheetShown.value) PrintModelSheet(download,{closed.set(true)},slicerClient=slicer,storage=storage)
         } } }
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
@@ -1053,6 +1055,289 @@ class ScreenTest {
         val command = commands.first { it.first.endsWith("/print_project_file") }.second
         org.junit.Assert.assertTrue(command.contains("cache/test.gcode.3mf"))
         assertEquals(1,Nav.tab)
+    }
+
+    @Test fun tappingStartTwiceBeforeTheDialogClosesPrintsOnce() {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<io.ktor.http.Url>())
+        val (uploads,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",requests=requests)
+        compose.onNodeWithText("Start",substring=false).performSemanticsAction(SemanticsActions.OnClick) { it(); it() }
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        compose.waitForIdle()
+        assertEquals(1,requests.count { it.encodedPath.endsWith("/slice") })
+        assertEquals(1,uploads.size); assertEquals(1,startedPrints())
+    }
+
+    private val floating = listOf("It seems object Panda has floating regions. Please re-orient the object or enable support generation.",
+        "It seems object Bamboo has floating cantilever. Please re-orient the object or enable support generation.")
+    private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
+
+    /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool, or without its [ams]. Without a [status] it never reports. */
+    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null, ams: Boolean = true) {
+        val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
+        val backend = field.get(Repo) as HaBackend
+        val spools = printer.info.ams.flatMap { it.trays.values }.toSet() + printer.info.external
+        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
+            .map { (role, state) -> Entity(printer.info.ids.getValue(role), state, JsonObject(emptyMap())) }
+        field.set(Repo, object : HaBackend by backend {
+            override suspend fun ws(commands: List<JsonObject>) = backend.ws(commands).let { all ->
+                if (ams) all else all.map { list -> (list as? JsonArray)?.let { l -> JsonArray(l.filterNot { "AMS" in ((it as JsonObject)["model"]?.toString() ?: "") }) } ?: list }
+            }
+            override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                if (status != null) onEvent(buildJsonObject { put("a", JsonObject(states.associate { it.id to buildJsonObject { put("s", it.state); put("a", it.attrs) } })) })
+                kotlinx.coroutines.awaitCancellation()
+            }
+        })
+    }
+
+    private fun startAndWaitForTheWarnings() {
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isNotEmpty() }
+        floating.forEach { compose.onNodeWithText(it).assertExists() }
+        assertEquals(0,startedPrints())
+    }
+
+    @Test fun aMakerWorldPrintShowsTheSlicersWarningsAndStartsOnlyAfterPrint() {
+        val (uploads,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,warnings=floating)
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        System.getenv("PANDY_MAKERWORLD_WARNINGS_EVIDENCE")?.let { path -> compose.mainClock.advanceTimeBy(500); compose.runOnIdle {
+            val views = android.view.inspector.WindowInspector.getGlobalWindowViews()
+            val page = views.first(); val dialog = views.last()
+            val bmp = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).apply {
+                page.draw(this); drawColor(0x99000000.toInt()) // the window manager dims the page behind a dialog
+                translate((page.width - dialog.width) / 2f, (page.height - dialog.height) / 2f); dialog.draw(this)
+            }
+            java.io.File(path).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } }
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        assertEquals(1,startedPrints()); assertEquals(1,uploads.size)
+    }
+
+    @Test fun cancellingAtTheSlicersWarningsStartsNothingAndLeavesThePrintReady() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Cancel",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get()); org.junit.Assert.assertTrue(messages.isEmpty())
+    }
+
+    @Test fun warningsWithoutPlateDetailsStillAskBeforeAPlainModelStarts() {
+        // The slicer couldn't read the sliced plate's details, or left them out to keep its reply short.
+        val (_,closed) = prepareRealPrint(null,model=stlBytes(),warnings=floating)
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        assertEquals(1,startedPrints())
+    }
+
+    @Test fun anAmsConnectedWhileTheWarningsWereOpenNeedsAFilamentMapping() {
+        val (_,closed) = prepareRealPrint(null,warnings=floating) // without an AMS, and the slicer left out the plate's details
+        liveStatus("idle") // reports the test printer with its AMS
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no filament mapping") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun leavingWhileTheWarningsAreOpenStartsNothing() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        startAndWaitForTheWarnings()
+        compose.runOnIdle { sheetShown.value = false }
+        compose.waitForIdle()
+        compose.onNodeWithText("Print anyway?").assertDoesNotExist()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get()); org.junit.Assert.assertTrue(messages.isEmpty())
+    }
+
+    @Test fun aPrinterThatGotBusyWhileTheWarningsWereOpenIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus("running")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no longer ready") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPrinterWithoutAKnownStatusAfterTheWarningsIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus("unknown")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("doesn't know yet") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPrinterThatStaysSilentAfterTheWarningsIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus(null)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(36_000)
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("could not refresh the printer") } }
+        compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPrinterThatDoesNotSayWhatItIsDoingIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=floating)
+        liveStatus("idle")
+        val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
+        field.set(Repo, object : HaBackend by field.get(Repo) as HaBackend { override suspend fun freshStatus() = throw ApiException("The printer didn't say") })
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("didn't say") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPlateWithoutWarningsStartsWithoutAQuestion() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=emptyList())
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        assertEquals(1,startedPrints())
+    }
+
+    /** The phone's slicer plugin, whose slices come with the [floating] warnings. */
+    private fun phoneSlicerUi(): PlatformUi {
+        val file = zipStored(listOf("Metadata/plate_1.gcode" to "G28\nG29\n".encodeToByteArray()))
+        return object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = true
+            override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?): PhoneSlicerResponse {
+                if (action == "CAPABILITIES_V1") return PhoneSlicerResponse("""{"version":1,"settings":[{"group":"Strength","key":"wall_loops","label":"Wall loops","type":"integer","min":1,"max":20}]}""")
+                val asked = json.parseToJsonElement(request).jsonObject
+                return PhoneSlicerResponse(buildJsonObject {
+                    put("version", 1); put("source_plate", asked.getValue("plate")); put("printer", asked.getValue("printer")); put("bed_type", asked.getValue("bed_type"))
+                    put("project_preserved", true); put("output_plate", 1); put("applied_settings", JsonObject(emptyMap()))
+                    put("filaments", json.parseToJsonElement("""[{"id":1,"type":"PLA","color":"#FFFFFF"}]""")); put("warnings", JsonArray(floating.map(::JsonPrimitive)))
+                }.toString(), file)
+            }
+        }
+    }
+
+    @Test fun aPlateSlicedOnThePhoneShowsItsWarningsBeforeAnythingIsSentToThePrinter() {
+        val (uploads,closed) = prepareRealPrint(null,ui=phoneSlicerUi())
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Cancel",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+        org.junit.Assert.assertTrue(uploads.isEmpty()); org.junit.Assert.assertTrue(messages.isEmpty())
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    /** The printer's own storage; [onWrite] gets every uploaded file. */
+    private fun printerStorageFor(onWrite: (String, ByteArray) -> Unit): (LanConfig) -> PrinterStorage = { c ->
+        assertEquals("127.0.0.1",c.ip)
+        object : PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<FileEntry>()
+            override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
+            override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) = onWrite(path,data)
+        }
+    }
+
+    @Test fun aPlateSlicedOnThePhoneIsUploadedAndStartedOnceAfterPrint() {
+        val sent = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, ByteArray>>()
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { path,data -> sent += path to data })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        org.junit.Assert.assertTrue(sent.isEmpty())
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        val (path,file) = sent.single()
+        assertEquals("Metadata/plate_1.gcode",java.util.zip.ZipInputStream(file.inputStream()).use { it.nextEntry?.name })
+        assertEquals(1,startedPrints())
+        org.junit.Assert.assertTrue(commands.first { it.first.endsWith("/print_project_file") }.second.contains(path.substringAfterLast('/')))
+    }
+
+    @Test fun aPrinterWhoseConnectionIsLostDuringTheUploadIsNotSentThePrint() {
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { _,_ -> Repo.state.value = Repo.state.value.copy(live=false) })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no longer ready") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPrinterWhoseStatusIsLostDuringTheUploadIsNotSentThePrint() {
+        val uploaded = java.util.concurrent.atomic.AtomicInteger()
+        val (_,closed) = prepareRealPrint(null,ui=phoneSlicerUi(),storage=printerStorageFor { _,_ ->
+            uploaded.incrementAndGet()
+            val now = Repo.state.value.printer()!!; val id = now.info.ids.getValue("sensor.print_status")
+            val values = now.info.ids.keys.mapNotNull { now[it] }.associateBy { it.id }
+            Repo.state.value = Repo.state.value.copy(printers=listOf(Printer(now.info,values + (id to Entity(id,"unavailable",JsonObject(emptyMap()))))))
+        })
+        liveStatus("idle")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("doesn't know yet") } }
+        assertEquals(1,uploaded.get()); assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPlateSlicedOnThePhoneIsNotSentToAPrinterThatGotBusyWhileTheWarningsWereOpen() {
+        val (uploads,closed) = prepareRealPrint(null,ui=phoneSlicerUi())
+        liveStatus("running")
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("no longer ready") } }
+        org.junit.Assert.assertTrue(uploads.isEmpty()); assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolPickedForAProjectIsNotReplacedByAnotherWhileTheWarningsWereOpen() {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" }
+        val before = Repo.filamentPreset(printer.serial)
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot)) // not the one Pandy would pick
+        try {
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,warnings=floating,
+                beforePrint={ compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() }) // use my filament presets
+            liveStatus("idle",unloaded=spool.entityId)
+            startAndWaitForTheWarnings()
+            compose.onNodeWithText("Print",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun aSpoolThatWasChangedWhileTheWarningsWereOpenIsNotPrintedWith() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,model=stlBytes(),warnings=floating)
+        liveStatus("idle",loaded=false)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolPandyMatchedIsNotReplacedByAnotherWhileTheWarningsWereOpen() {
+        val (type,same) = printer.loadedSpools().groupBy { it.second.type }.entries.first { it.value.size > 1 } // another one of its type stays loaded
+        val (_,spool) = same.first()
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"$type","color":"${colorHex(spool.color)}"}]""",keepAms=true,warnings=floating)
+        liveStatus("idle",unloaded=spool.entityId)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aBetterMatchLoadedWhileTheWarningsWereOpenDoesNotReplaceTheSpoolThatWasShown() {
+        val shown = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val better = printer.loadedSpools().first { it.first != shown.externalTray && it.second.type == shown.type }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${shown.type}","color":"${colorHex(better.color)}"}]""",warnings=floating) // only the external spool
+        liveStatus("idle") // now also with the AMS
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        org.junit.Assert.assertTrue(commands.single { it.first.endsWith("/print_project_file") }.second.contains("\"use_ams\":false"))
+    }
+
+    @Test fun theOnlySpoolHolderIsNotPrintedFromOnceItsSpoolIsGone() {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${spool.type}","color":"${colorHex(spool.color)}"}]""",warnings=floating)
+        liveStatus("idle",unloaded=spool.entityId,ams=false)
+        startAndWaitForTheWarnings()
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
     @Test fun makerWorldPrintRefusesMissingSlicedFilamentMapping() {

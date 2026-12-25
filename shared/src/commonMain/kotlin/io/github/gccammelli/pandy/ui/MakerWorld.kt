@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import io.github.gccammelli.pandy.LanConfig
 import io.github.gccammelli.pandy.LocalPlatform
 import io.github.gccammelli.pandy.Printer
@@ -84,6 +85,7 @@ import io.github.gccammelli.pandy.hexColor
 import io.github.gccammelli.pandy.colorHex
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import io.github.gccammelli.pandy.printerStorage
 import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.isSingleSlot
 import io.github.gccammelli.pandy.unmatchedFallbackTray
@@ -97,13 +99,14 @@ import io.github.gccammelli.pandy.loadedTrayIds
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.slotForTrayId
 import io.github.gccammelli.pandy.trayId
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.first
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -176,7 +179,10 @@ private fun downloadMime(name: String) = when (name.substringBefore('?').substri
 val debugDownload = mutableStateOf<WebDownload?>(null)
 
 /** Steps of printing a model, shown on the sheet's button. */
-private enum class Step(val label: String) { Download("Downloading…"), Ready("Print"), Slicing("Slicing…"), Starting("Starting…") }
+private enum class Step(val label: String) { Download("Downloading…"), Ready("Print"), Slicing("Slicing…"), Review("Waiting for you…"), Starting("Starting…") }
+
+/** The slicer's warnings about a sliced plate, waiting for the user to print it ([answer] true) or not. */
+private class WarningReview(val warnings: List<String>, val answer: CompletableDeferred<Boolean> = CompletableDeferred())
 
 private enum class PrepareView { Profile, Prepare, Preview, SlicerSettings }
 private enum class PreviewScheme { Model, Printer }
@@ -186,7 +192,8 @@ private enum class PreviewScheme { Model, Printer }
  * goes to, Handy's print options; then Pandy Slicer slices it and puts it on the printer, and the print starts.
  */
 @Composable
-fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer, registerBack: (((() -> Unit)?) -> Unit) = {}) {
+fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer,
+                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, registerBack: (((() -> Unit)?) -> Unit) = {}) {
     val st by Repo.state.collectAsState()
     val p = st.printer() ?: return close()
     val err = errorToast()
@@ -219,6 +226,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     var manualMapping by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var presets by remember { mutableStateOf(false) }
     var confirmPrint by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<WarningReview?>(null) }
     var slicerSettings by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var slicerSettingInfo by remember { mutableStateOf<List<io.github.gccammelli.pandy.SlicerSetting>>(emptyList()) }
     // A plain model (an STL) has no filament of its own: the user picks one of the printer's loaded spools to print it in.
@@ -231,7 +239,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     val name = modelName.replace(Regex("(?i)\\.(3mf|stl|gcode)$"), "")
 
     DisposableEffect(view, step) {
-        registerBack(if (step == Step.Slicing || step == Step.Starting) ({}) else {
+        registerBack(if (step == Step.Slicing || step == Step.Review || step == Step.Starting) ({}) else {
             {
                 when (view) {
                     PrepareView.Profile -> close()
@@ -304,7 +312,36 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
     val slicer = slicerClient
 
+    /** Whether to print a plate the slicer warned about: the print starts by itself after slicing, so this is the last moment to look. */
+    suspend fun acceptsWarnings(warnings: List<String>): Boolean {
+        if (warnings.isEmpty()) return true
+        val asked = WarningReview(warnings)
+        step = Step.Review; review = asked
+        return try { asked.answer.await() } finally { review = null }
+    }
+
+    /** [current], when it is still the selected printer and can take the print now. */
+    fun requireReady(current: Printer?): Printer {
+        if (current == null || current.model == "H3C" || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+        // Without a status, "not printing" would only be a guess.
+        if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
+        return current
+    }
+
+    /** Reads the printer anew into [Repo.state]; refuses when it can't take the print any more. */
+    suspend fun refreshPrinter() {
+        // Pandy may have stopped its live connection while it was in the background, and the state from before slicing is old.
+        try {
+            // A silent direct printer takes 15 s of this; Home Assistant needs time after that.
+            withTimeout(35_000) { withContext(Dispatchers.Default) { Repo.refresh() } }
+        } catch (e: TimeoutCancellationException) {
+            throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
+        }
+        requireReady(Repo.state.value.printer())
+    }
+
     fun beginPrint() {
+        if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
         if (p.model == "H3C") return err(H3C_PRINT_BLOCK)
         val bytes = data ?: return
         val projectNow = project ?: return err("The model is still loading")
@@ -322,47 +359,56 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         scope.launch {
             runCatching {
                 val preset = io.github.gccammelli.pandy.printerPreset(p.model, p.state("sensor.nozzle_diameter"))
-                val (path, sliced) = if (phone) {
+                val (path, sliced, warnings) = if (phone) {
                     val printer = preset
                     val supported = io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")).associateBy { it.key }
                     if (selectedSettings.any { (key, value) -> supported[key]?.valid(value) != true }) throw ApiException("A selected slicer setting is no longer supported. Review the advanced settings.")
                     val request = io.github.gccammelli.pandy.phoneSliceRequest(selectedPlate, name, printer, buildPlateCode(selectedBuildPlate), plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings)
                     val response = platform.phoneSlicer("SLICE_V1", request, bytes)
-                    val (output, details) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate)) }
-                    // Pandy may have stopped its live connection while Studio was in the foreground.
-                    // Require a new snapshot rather than trusting the state from before slicing.
-                    Repo.stop()
-                    Repo.state.value = Repo.state.value.copy(live = false)
-                    Repo.start()
-                    val current = try {
-                        withTimeout(15_000) { Repo.state.first { it.live } }.printer()
-                    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                        throw ApiException("Pandy could not refresh the printer after slicing. Review the print and try again.")
-                    }
-                    if (current == null || current.model == "H3C" || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+                    val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate)) }
+                    if (!acceptsWarnings(phoneWarnings)) { step = Step.Ready; return@launch }
+                    step = Step.Starting
+                    refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-                    val remotePath = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.printerStorage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
-                    remotePath to details
+                    val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
+                    Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }
+                // Pandy Slicer has already put the file on the printer; it only prints once it is started. The question can
+                // stay open for long, so the printer is checked again after it.
+                val asked = warnings.isNotEmpty()
+                if (!acceptsWarnings(warnings)) { step = Step.Ready; return@launch }
                 step = Step.Starting
-                val livePrinter = if (phone) Repo.state.value.printer()?.takeIf { it.serial == p.serial && it.online && !it.printing && !it.controlBlocked }
-                    ?: throw ApiException("The selected printer is no longer ready. Review the print and try again.") else p
-                if (phone && plainSpool != null && livePrinter.loadedSpools().none { (slot, spool) ->
-                    slot == plainSpool.first && spool.type == plainSpool.second.type && spool.color == plainSpool.second.color && spool.filamentId == plainSpool.second.filamentId
-                })
-                    throw ApiException("The selected filament has changed. Review the print and try again.")
+                if (asked) refreshPrinter()
+                val fresh = phone || asked
+                val livePrinter = if (fresh) requireReady(Repo.state.value.takeIf { it.live }?.printer()) else p // a lost connection keeps the old state
+                /** [tray], when it still holds the spool it held when the user started the print; refuses the print otherwise. */
+                fun kept(tray: Int): Int {
+                    fun loaded(printer: Printer) = printer.loadedSpools().firstOrNull { it.first == tray }?.second?.let { Triple(it.type, it.color, it.filamentId) }
+                    val before = loaded(p)
+                    if (fresh && (before == null || before != loaded(livePrinter))) throw ApiException("The selected filament has changed. Review the print and try again.")
+                    return tray
+                }
+                plainSpool?.let { kept(it.first) }
                 val mapping = if (sliced == null) {
-                    if (p.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
+                    if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     null
                 } else {
                     if (sliced.filaments.isEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     val auto = autoMapping(livePrinter, sliced.filaments)
+                    val shown = autoMapping(p, sliced.filaments)
+                    /** The tray Pandy matched to filament [i] when the user started the print, never another one instead. */
+                    fun matched(i: Int): Int {
+                        val tray = shown?.getOrNull(i) ?: return auto?.getOrNull(i) ?: livePrinter.unmatchedFallbackTray()
+                        return kept(tray)
+                    }
                     val ids = sliced.filaments.mapIndexed { i, filament -> filament["id"]?.toIntOrNull() ?: i + 1 }
                     val valid = livePrinter.loadedTrayIds()
                     // A plain model prints in the spool the user picked; a project's filaments are matched to the loaded ones.
-                    val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { !phone || it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
-                        (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]?.takeIf { slot -> slot in valid } else null) ?: auto?.getOrNull(i) ?: livePrinter.unmatchedFallbackTray()
+                    val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { !fresh || it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
+                        (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]
+                            ?.takeIf { slot -> slot in valid || slot in p.loadedTrayIds() }?.let(::kept) // never another one than the user picked
+                            else null) ?: matched(i)
                     }
                     if (chosen.any { it < 0 }) throw ApiException("Load a matching filament before printing")
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->
@@ -372,7 +418,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 withContext(Dispatchers.Default) { Repo.ha!!.startPrint(livePrinter, path, if (phone) sliced!!.index else selectedPlate, mapping, selectedTimelapse, selectedLeveling, selectedFlow, buildPlateCode(selectedBuildPlate)) }
                 if (Repo.lan == null) Repo.saveLan(to)
             }.onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
-                .onFailure { step = Step.Ready; printFailure = io.github.gccammelli.pandy.failureText(it); err(printFailure!!) }
+                .onFailure { ensureActive(); step = Step.Ready; printFailure = io.github.gccammelli.pandy.failureText(it); err(printFailure!!) }
         }
     }
 
@@ -473,6 +519,23 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         },
         dismissButton = { TextButton(onClick = { confirmPrint = false }) { T("Cancel", color = C.Sub) } },
     )
+    review?.let { asked ->
+        AlertDialog(
+            onDismissRequest = { asked.answer.complete(false) },
+            // A stray tap must not throw the sliced plate away.
+            properties = DialogProperties(dismissOnClickOutside = false),
+            containerColor = C.Card,
+            title = { T("Print anyway?", weight = FontWeight.Bold) },
+            text = {
+                Column {
+                    T("The slicer warned about this plate:", 14.sp, C.Sub)
+                    io.github.gccammelli.pandy.studio.ui.SlicerWarnings(asked.warnings)
+                }
+            },
+            confirmButton = { TextButton(onClick = { asked.answer.complete(true) }) { T("Print", color = C.Accent, weight = FontWeight.Medium) } },
+            dismissButton = { TextButton(onClick = { asked.answer.complete(false) }) { T("Cancel", color = C.Sub) } },
+        )
+    }
 }
 
 @Composable
@@ -616,7 +679,7 @@ private fun PrepareView(
                 Gap(6.dp); T("Needed only when Pandy is not already connected directly to this printer.", 12.sp, C.Sub, lh = 17.sp)
             }
         }
-        if (step == Step.Slicing || step == Step.Starting) T(step.label, 13.sp, C.Sub, modifier = Modifier.padding(22.dp, 8.dp))
+        if (step == Step.Slicing || step == Step.Review || step == Step.Starting) T(step.label, 13.sp, C.Sub, modifier = Modifier.padding(22.dp, 8.dp))
         else if (printFailure != null) T(printFailure, 13.sp, C.Red, lh = 18.sp, modifier = Modifier.padding(22.dp, 8.dp))
         else if (!canPrint && !Repo.demo) setupNote?.let { note ->
             if (setupGuide != null) SetupNote(note, setupGuide, Modifier.padding(14.dp))

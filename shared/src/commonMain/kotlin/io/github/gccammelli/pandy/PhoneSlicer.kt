@@ -15,8 +15,8 @@ fun phoneSliceRequest(plate: Int, name: String, printer: String, bed: String, fi
 
 fun phoneSettings(response: PhoneSlicerResponse): List<SlicerSetting> = parseSlicerSettings(phoneObject(response.metadata))
 
-/** Reject ambiguous or incomplete results before any printer upload or command. */
-suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<String, String>, sourcePlate: Int, printer: String, bed: String): Pair<ByteArray, SlicedPlate> {
+/** Reject ambiguous or incomplete results before any printer upload or command. Returns the sliced file, its plate and the slicer's warnings. */
+suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<String, String>, sourcePlate: Int, printer: String, bed: String): Triple<ByteArray, SlicedPlate, List<String>> {
     val o = phoneObject(response.metadata)
     if (o.s("version") != "1" || !settingsConfirmed(o, requested)) throw ApiException("The slicer plugin did not confirm the slicer settings. Update the plugin and try again.")
     if (o.s("source_plate") != sourcePlate.toString() || o.s("printer") != printer || o.s("bed_type") != bed || o.s("project_preserved") != "true")
@@ -38,7 +38,7 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
     io.github.gccammelli.pandy.studio.slicer.Safety.problems(gcode.decodeToString()).firstOrNull()?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
-    return file to SlicedPlate(plate, 0, 0.0, filaments)
+    return Triple(file, SlicedPlate(plate, 0, 0.0, filaments), slicerWarnings(o))
 }
 
 private fun phoneObject(text: String): JsonObject = runCatching { require(text.length <= 128_000); json.parseToJsonElement(text) as JsonObject }
