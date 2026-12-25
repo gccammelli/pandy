@@ -41,8 +41,11 @@ class ViewportTest {
         return o
     }
 
+    private val locked = androidx.compose.runtime.mutableStateOf(false)
+    private var moves = 0
+
     private fun show(): GLSurfaceView {
-        compose.setContent { Viewport(scene, dark) }
+        compose.setContent { Viewport(scene, dark, locked = locked.value, onMoved = { moves++ }) }
         compose.waitForIdle()
         return find(compose.activity.window.decorView)!!
     }
@@ -157,6 +160,33 @@ class ViewportTest {
         v.touch(MotionEvent.ACTION_UP, (sx + 60f) to sy)
         assertTrue(o.x != x0)
         assertEquals(o.id, scene.selected)
+    }
+
+    @Test fun aLockedPlateKeepsItsObjectsAndSelectionWhileTheCameraStillTurns() {
+        val o = plateObject(); scene.add(o); locked.value = true; val x = o.x; val y = o.y
+        val v = show(); val cam = v.camera(); cam.width = 400; cam.height = 300
+        val (sx, sy) = screenOf(cam, o.x, o.y, 0f); val yaw = cam.yaw
+        v.touch(MotionEvent.ACTION_DOWN, sx to sy); v.touch(MotionEvent.ACTION_MOVE, (sx + 60f) to sy); v.touch(MotionEvent.ACTION_UP, (sx + 60f) to sy)
+        assertEquals(x, o.x); assertEquals(y, o.y); assertEquals(0, moves)
+        assertTrue(cam.yaw != yaw)
+        v.touch(MotionEvent.ACTION_DOWN, 1f to 1f); v.touch(MotionEvent.ACTION_UP, 1f to 1f)
+        assertEquals(o.id, scene.selected)
+        // Unlocked again, it drags as before and says so.
+        locked.value = false; compose.waitForIdle()
+        val (tx, ty) = screenOf(cam, o.x, o.y, 0f)
+        v.touch(MotionEvent.ACTION_DOWN, tx to ty); v.touch(MotionEvent.ACTION_MOVE, (tx + 60f) to ty); v.touch(MotionEvent.ACTION_UP, (tx + 60f) to ty)
+        assertTrue(o.x != x); assertEquals(1, moves)
+    }
+
+    @Test fun aDragUnderWayStopsWhenThePlateLocks() {
+        val o = plateObject(); scene.add(o)
+        val v = show(); val cam = v.camera(); cam.width = 400; cam.height = 300
+        val (sx, sy) = screenOf(cam, o.x, o.y, 0f); val x0 = o.x
+        v.touch(MotionEvent.ACTION_DOWN, sx to sy); v.touch(MotionEvent.ACTION_MOVE, (sx + 30f) to sy)
+        val x = o.x; assertTrue(x != x0)
+        locked.value = true; compose.waitForIdle()
+        v.touch(MotionEvent.ACTION_MOVE, (sx + 60f) to sy); v.touch(MotionEvent.ACTION_UP, (sx + 60f) to sy)
+        assertEquals(x, o.x); assertEquals(1, moves)
     }
 
     @Test fun pinchZoomsAndTwoFingerDragPans() {

@@ -15,6 +15,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -276,6 +278,53 @@ class PlateScreenTest {
         text("Cancel").performClick()
         compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
         text("Generating walls").assertDoesNotExist()
+    }
+
+    private fun plateView(v: android.view.View = compose.activity.window.decorView): android.opengl.GLSurfaceView? = when (v) {
+        is android.opengl.GLSurfaceView -> v
+        is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { plateView(v.getChildAt(it)) }
+        else -> null
+    }
+
+    /** Drags the only object with a finger on the 3D view. */
+    private fun dragTheObject() = compose.runOnIdle {
+        val v = plateView()!!; val o = scene.objects.single()
+        val cam = v.javaClass.getDeclaredField("camera").also { it.isAccessible = true }.get(v) as io.github.gccammelli.pandy.studio.studio.OrbitCamera
+        cam.width = 400; cam.height = 300
+        val p = cam.viewProj().transformPoint(io.github.gccammelli.pandy.studio.model.Vec3(o.x, o.y, 0f))
+        val x = (p.x + 1f) / 2f * cam.width; val y = (1f - p.y) / 2f * cam.height
+        listOf(android.view.MotionEvent.ACTION_DOWN to x, android.view.MotionEvent.ACTION_MOVE to x + 40f, android.view.MotionEvent.ACTION_UP to x + 40f).forEach { (action, at) ->
+            v.dispatchTouchEvent(android.view.MotionEvent.obtain(0L, 0L, action, at, y, 0))
+        }
+    }
+
+    @Test fun whileSlicingNothingOnThePlateCanBeChanged() {
+        cube(); show()
+        val o = scene.objects.single(); val x = o.x; val y = o.y
+        val controls = listOf("X1 Carbon", "0.4 mm", "PLA", "Plate 1", "+90° Z", "Duplicate")
+        fun middle(t: String) = compose.onAllNodesWithText(t).onFirst().fetchSemanticsNode().boundsInRoot.center
+        val places = controls.map(::middle)
+        val slicing = SliceState.Running("Generating walls", .4f)
+        studio.state = slicing; compose.waitForIdle()
+        evidence("plate-locked-while-slicing")
+        controls.forEach { compose.onAllNodesWithText(it).assertCountEquals(0) } // nor from a screen reader
+        places.forEach { at -> compose.onRoot().performTouchInput { click(at) } }
+        dragTheObject()
+        compose.runOnIdle {
+            assertEquals<SliceState>(slicing, studio.state)
+            assertEquals(listOf(o), scene.objects.toList()); assertEquals(x, o.x); assertEquals(y, o.y); assertEquals(0f, o.rotZ)
+        }
+        text("Cancel").performClick()
+        text("+90° Z").performClick() // free again
+        dragTheObject()
+        compose.runOnIdle { assertEquals(90f, o.rotZ); assertTrue(o.x != x) }
+    }
+
+    @Test fun draggingAnObjectAfterSlicingDropsTheOldResult() {
+        cube(); sliced(); show()
+        text("Prepare").performClick()
+        dragTheObject()
+        compose.runOnIdle { assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
     }
 
     @Test fun aNoticeFromOpeningFilesCanBeDismissed() {

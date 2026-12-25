@@ -51,6 +51,8 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
     var sheet by remember { mutableStateOf<String?>(null) }
     var filamentSlot by remember { mutableIntStateOf(0) }
     val state = studio.state
+    // The slicer works on the plate as it was when Slice was tapped: nothing on it changes until it is done or cancelled.
+    val slicing = state is SliceState.Running
     Column(Modifier.fillMaxSize().background(C.Bg)) {
         // Top bar: back, Prepare/Preview, Slice.
         Box(Modifier.fillMaxWidth().background(C.Card).statusBarsPadding().height(56.dp)) {
@@ -58,7 +60,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             Segmented(listOf("Prepare", "Preview"), if (scene.mode == ViewMode.PREVIEW) 1 else 0, Modifier.align(Alignment.Center),
                 enabled = listOf(true, scene.preview != null)) { scene.mode = if (it == 1) ViewMode.PREVIEW else ViewMode.PREPARE; scene.touch() }
             Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
-                val canSlice = studio.canSlice && state !is SliceState.Running && scene.outside().isEmpty() && studio.sequenceProblems().isEmpty()
+                val canSlice = studio.canSlice && !slicing && scene.outside().isEmpty() && studio.sequenceProblems().isEmpty()
                 Box(Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(if (canSlice) C.Accent else C.Track)
                     .clickable(enabled = canSlice) { studio.slice() }.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
                     T("Slice", 15.sp, if (canSlice) C.OnAccent else C.Sub, FontWeight.Medium)
@@ -66,7 +68,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             }
         }
         // Printer, nozzles, process and filaments.
-        Row(Modifier.fillMaxWidth().background(C.Card).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        Row(Modifier.fillMaxWidth().background(C.Card).locked(slicing).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Chip(Icons.Default.Print, printerLabel(studio) ?: "Printer") { sheet = "printer" }
             Chip(Icons.Default.Adjust, nozzleLabel(studio) ?: "Nozzle") { sheet = "nozzle" }
@@ -84,7 +86,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             // One filament per plate for now: per-object filaments are not covered by the equivalence tests yet.
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Viewport(scene, ThemeMode.dark, Modifier.fillMaxSize())
+            Viewport(scene, ThemeMode.dark, Modifier.fillMaxSize(), locked = slicing, onMoved = { studio.invalidate() })
             if (scene.objects.isEmpty()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 T("The plate is empty", 16.sp, C.Sub); Gap(8.dp)
                 OutlineButton("Add a model", C.Accent, Modifier.width(200.dp)) {
@@ -97,7 +99,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             else if (sequence.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("Printing one object after another: " + sequence.first() +
                 (if (sequence.size > 1) " (and ${sequence.size - 1} more)" else "") + " Arrange spaces them out and prints the tallest last.", C.Red, Modifier.align(Alignment.TopCenter))
             if (scene.mode == ViewMode.PREVIEW && scene.preview != null) LayerRail(studio, Modifier.align(Alignment.CenterEnd))
-            PlateStrip(studio, Modifier.align(Alignment.BottomStart))
+            PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
             StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
             when (state) {
                 is SliceState.Running -> SlicingCard(state, Modifier.align(Alignment.Center)) { studio.cancel() }
@@ -109,7 +111,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             }
         }
         // Bottom panel.
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Card).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Card).navigationBarsPadding().locked(slicing)) {
             if (scene.mode == ViewMode.PREVIEW && state is SliceState.Done) PreviewPanel(studio, state)
             else {
                 val sel = scene.selection
