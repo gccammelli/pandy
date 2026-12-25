@@ -51,6 +51,8 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
     var sheet by remember { mutableStateOf<String?>(null) }
     var filamentSlot by remember { mutableIntStateOf(0) }
     val state = studio.state
+    // The slicer works on the plate as it was when Slice was tapped: nothing on it changes until it is done or cancelled.
+    val slicing = state is SliceState.Running
     Column(Modifier.fillMaxSize().background(C.Bg)) {
         // Top bar: back, Prepare/Preview, Slice.
         Box(Modifier.fillMaxWidth().background(C.Card).statusBarsPadding().height(56.dp)) {
@@ -66,7 +68,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             }
         }
         // Printer, nozzles, process and filaments.
-        Row(Modifier.fillMaxWidth().background(C.Card).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+        Row(Modifier.fillMaxWidth().background(C.Card).locked(slicing).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Chip(Icons.Default.Print, printerLabel(studio) ?: "Printer") { sheet = "printer" }
             Chip(Icons.Default.Adjust, nozzleLabel(studio) ?: "Nozzle") { sheet = "nozzle" }
@@ -84,7 +86,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             // One filament per plate for now: per-object filaments are not covered by the equivalence tests yet.
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            Viewport(scene, ThemeMode.dark, Modifier.fillMaxSize())
+            Viewport(scene, ThemeMode.dark, Modifier.fillMaxSize(), locked = slicing, onMoved = { studio.invalidate() })
             if (scene.objects.isEmpty()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 T("The plate is empty", 16.sp, C.Sub); Gap(8.dp)
                 OutlineButton("Add a model", C.Accent, Modifier.width(200.dp)) {
@@ -97,10 +99,9 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             else if (sequence.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("Printing one object after another: " + sequence.first() +
                 (if (sequence.size > 1) " (and ${sequence.size - 1} more)" else "") + " Arrange spaces them out and prints the tallest last.", C.Red, Modifier.align(Alignment.TopCenter))
             if (scene.mode == ViewMode.PREVIEW && scene.preview != null) LayerRail(studio, Modifier.align(Alignment.CenterEnd))
-            PlateStrip(studio, Modifier.align(Alignment.BottomStart))
+            PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
             StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
             when (state) {
-                is SliceState.Running -> SlicingCard(state, Modifier.align(Alignment.Center)) { studio.cancel() }
                 is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.align(Alignment.TopCenter).padding(12.dp)) {
                     // The plugin is too old for this slice: the update is right here.
                     UpdateSlicer(state.message, onClose = { studio.state = SliceState.Idle })
@@ -109,12 +110,18 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             }
         }
         // Bottom panel.
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Card).navigationBarsPadding()) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Card).navigationBarsPadding().locked(slicing)) {
             if (scene.mode == ViewMode.PREVIEW && state is SliceState.Done) PreviewPanel(studio, state)
             else {
                 val sel = scene.selection
                 if (sel != null) ObjectPanel(studio, sel) else PlatePanel(studio, nav) { scope.launch { pickModels(platform, studio) } }
             }
+        }
+    }
+    // Over the whole screen: on a small phone held sideways the 3D view has no room for it, and Cancel is the only way out.
+    if (state is SliceState.Running) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            SlicingCard(state, Modifier) { studio.cancel() }
         }
     }
     when (sheet) {
@@ -249,6 +256,12 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
     var moving by remember { mutableStateOf(false) }
     var layering by remember { mutableStateOf(false) }
     fun changed() { scene.touch(); studio.invalidate() }
+    fun scaleTo(percent: Float) {
+        if (studio.state is SliceState.Running) return // a finger already on the slider when the plate locked, or an arrow key
+        val k = percent / 100f
+        o.scale = Vec3(k, k, k)
+        changed()
+    }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -267,8 +280,13 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Scale", 13.sp, C.Sub, modifier = Modifier.width(48.dp))
             val pct = o.scale.x * 100f
-            Slider(pct, { v -> val k = v / 100f; o.scale = Vec3(k, k, k); scene.touch() }, Modifier.weight(1f), valueRange = 10f..400f,
-                onValueChangeFinished = { studio.invalidate() }, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track))
+            Slider(
+                value = pct,
+                onValueChange = ::scaleTo,
+                modifier = Modifier.weight(1f),
+                valueRange = 10f..400f,
+                colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track),
+            )
             T("${pct.toInt()}%", 13.sp, modifier = Modifier.width(44.dp))
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {

@@ -360,6 +360,23 @@ class StudioLogicTest {
         s.cancel(); assertEquals(SliceState.Idle, s.state)
     }
 
+    @Test fun aSliceThatTakesTooLongEndsAndSaysSo() = runBlocking {
+        val s = Studio(host { _, _ -> kotlinx.coroutines.withTimeout(20) { kotlinx.coroutines.awaitCancellation() } }, this); s.load().join()
+        s.addSample("cube", Shapes.box(10f, 10f, 10f))
+        s.slice()
+        kotlinx.coroutines.withTimeoutOrNull(2000) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(10) }
+        assertEquals<SliceState>(SliceState.Failed("Slicing took too long and was stopped."), s.state)
+    }
+
+    @Test fun aSlicedFileThatCannotBeReadIsAFailureNotACrash() = runBlocking {
+        val whole = Zip.write(listOf("Metadata/plate_1.gcode" to (1..2000).joinToString("\n") { "G1 X$it Y${it * 7 % 256} E0.5" }.encodeToByteArray()))
+        val s = Studio(host { _, _ -> run(sliced = whole.copyOf(whole.size / 2)) }, this); s.load().join()
+        s.addSample("cube", Shapes.box(10f, 10f, 10f))
+        s.slice()
+        kotlinx.coroutines.withTimeoutOrNull(5000) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(10) }
+        assertEquals<SliceState>(SliceState.Failed("The sliced file couldn't be read. Slice the plate again."), s.state)
+    }
+
     @Test fun enginesCannotBeChangedWhileBusyOrToAnUnknownOne() = runBlocking {
         val s = Studio(StudioTestHost(), this); s.load().join()
         assertEquals("This engine is not installed.", assertFailsWith<IllegalArgumentException> { s.chooseEngine("nope") }.message)

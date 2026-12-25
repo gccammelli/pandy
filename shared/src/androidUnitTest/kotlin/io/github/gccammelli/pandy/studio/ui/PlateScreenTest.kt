@@ -15,6 +15,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -276,6 +281,94 @@ class PlateScreenTest {
         text("Cancel").performClick()
         compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
         text("Generating walls").assertDoesNotExist()
+    }
+
+    private fun plateView(v: android.view.View = compose.activity.window.decorView): android.opengl.GLSurfaceView? = when (v) {
+        is android.opengl.GLSurfaceView -> v
+        is android.view.ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { plateView(v.getChildAt(it)) }
+        else -> null
+    }
+
+    /** Drags the only object with a finger on the 3D view. */
+    private fun dragTheObject() = compose.runOnIdle {
+        val v = plateView()!!; val o = scene.objects.single()
+        val cam = v.javaClass.getDeclaredField("camera").also { it.isAccessible = true }.get(v) as io.github.gccammelli.pandy.studio.studio.OrbitCamera
+        cam.width = 400; cam.height = 300
+        val p = cam.viewProj().transformPoint(io.github.gccammelli.pandy.studio.model.Vec3(o.x, o.y, 0f))
+        val x = (p.x + 1f) / 2f * cam.width; val y = (1f - p.y) / 2f * cam.height
+        listOf(android.view.MotionEvent.ACTION_DOWN to x, android.view.MotionEvent.ACTION_MOVE to x + 40f, android.view.MotionEvent.ACTION_UP to x + 40f).forEach { (action, at) ->
+            v.dispatchTouchEvent(android.view.MotionEvent.obtain(0L, 0L, action, at, y, 0))
+        }
+    }
+
+    @Test fun whileSlicingNothingOnThePlateCanBeChanged() {
+        cube(); show()
+        val o = scene.objects.single(); val x = o.x; val y = o.y
+        val controls = listOf("X1 Carbon", "0.4 mm", "PLA", "Plate 1", "+90° Z", "Duplicate")
+        fun middle(t: String) = compose.onAllNodesWithText(t).onFirst().fetchSemanticsNode().boundsInRoot.center
+        val places = controls.map(::middle)
+        val slicing = SliceState.Running("Generating walls", .4f)
+        studio.state = slicing; compose.waitForIdle()
+        evidence("plate-locked-while-slicing")
+        controls.forEach { compose.onAllNodesWithText(it).assertCountEquals(0) } // nor from a screen reader
+        places.forEach { at -> compose.onRoot().performTouchInput { click(at) } }
+        dragTheObject()
+        compose.runOnIdle {
+            assertEquals<SliceState>(slicing, studio.state)
+            assertEquals(listOf(o), scene.objects.toList()); assertEquals(x, o.x); assertEquals(y, o.y); assertEquals(0f, o.rotZ)
+        }
+        text("Cancel").performClick()
+        text("+90° Z").performClick() // free again
+        dragTheObject()
+        compose.runOnIdle { assertEquals(90f, o.rotZ); assertTrue(o.x != x) }
+    }
+
+    @Test fun draggingAnObjectAfterSlicingDropsTheOldResult() {
+        cube(); sliced(); show()
+        text("Prepare").performClick()
+        dragTheObject()
+        compose.runOnIdle { assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
+    }
+
+    @Test fun scalingAnObjectAfterSlicingDropsTheOldResultBeforeTheFingerLifts() {
+        cube(); sliced(); show()
+        text("Prepare").performClick()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(width / 4f, 0f)) }
+        compose.runOnIdle { assertTrue(scene.objects.single().scale.x > 1f); assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
+    }
+
+    @Test fun aFingerAlreadyOnTheScaleSliderChangesNothingOnceThePlateLocks() {
+        cube(); show()
+        val at = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).fetchSemanticsNode().boundsInRoot
+        compose.onRoot().performTouchInput { down(at.center); moveBy(androidx.compose.ui.geometry.Offset(at.width / 8f, 0f)) }
+        val slicing = SliceState.Running("Generating walls", .4f)
+        val scale = compose.runOnIdle { scene.objects.single().scale.x.also { studio.state = slicing } }
+        assertTrue(scale > 1f)
+        compose.onRoot().performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(at.width / 8f, 0f)); up() }
+        compose.runOnIdle { assertEquals(scale, scene.objects.single().scale.x); assertEquals<SliceState>(slicing, studio.state) }
+    }
+
+    @Test fun aKeyboardChangesNothingWhileSlicing() {
+        cube(); show()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+        val scale = compose.runOnIdle { scene.objects.single().scale.x }
+        assertTrue(scale != 1f) // the key reaches the slider while nothing is sliced
+        val slicing = SliceState.Running("Generating walls", .4f)
+        studio.state = slicing; compose.waitForIdle()
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionRight); pressKey(Key.Enter); pressKey(Key.Tab); pressKey(Key.Enter); pressKey(Key.Spacebar) }
+        compose.runOnIdle { assertEquals(scale, scene.objects.single().scale.x); assertEquals<SliceState>(slicing, studio.state) }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun slicingCanBeCancelledOnASmallPhoneHeldSideways() {
+        cube(); show()
+        studio.state = SliceState.Running("Generating walls", .4f)
+        text("Slicing").assertIsDisplayed()
+        evidence("plate-locked-sideways")
+        val cancel = text("Cancel").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
+        text("Cancel").performClick()
+        compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
     }
 
     @Test fun aNoticeFromOpeningFilesCanBeDismissed() {

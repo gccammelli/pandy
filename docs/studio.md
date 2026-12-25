@@ -83,7 +83,9 @@ slicer** again.
     compensation stop the slice with what to change. After slicing it checks that every planned layer is in the file.
   * Layer heights are read from 3MF files made by Bambu Studio and OrcaSlicer (their height profile and height
     ranges) and written with every slice, with Pandy's own settings alongside.
-* **Slice**, then **Preview** shows the layers, time and filament. A plate for the connected printer is sliced for the
+* **Slice**, then **Preview** shows the layers, time and filament. While a plate is being sliced it is locked: the
+  view still turns and zooms, but objects and settings stay as they are until slicing ends or you tap **Cancel**. Moving
+  an object afterwards drops the result, so slice again. A plate for the connected printer is sliced for the
   nozzles it reports: with a High Flow (or TPU or E3D High Flow) nozzle, Studio shows "HF" next to the nozzle size and the
   slicer uses that nozzle's settings, as Bambu Studio does after syncing the printer. The printer refuses a file sliced
   for other nozzles, so the print sheet does too, and asks to slice again. This needs a slicer plugin newer

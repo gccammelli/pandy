@@ -18,10 +18,13 @@ import kotlin.math.atan2
 import kotlin.math.hypot
 
 @SuppressLint("ViewConstructor")
-private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(context) {
+private class PlateView(context: Context, private val scene: Scene, private var onMoved: () -> Unit) : GLSurfaceView(context) {
     val camera = OrbitCamera()
     val renderer = GlRenderer(camera)
     var dark = false
+    /** The plate is being sliced: gestures move the camera only. */
+    private var locked = false
+    private val editable get() = scene.mode == ViewMode.PREPARE && !locked
     private var framedFor: Bed? = null
 
     init {
@@ -30,6 +33,13 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
         preserveEGLContextOnPause = true
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    fun show(dark: Boolean, locked: Boolean, onMoved: () -> Unit) {
+        this.dark = dark
+        this.locked = locked
+        this.onMoved = onMoved
+        push()
     }
 
     /** Copies the scene for the GL thread and redraws. */
@@ -56,7 +66,7 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastX = e.x; lastY = e.y; downX = e.x; downY = e.y; moved = false
-                dragging = if (scene.mode == ViewMode.PREPARE) pick(e.x, e.y)?.takeIf { it.id == scene.selected } else null
+                dragging = if (editable) pick(e.x, e.y)?.takeIf { it.id == scene.selected } else null
                 dragging?.let { o -> camera.onPlane(e.x, e.y)?.let { p -> grab = Vec3(p.x - o.x, p.y - o.y, 0f) } }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
@@ -64,6 +74,8 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
             }
             MotionEvent.ACTION_MOVE -> {
                 if (hypot(e.x - downX, e.y - downY) > 12f) moved = true
+                if (locked) dragging = null // slicing started during the drag
+                val held = dragging
                 if (e.pointerCount >= 2) {
                     val s = span(e); val m = mid(e)
                     if (lastSpan > 0 && s > 1f) camera.distance = (camera.distance * lastSpan / s).coerceIn(40f, 3000f)
@@ -74,8 +86,14 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
                         (-dx * kotlin.math.sin(yaw) + dy * kotlin.math.cos(yaw)).toFloat(), 0f)
                     lastSpan = s; lastMid = m; lastAngle = angle(e)
                     push()
-                } else if (dragging != null && moved) {
-                    camera.onPlane(e.x, e.y)?.let { p -> dragging!!.x = p.x - grab.x; dragging!!.y = p.y - grab.y; scene.touch() }
+                } else if (held != null && moved) {
+                    val p = camera.onPlane(e.x, e.y)
+                    if (p != null) {
+                        held.x = p.x - grab.x
+                        held.y = p.y - grab.y
+                        scene.touch()
+                        onMoved()
+                    }
                 } else if (moved) {
                     camera.yaw += (e.x - lastX) * 0.35f
                     camera.pitch = (camera.pitch + (e.y - lastY) * 0.3f).coerceIn(5f, 89f)
@@ -84,7 +102,7 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
                 lastX = e.x; lastY = e.y
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved && scene.mode == ViewMode.PREPARE) { scene.selected = pick(e.x, e.y)?.id; scene.touch() }
+                if (!moved && editable) { scene.selected = pick(e.x, e.y)?.id; scene.touch() }
                 dragging = null
             }
             MotionEvent.ACTION_POINTER_UP -> { lastX = e.getX(if (e.actionIndex == 0) 1 else 0); lastY = e.getY(if (e.actionIndex == 0) 1 else 0); lastSpan = 0f }
@@ -117,10 +135,13 @@ private class PlateView(context: Context, val scene: Scene) : GLSurfaceView(cont
 }
 
 @Composable
-actual fun Viewport(scene: Scene, dark: Boolean, modifier: Modifier) {
+actual fun Viewport(scene: Scene, dark: Boolean, modifier: Modifier, locked: Boolean, onMoved: () -> Unit) {
     val holder = remember { arrayOfNulls<PlateView>(1) }
-    AndroidView(factory = { ctx -> PlateView(ctx, scene).also { holder[0] = it; it.dark = dark; it.push() } }, modifier = modifier,
-        update = { v -> v.dark = dark; v.push() })
+    AndroidView(
+        factory = { ctx -> PlateView(ctx, scene, onMoved).also { holder[0] = it; it.show(dark, locked, onMoved) } },
+        modifier = modifier,
+        update = { v -> v.show(dark, locked, onMoved) },
+    )
     LaunchedEffect(scene) {
         snapshotFlow { listOf(scene.version, scene.mode, scene.preview, scene.layerLow, scene.layerHigh, scene.selected, scene.bed, scene.colors,
             scene.objects.map { listOf(it.x, it.y, it.rotX, it.rotY, it.rotZ, it.scale, it.filament) }) }
