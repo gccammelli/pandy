@@ -673,10 +673,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 val parsed = GcodeParser.parse(text)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
-            } } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                state = SliceState.Failed("Couldn't read the sliced plate: ${e.message ?: e}")
+            } } catch (e: Exception) {
+                ensureActive() // a cancelled slice must not touch the state: another one may be running
+                state = SliceState.Failed("The sliced file couldn't be read. Slice the plate again.")
                 return@launch
             }
             // What the file tells the printer, not what was asked: a plugin that dropped the types would slice for Standard.

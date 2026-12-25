@@ -60,7 +60,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
             Segmented(listOf("Prepare", "Preview"), if (scene.mode == ViewMode.PREVIEW) 1 else 0, Modifier.align(Alignment.Center),
                 enabled = listOf(true, scene.preview != null)) { scene.mode = if (it == 1) ViewMode.PREVIEW else ViewMode.PREPARE; scene.touch() }
             Box(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
-                val canSlice = studio.canSlice && !slicing && scene.outside().isEmpty() && studio.sequenceProblems().isEmpty()
+                val canSlice = studio.canSlice && state !is SliceState.Running && scene.outside().isEmpty() && studio.sequenceProblems().isEmpty()
                 Box(Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(if (canSlice) C.Accent else C.Track)
                     .clickable(enabled = canSlice) { studio.slice() }.padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
                     T("Slice", 15.sp, if (canSlice) C.OnAccent else C.Sub, FontWeight.Medium)
@@ -119,7 +119,11 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
         }
     }
     // Over the whole screen: on a small phone held sideways the 3D view has no room for it, and Cancel is the only way out.
-    if (state is SliceState.Running) Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) { SlicingCard(state, Modifier) { studio.cancel() } }
+    if (state is SliceState.Running) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
+            SlicingCard(state, Modifier) { studio.cancel() }
+        }
+    }
     when (sheet) {
         "printer" -> PrinterSheet(studio) { sheet = null }
         "nozzle" -> NozzleSheet(studio) { sheet = null }
@@ -252,6 +256,12 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
     var moving by remember { mutableStateOf(false) }
     var layering by remember { mutableStateOf(false) }
     fun changed() { scene.touch(); studio.invalidate() }
+    fun scaleTo(percent: Float) {
+        if (studio.state is SliceState.Running) return // a finger already on the slider when the plate locked, or an arrow key
+        val k = percent / 100f
+        o.scale = Vec3(k, k, k)
+        changed()
+    }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -270,8 +280,13 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Scale", 13.sp, C.Sub, modifier = Modifier.width(48.dp))
             val pct = o.scale.x * 100f
-            Slider(pct, { v -> val k = v / 100f; o.scale = Vec3(k, k, k); changed() }, Modifier.weight(1f), valueRange = 10f..400f,
-                colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track))
+            Slider(
+                value = pct,
+                onValueChange = ::scaleTo,
+                modifier = Modifier.weight(1f),
+                valueRange = 10f..400f,
+                colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track),
+            )
             T("${pct.toInt()}%", 13.sp, modifier = Modifier.width(44.dp))
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {

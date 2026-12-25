@@ -374,7 +374,7 @@ class StudioLogicTest {
         s.addSample("cube", Shapes.box(10f, 10f, 10f))
         s.slice()
         kotlinx.coroutines.withTimeoutOrNull(5000) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(10) }
-        assertTrue(assertIs<SliceState.Failed>(s.state).message.startsWith("Couldn't read the sliced plate: "))
+        assertEquals<SliceState>(SliceState.Failed("The sliced file couldn't be read. Slice the plate again."), s.state)
     }
 
     @Test fun enginesCannotBeChangedWhileBusyOrToAnUnknownOne() = runBlocking {

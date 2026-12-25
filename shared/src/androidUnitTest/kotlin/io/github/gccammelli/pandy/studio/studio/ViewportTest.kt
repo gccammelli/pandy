@@ -178,6 +178,22 @@ class ViewportTest {
         assertTrue(o.x != x); assertEquals(1, moves)
     }
 
+    @Test fun draggingAnObjectThatIsNotSelectedTurnsTheCameraInstead() {
+        val o = plateObject(); scene.add(o); scene.add(plateObject(x = 20f, y = 20f)) // the second one is selected
+        val v = show(); val cam = v.camera(); cam.width = 400; cam.height = 300
+        val (sx, sy) = screenOf(cam, o.x, o.y, 0f); val x = o.x; val yaw = cam.yaw
+        v.touch(MotionEvent.ACTION_DOWN, sx to sy); v.touch(MotionEvent.ACTION_MOVE, (sx + 60f) to sy); v.touch(MotionEvent.ACTION_UP, (sx + 60f) to sy)
+        assertEquals(x, o.x); assertEquals(0, moves); assertTrue(cam.yaw != yaw)
+    }
+
+    @Test fun draggingAboveTheHorizonLeavesTheObjectWhereItWas() {
+        val o = plateObject(); scene.add(o)
+        val v = show(); val cam = v.camera(); cam.width = 400; cam.height = 300; cam.pitch = 5f
+        val (sx, sy) = screenOf(cam, o.x, o.y, 0f); val x = o.x; val y = o.y
+        v.touch(MotionEvent.ACTION_DOWN, sx to sy); v.touch(MotionEvent.ACTION_MOVE, sx to 1f)
+        assertEquals(x, o.x); assertEquals(y, o.y); assertEquals(0, moves)
+    }
+
     @Test fun aDragUnderWayStopsWhenThePlateLocks() {
         val o = plateObject(); scene.add(o)
         val v = show(); val cam = v.camera(); cam.width = 400; cam.height = 300

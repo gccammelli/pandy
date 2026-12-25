@@ -15,6 +15,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollTo
@@ -332,6 +335,29 @@ class PlateScreenTest {
         text("Prepare").performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performTouchInput { down(center); moveBy(androidx.compose.ui.geometry.Offset(width / 4f, 0f)) }
         compose.runOnIdle { assertTrue(scene.objects.single().scale.x > 1f); assertEquals(SliceState.Idle, studio.state); assertNull(scene.preview) }
+    }
+
+    @Test fun aFingerAlreadyOnTheScaleSliderChangesNothingOnceThePlateLocks() {
+        cube(); show()
+        val at = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).fetchSemanticsNode().boundsInRoot
+        compose.onRoot().performTouchInput { down(at.center); moveBy(androidx.compose.ui.geometry.Offset(at.width / 8f, 0f)) }
+        val slicing = SliceState.Running("Generating walls", .4f)
+        val scale = compose.runOnIdle { scene.objects.single().scale.x.also { studio.state = slicing } }
+        assertTrue(scale > 1f)
+        compose.onRoot().performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(at.width / 8f, 0f)); up() }
+        compose.runOnIdle { assertEquals(scale, scene.objects.single().scale.x); assertEquals<SliceState>(slicing, studio.state) }
+    }
+
+    @Test fun aKeyboardChangesNothingWhileSlicing() {
+        cube(); show()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionRight) }
+        val scale = compose.runOnIdle { scene.objects.single().scale.x }
+        assertTrue(scale != 1f) // the key reaches the slider while nothing is sliced
+        val slicing = SliceState.Running("Generating walls", .4f)
+        studio.state = slicing; compose.waitForIdle()
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionRight); pressKey(Key.Enter); pressKey(Key.Tab); pressKey(Key.Enter); pressKey(Key.Spacebar) }
+        compose.runOnIdle { assertEquals(scale, scene.objects.single().scale.x); assertEquals<SliceState>(slicing, studio.state) }
     }
 
     @Test @Config(qualifiers = "w640dp-h360dp-land") fun slicingCanBeCancelledOnASmallPhoneHeldSideways() {
