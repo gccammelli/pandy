@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Giancarlo Cammelli
+package io.github.gccammelli.pandy.studio.io
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Big projects open within what a phone gives an app, and only what is needed of an archive is unpacked. */
+class ThreeMfMemoryTest {
+    /** A part document with a flat grid of [side] x [side] squares, [z] high. */
+    private fun part(side: Int, z: Int): ByteArray = buildString {
+        append("""<model unit="millimeter"><resources><object id="1" type="model"><mesh><vertices>""")
+        for (y in 0..side) for (x in 0..side) append("""<vertex x="$x.1234567" y="$y.7654321" z="$z"/>""").append('\n')
+        append("</vertices><triangles>")
+        for (y in 0 until side) for (x in 0 until side) {
+            val a = y * (side + 1) + x; val b = a + side + 1
+            append("""<triangle v1="$a" v2="${a + 1}" v3="$b"/>""").append('\n').append("""<triangle v1="${a + 1}" v2="${b + 1}" v3="$b"/>""").append('\n')
+        }
+        append("</triangles></mesh></object></resources><build/></model>")
+    }.encodeToByteArray()
+
+    private fun project(parts: List<ByteArray>): ByteArray {
+        val objects = parts.indices.joinToString("") { """<object id="${it + 10}"><components><component p:path="/3D/Objects/o$it.model" objectid="1"/></components></object>""" }
+        val root = """<model xmlns:p="x"><resources>$objects</resources><build>${parts.indices.joinToString("") { """<item objectid="${it + 10}"/>""" }}</build></model>"""
+        return Zip.write(listOf("3D/3dmodel.model" to root.encodeToByteArray()) + parts.mapIndexed { i, p -> "3D/Objects/o$i.model" to p })
+    }
+
+    /**
+     * Seventeen parts of 65,000 triangles, as in the MakerWorld door closer that ran a phone out of memory. This JVM's heap is
+     * 512 MB (Gradle's default), like a phone's; an object for each vertex and triangle took over 1 GB.
+     */
+    @Test fun aProjectOfManyDensePartsOpensInAPhonesMemory() {
+        assertTrue(Runtime.getRuntime().maxMemory() <= 1L shl 30, "The test needs a phone-sized heap to mean anything")
+        val dense = part(180, 3)
+        val objects = ThreeMf.read(project(List(17) { dense }))
+        assertEquals(17, objects.size)
+        for (o in objects) {
+            assertEquals(181 * 181, o.mesh.vertexCount); assertEquals(180 * 180 * 2, o.mesh.triangleCount)
+            assertEquals(listOf(180.12346f, 180.76543f, 3f), o.mesh.positions.takeLast(3))
+            assertEquals(listOf(180 * 181 - 1, 181 * 181 - 1, 181 * 181 - 2), o.mesh.indices.takeLast(3))
+        }
+    }
+
+    @Test fun onlyThePartsOfTheAskedObjectsAreRead() {
+        val file = project(listOf(part(2, 1), "not a model".encodeToByteArray()))
+        assertEquals(8, ThreeMf.read(file, setOf("10" to 0)).single().mesh.triangleCount)
+        assertTrue(runCatching { ThreeMf.read(file) }.isFailure)
+    }
+
+    @Test fun unwantedEntriesAreLeftPacked() {
+        val file = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "two".encodeToByteArray(), "c.txt" to "three".encodeToByteArray()))
+        assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.names(file).toList())
+        assertEquals(mapOf("b.txt" to "two"), Zip.read(file) { it == "b.txt" }.mapValues { it.value.decodeToString() })
+        // Without its end record the archive is read as a stream, which must choose the same.
+        val stream = file.copyOf(file.size - 22)
+        assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.names(stream).toList())
+        assertEquals(mapOf("b.txt" to "two"), Zip.read(stream) { it == "b.txt" }.mapValues { it.value.decodeToString() })
+    }
+}

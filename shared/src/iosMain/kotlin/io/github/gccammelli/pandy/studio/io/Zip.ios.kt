@@ -5,6 +5,8 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.inflateRaw
 import io.github.gccammelli.pandy.zipStored
 
+actual fun isOutOfMemory(e: Throwable) = e is OutOfMemoryError
+
 actual object Zip {
     /** Largest total size of a ZIP's contents the app unpacks into memory. */
     const val MAX_EXPANDED = 400L shl 20
@@ -13,7 +15,7 @@ actual object Zip {
     private fun ByteArray.u32(i: Int) = u16(i).toLong() or (u16(i + 2).toLong() shl 16)
 
     /** Reads through the central directory: stored and deflated entries, no ZIP64. */
-    actual fun read(bytes: ByteArray): Map<String, ByteArray> {
+    actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> {
         fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
         var e = bytes.size - 22
         while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
@@ -34,13 +36,14 @@ actual object Zip {
             val l = local.toInt()
             val start = l + 30L + bytes.u16(l + 26) + bytes.u16(l + 28)
             if (start + comp > bytes.size) bad("entry out of range")
+            i += 46 + n + x + c
+            if (!wanted(name)) return@repeat
             val raw = bytes.copyOfRange(start.toInt(), (start + comp).toInt())
             entries[name] = when (method) {
                 0 -> raw.also { if (comp != size) bad("invalid stored entry") }
                 8 -> runCatching { inflateRaw(raw, size.toInt()) }.getOrElse { bad("invalid data") }
                 else -> bad("unsupported compression")
             }
-            i += 46 + n + x + c
         }
         return entries
     }

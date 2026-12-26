@@ -117,6 +117,11 @@ class StudioIntegrationTest {
         assertEquals("model.stl", sharedModelName("model", byteArrayOf()))
     }
 
+    @Test fun aFileTooBigForThePhoneSaysSoInPlainWords() {
+        assertEquals("Couldn't open big.3mf: it needs more memory than this phone gives Pandy.", openFailure("big.3mf", OutOfMemoryError("thrown while trying to throw an exception")))
+        assertEquals("Couldn't open big.3mf: no such file", openFailure("big.3mf", IllegalArgumentException("no such file")))
+    }
+
     @Test fun waitingFilesGoOnThePlateOnceTheProfilesAreLoaded() {
         StudioSession.open("cube.stl", stl)
         StudioSession.open("broken.stl", byteArrayOf(1, 2, 3))

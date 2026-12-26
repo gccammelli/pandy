@@ -14,8 +14,48 @@ data class SceneObject(val name: String, val mesh: Mesh, val transform: Mat4, va
 
 /** Reads common 3MF package layouts and writes a deterministic plain project. */
 object ThreeMf {
-    private data class Node(val name: String, val attrs: Map<String,String>, val children: MutableList<Node> = mutableListOf())
-    private data class Component(val objectId: String, val path: String?, val transform: Mat4)
+    private const val ROOT = "3D/3dmodel.model"
+    /** [packed]: the numbers of a "vertices" or "triangles" element, whose own children are not kept as nodes. */
+    private class Node(val name: String, val attrs: Map<String,String>, val packed: Packed? = null) { val children = ArrayList<Node>(if (packed == null) 4 else 0) }
+
+    /**
+     * The three numbers of each vertex or triangle, packed as the file is read. A mesh has hundreds of thousands of
+     * them: a [Node] for each took over 1 GB for a 17 MB project, more than any phone gives an app.
+     */
+    private sealed class Packed(val element: String, val keys: List<String>) {
+        var count = 0; protected set
+        /** Where the first value that is missing or no number was, or -1: only an object that is used is refused for it. */
+        var bad = -1; private set
+        fun add(values: Array<String?>) { for (v in values) { if (!put(v) && bad < 0) bad = count; count++ } }
+        /** Stores a value at [count]; false when it isn't a valid one. */
+        protected abstract fun put(value: String?): Boolean
+        /** Gives back the room that wasn't needed. */
+        abstract fun trim()
+
+        class Vertices : Packed("vertex", listOf("x", "y", "z")) {
+            var values = FloatArray(3 * 256); private set
+            override fun put(value: String?): Boolean {
+                if (count == values.size) values = values.copyOf(count * 2)
+                val v = value?.toFloatOrNull()?.takeIf { it.isFinite() } ?: return false
+                values[count] = v; return true
+            }
+            override fun trim() { if (values.size != count) values = values.copyOf(count) }
+        }
+
+        class Triangles : Packed("triangle", listOf("v1", "v2", "v3")) {
+            var values = IntArray(3 * 256); private set
+            override fun put(value: String?): Boolean {
+                if (count == values.size) values = values.copyOf(count * 2)
+                values[count] = value?.toIntOrNull() ?: return false
+                return true
+            }
+            override fun trim() { if (values.size != count) values = values.copyOf(count) }
+        }
+
+        companion object {
+            fun of(element: String): Packed? = when (element) { "vertices" -> Vertices(); "triangles" -> Triangles(); else -> null }
+        }
+    }
     private data class Model(val unit: Float, val objects: Map<String,Node>, val root: Node)
 
     /**
@@ -26,21 +66,24 @@ object ThreeMf {
 
     /** The build's objects, each with its (object id, instance number): a project's plates name them so. */
     fun readBuild(bytes: ByteArray, only: Set<Pair<String, Int>>? = null): List<Pair<Pair<String, Int>, SceneObject>> {
-        val entries=try { Zip.read(bytes) } catch(e: Exception) { throw IllegalArgumentException("Invalid 3MF ZIP: ${e.message}",e) }
-        val primary=entries["3D/3dmodel.model"] ?: entries.entries.firstOrNull { it.key.endsWith(".model") }?.value
+        fun <T> zip(read:()->T):T=try { read() } catch(e: Exception) { throw IllegalArgumentException("Invalid 3MF ZIP: ${e.message}",e) }
+        val names=zip { Zip.names(bytes) }
+        val primary=ROOT.takeIf { it in names } ?: names.firstOrNull { it.endsWith(".model") }
             ?: throw IllegalArgumentException("3MF archive has no model document")
-        val docs=HashMap<String,Model>()
-        fun document(path:String, data:ByteArray):Model = docs.getOrPut(path) { parseModel(data.decodeToString()) }
-        val rootModel=document("3D/3dmodel.model",primary)
+        // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
+        fun parse(entry:String):Model = parseModel(zip { Zip.read(bytes) { it==entry } }.getValue(entry).decodeToString())
+        val rootModel=parse(primary)
+        val docs=hashMapOf(ROOT to rootModel)
+        fun document(path:String):Model? = docs[path] ?: if(path in names) parse(path).also { docs[path]=it } else null
         val result=ArrayList<Pair<Pair<String,Int>,SceneObject>>();val builds=rootModel.root.child("build")?.children.orEmpty().filter { it.name.local()=="item" }
         var number=1; val seen=HashMap<String,Int>()
-        val layers=LayerFiles.read(entries, rootModel.objects.keys.toList())
+        val layers=LayerFiles.read(zip { Zip.read(bytes, LayerFiles::isLayerFile) }, rootModel.objects.keys.toList())
         for(item in builds) {
             val objectId=item.attrs["objectid"] ?: throw IllegalArgumentException("3MF build item has no objectid")
             val instance=seen.getOrElse(objectId) { 0 }; seen[objectId]=instance+1
             if(only!=null&&(objectId to instance) !in only) continue
             val node=rootModel.objects[objectId] ?: throw IllegalArgumentException("3MF object $objectId was not found")
-            val mesh=resolveMesh(node,rootModel,entries,docs,HashSet())
+            val mesh=resolveMesh(node,rootModel,::document,HashSet())
             val transform=parseTransform(item.attrs["transform"])
             val scaled=scaleMesh(mesh,rootModel.unit)
             val mmTransform=Mat4.translation(transform.m[12]*rootModel.unit,transform.m[13]*rootModel.unit,transform.m[14]*rootModel.unit) * Mat4(floatArrayOf(transform.m[0],transform.m[1],transform.m[2],0f,transform.m[4],transform.m[5],transform.m[6],0f,transform.m[8],transform.m[9],transform.m[10],0f,0f,0f,0f,1f))
@@ -49,20 +92,16 @@ object ThreeMf {
         return result
     }
 
-    private fun resolveMesh(node:Node, model:Model, entries:Map<String,ByteArray>, docs:MutableMap<String,Model>, visiting:MutableSet<Node>):Mesh {
+    private fun resolveMesh(node:Node, model:Model, document:(String)->Model?, visiting:MutableSet<Node>):Mesh {
         require(visiting.add(node)) { "Cyclic 3MF object components" }
         var mesh=node.child("mesh")?.let { parseMesh(it) } ?: Mesh.empty
         val components=node.child("components")?.children.orEmpty().filter { it.name.local()=="component" }
         for(c in components) {
             val id=c.attrs["objectid"] ?: throw IllegalArgumentException("3MF component has no objectid")
             val path=c.attrs.entries.firstOrNull { it.key.substringAfter(':')=="path" }?.value
-            val refModel=if(path==null) model else {
-                val normalized=normalizePath(path)
-                val data=entries[normalized] ?: throw IllegalArgumentException("3MF component model not found: $path")
-                docs.getOrPut(normalized) { parseModel(data.decodeToString()) }
-            }
+            val refModel=if(path==null) model else document(normalizePath(path)) ?: throw IllegalArgumentException("3MF component model not found: $path")
             val ref=refModel.objects[id] ?: throw IllegalArgumentException("3MF component object $id was not found")
-            val childMesh=resolveMesh(ref,refModel,entries,docs,visiting).let { scaleMesh(it,refModel.unit/model.unit) }
+            val childMesh=resolveMesh(ref,refModel,document,visiting).let { scaleMesh(it,refModel.unit/model.unit) }
             val transform=parseTransform(c.attrs["transform"])
             mesh=mesh.merged(childMesh.transformed(transform))
         }
@@ -71,12 +110,11 @@ object ThreeMf {
     }
 
     private fun parseMesh(meshNode:Node):Mesh {
-        val vertices=meshNode.child("vertices")?.children.orEmpty().filter { it.name.local()=="vertex" }
-        val positions=FloatArray(vertices.size*3)
-        for(i in vertices.indices) { positions[i*3]=number(vertices[i],"x");positions[i*3+1]=number(vertices[i],"y");positions[i*3+2]=number(vertices[i],"z") }
-        val tris=meshNode.child("triangles")?.children.orEmpty().filter { it.name.local()=="triangle" }
-        val indices=IntArray(tris.size*3)
-        for(i in tris.indices) for(j in 0..2) { val v=tris[i].attrs["v${j+1}"]?.toIntOrNull() ?: throw IllegalArgumentException("Invalid 3MF triangle index");require(v in vertices.indices) { "3MF triangle index out of range" };indices[i*3+j]=v }
+        val vertices=meshNode.child("vertices")?.packed as Packed.Vertices?;val triangles=meshNode.child("triangles")?.packed as Packed.Triangles?
+        if(vertices!=null&&vertices.bad>=0)throw IllegalArgumentException("Invalid 3MF vertex ${vertices.keys[vertices.bad%3]} coordinate")
+        val positions=vertices?.apply { trim() }?.values ?: FloatArray(0);val indices=triangles?.apply { trim() }?.values ?: IntArray(0)
+        val count=positions.size/3
+        for(i in indices.indices) { require(i!=triangles!!.bad) { "Invalid 3MF triangle index" };require(indices[i] in 0 until count) { "3MF triangle index out of range" } }
         return Mesh(positions,indices)
     }
 
@@ -91,7 +129,6 @@ object ThreeMf {
 
     private fun parseTransform(value:String?):Mat4 = if(value.isNullOrBlank()) Mat4.identity() else Mat4.fromThreeMf(value)
     private fun scaleMesh(mesh:Mesh,scale:Float)=if(scale==1f)mesh else Mesh(FloatArray(mesh.positions.size){mesh.positions[it]*scale},mesh.indices.copyOf())
-    private fun number(node:Node,key:String):Float=node.attrs[key]?.toFloatOrNull()?.takeIf { it.isFinite() } ?: throw IllegalArgumentException("Invalid 3MF vertex $key coordinate")
     private fun Node.child(local:String)=children.firstOrNull { it.name.local()==local }
     private fun String.local()=substringAfterLast(':')
     private fun normalizePath(path:String):String { val parts=ArrayList<String>();for(p in path.replace('\\','/').split('/')) when(p){"","."->Unit;".."->{if(parts.isNotEmpty())parts.removeAt(parts.lastIndex)};else->parts.add(p)};return parts.joinToString("/") }
@@ -109,17 +146,24 @@ object ThreeMf {
             while(i<xml.length && xml[i].isWhitespace())i++
             val start=i;while(i<xml.length && isNameChar(xml[i]))i++
             require(i>start) { "Malformed XML tag" };val name=xml.substring(start,i)
-            if(closing) { while(i<xml.length && xml[i]!='>')i++;require(i<xml.length) { "Unterminated XML closing tag" };if(stack.size>1)stack.removeAt(stack.lastIndex);i++;continue }
-            val attrs=LinkedHashMap<String,String>();var self=false
+            if(closing) { while(i<xml.length && xml[i]!='>')i++;require(i<xml.length) { "Unterminated XML closing tag" };if(stack.size>1)stack.removeAt(stack.lastIndex).packed?.trim();i++;continue }
+            val parent=stack.last();val packed=parent.packed?.takeIf { it.element==name.local() }
+            val attrs=if(packed==null)LinkedHashMap<String,String>() else null;val numbers=if(packed!=null)arrayOfNulls<String>(3) else null;var self=false
             while(i<xml.length) {
                 while(i<xml.length && (xml[i].isWhitespace() || xml[i]=='/')) { if(xml[i]=='/')self=true;i++ }
                 if(i>=xml.length)throw IllegalArgumentException("Unterminated XML start tag")
                 if(xml[i]=='>') { i++;break }
                 val a=i;while(i<xml.length && isNameChar(xml[i]))i++;require(i>a) { "Malformed XML attribute" };val key=xml.substring(a,i)
                 while(i<xml.length && xml[i].isWhitespace())i++;require(i<xml.length && xml[i]=='=') { "XML attribute lacks value" };i++;while(i<xml.length&&xml[i].isWhitespace())i++
-                require(i<xml.length && (xml[i]=='\''||xml[i]=='\"')) { "XML attribute value must be quoted" };val quote=xml[i++];val v=i;while(i<xml.length&&xml[i]!=quote)i++;require(i<xml.length) { "Unterminated XML attribute" };attrs[key]=decodeEntities(xml.substring(v,i));i++
+                require(i<xml.length && (xml[i]=='\''||xml[i]=='\"')) { "XML attribute value must be quoted" };val quote=xml[i++];val v=i;while(i<xml.length&&xml[i]!=quote)i++;require(i<xml.length) { "Unterminated XML attribute" }
+                if(attrs!=null)attrs[key]=decodeEntities(xml.substring(v,i)) else { val k=packed!!.keys.indexOf(key);if(k>=0)numbers!![k]=decodeEntities(xml.substring(v,i)) }
+                i++
             }
-            val node=Node(name,attrs);stack.last().children.add(node);if(!self)stack.add(node)
+            if(packed!=null) { packed.add(numbers!!);if(!self)stack.add(Node(name,emptyMap()));continue }
+            // Only a mesh's own numbers are packed: "vertices" and "triangles" elsewhere mean nothing here.
+            val node=Node(name,attrs!!,if(parent.name.local()=="mesh")Packed.of(name.local()) else null)
+            if(parent.packed==null)parent.children.add(node)
+            if(!self)stack.add(node)
         }
         return root.children.firstOrNull() ?: throw IllegalArgumentException("Empty XML document")
     }

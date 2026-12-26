@@ -26,6 +26,7 @@ import io.github.gccammelli.pandy.WebDownload
 import io.github.gccammelli.pandy.printerPreset
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.Platform
+import io.github.gccammelli.pandy.studio.io.isOutOfMemory
 import io.github.gccammelli.pandy.studio.studio.Studio
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -161,7 +162,7 @@ object StudioSession {
         files.forEach { (name, bytes, plate) ->
             runCatching { s.addFile(name, bytes, plate, replace && !opened); opened = true }
                 .onSuccess { runCatching { recents?.remember(name, bytes) } } // a list that can't be written is no reason to say the file didn't open
-                .onFailure { notice = "Couldn't open $name: ${it.message ?: it}" }
+                .onFailure { notice = openFailure(name, it) }
         }
         return opened
     }
@@ -186,7 +187,7 @@ suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
     files.forEach { (name, bytes) ->
         runCatching { studio.addFile(name, bytes); added = true }
             .onSuccess { runCatching { StudioSession.recents?.remember(name, bytes) } }
-            .onFailure { StudioSession.notice = "Couldn't open $name: ${it.message ?: it}" }
+            .onFailure { StudioSession.notice = openFailure(name, it) }
     }
     return added
 }
@@ -204,6 +205,10 @@ suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
         StudioSession.showPlate(nav)
     }
 }
+
+/** What the user is told about a file that didn't open. */
+internal fun openFailure(name: String, e: Throwable) =
+    "Couldn't open $name: " + if (isOutOfMemory(e)) "it needs more memory than this phone gives Pandy." else e.message ?: e.toString()
 
 /** Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves the list. */
 fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) {

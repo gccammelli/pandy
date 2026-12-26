@@ -668,7 +668,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             }
             state = SliceState.Running("Loading preview", 1f)
             val (model, warnings, sliced) = try { withContext(Dispatchers.Default) {
-                val files = Zip.read(run.sliced!!)
+                val files = Zip.read(run.sliced!!) { it == "Metadata/plate_1.gcode" || it == "Metadata/slice_info.config" }
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
