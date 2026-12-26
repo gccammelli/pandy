@@ -65,6 +65,8 @@ class RecentsTest {
         r.remember("a.stl", byteArrayOf(1)); val first = r.files.single()
         tight.indexFails = true; clock = 1; r.remember("a.stl", byteArrayOf(2))
         assertContentEquals(byteArrayOf(1), tight.readFile(first.id))
+        // And it is the list as it was that counts: the copy it can't name is thrown away.
+        assertEquals(listOf(first), r.files); assertEquals(setOf(first.id, "index.json"), tight.files.keys)
         // A phone that keeps nothing (the default) has no list and nothing breaks.
         val plain = StudioTestHost()
         val none = Recents(plain) { 5 }

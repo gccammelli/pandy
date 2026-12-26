@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import io.github.gccammelli.pandy.MainThreadStateRule
@@ -59,6 +60,7 @@ class OpeningTest {
         private val waiting = LinkedBlockingQueue<Runnable>()
         val threads = CopyOnWriteArrayList<Thread>()
         override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        fun waits() = waiting.isNotEmpty()
         fun step() { val block = waiting.remove(); Thread { threads += Thread.currentThread(); block.run() }.apply { start(); join() } }
     }
 
@@ -308,6 +310,63 @@ class OpeningTest {
                 assertFailsWith<CancellationException>(name) { ModelFile.read("big.stl", file) { if (++n == stopAt) throw CancellationException() } }
                 assertEquals(stopAt, n)
             }
+        }
+    }
+
+    /** A recently opened file can have to wait for a copy still being written: that is part of opening it, so the screen is locked and says so. */
+    @Test fun aRecentFileThatHasToWaitLocksTheScreenAndCanBeCancelled() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        val stuck = Gate(); val entry = RecentFile("1-a", "a.stl", 1, 3); var index = """[{"id":"1-a","name":"a.stl","at":1,"size":3}]"""
+        val phone = object : Platform by host {
+            override suspend fun pickModels() = picked
+            override fun saveFile(id: String, bytes: ByteArray) = true.also { if (id == "index.json") index = bytes.decodeToString() }
+            override fun readFile(id: String) = if (id == "index.json") index.encodeToByteArray() else cube
+            override fun deleteFile(id: String) = Unit
+        }
+        val recents = Recents(phone, stuck) { 5 }
+        compose.runOnIdle { StudioSession.recents = recents; mainScope().launch { recents.remember("slow.stl", cube) } } // never gets to run
+        show { Home(studio, nav) }
+        fun tap() { text("a.stl").performClick(); compose.waitForIdle(); compose.onAllNodesWithText("Open another")[1].performClick(); compose.waitForIdle() } // the sheet's button
+        tap()
+        compose.runOnIdle { assertEquals("a.stl", StudioSession.opening) }
+        compose.mainClock.advanceTimeBy(400)
+        text("Opening").assertExists()
+        for (locked in listOf("Add a model", "Open another", "Benchy", "Continue")) text(locked).assertDoesNotExist()
+        text("Cancel").performClick()
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertNull(StudioSession.notice); assertEquals(listOf("old"), names()); assertEquals(StudioScreen.Home, nav.current); assertEquals(listOf(entry), recents.files) }
+        // Another file opens although the write is still stuck.
+        picked = listOf("next.stl" to cube)
+        compose.runOnIdle { mainScope().launch { openProject(phone, studio, nav) } }
+        gate.step(); compose.waitForMain { names() == listOf("next") }
+        compose.runOnIdle { assertNull(StudioSession.opening) }
+    }
+
+    /** From the tap to the plate there is no moment in which something else could be put in the editor and then be replaced. */
+    @Test fun aRecentFileIsLockedFromTheTapToThePlate() {
+        val seen = CopyOnWriteArrayList<String?>()
+        val phone = object : Platform by host { override fun readFile(id: String) = if (id == "index.json") null else cube.also { seen += StudioSession.opening } }
+        compose.runOnIdle { StudioSession.recents = Recents(phone, gate); mainScope().launch { openRecent(studio, nav, RecentFile("1-a", "a.stl", 1, 3)) } }
+        val changes = CopyOnWriteArrayList<String?>()
+        compose.setContent { androidx.compose.runtime.LaunchedEffect(Unit) { androidx.compose.runtime.snapshotFlow { StudioSession.opening }.collect { changes += it } } }
+        compose.waitForIdle()
+        gate.step(); compose.waitForMain { gate.waits() } // the copy is read, and now the model in it
+        compose.runOnIdle { assertEquals("a.stl", StudioSession.opening) }
+        gate.step(); compose.waitForMain { names() == listOf("a") }
+        compose.waitForIdle()
+        assertEquals(listOf<String?>("a.stl"), seen); assertEquals(listOf("a.stl", null), changes.toList())
+    }
+
+    @Test fun aRecentFileThatIsGoneOrUnreadableUnlocksTheScreen() {
+        var read: () -> ByteArray? = { null }
+        val phone = object : Platform by host { override fun readFile(id: String) = if (id == "index.json") null else read(); override fun deleteFile(id: String) = Unit }
+        compose.runOnIdle { StudioSession.recents = Recents(phone, gate) }
+        for ((how, notice) in listOf<Pair<() -> ByteArray?, String>>({ null } to "no longer kept", { throw OutOfMemoryError() } to "more memory")) {
+            read = how
+            compose.runOnIdle { StudioSession.notice = null; mainScope().launch { openRecent(studio, nav, RecentFile("1-a", "a.stl", 1, 3)) } }
+            compose.runOnIdle { assertEquals("a.stl", StudioSession.opening) }
+            gate.step(); compose.waitForMain { StudioSession.notice != null }
+            compose.runOnIdle { assertTrue(notice in StudioSession.notice!!); assertNull(StudioSession.opening) }
         }
     }
 }

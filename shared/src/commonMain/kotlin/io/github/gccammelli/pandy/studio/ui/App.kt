@@ -179,6 +179,9 @@ object StudioSession {
     /** As [startOpening], and waits for it. The file still opens when the caller goes away meanwhile. */
     internal suspend fun <T> open(work: suspend () -> T): T = startOpening(work).await()
 
+    /** Runs [work], which gets hold of file [name] and opens it: the screen is locked from the start, not only once there is something to read. */
+    internal suspend fun <T> opening(name: String, work: suspend () -> T): T { opening = name; return try { work() } finally { opening = null } }
+
     /** Stops opening files: the one being read and those after it change nothing. */
     fun cancelOpening() = openings.coroutineContext.cancelChildren()
 
@@ -282,15 +285,17 @@ private suspend fun picked(platform: Platform): List<Pair<String, ByteArray>>? =
  * the list; one that can't be read now stays in it.
  */
 suspend fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) = StudioSession.open {
-    val bytes = try {
-        StudioSession.recents?.read(file)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Throwable) {
-        StudioSession.notice = openFailure(file.name, e); return@open
+    StudioSession.opening(file.name) {
+        val bytes = try {
+            StudioSession.recents?.read(file)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            StudioSession.notice = openFailure(file.name, e); return@opening
+        }
+        if (bytes == null) StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."
+        else { StudioSession.notice = null; replaceProject(studio, nav, listOf(file.name to bytes)) }
     }
-    if (bytes == null) StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."
-    else { StudioSession.notice = null; replaceProject(studio, nav, listOf(file.name to bytes)) }
 }
 
 /** Lets the user pick models and adds them to the open project, then shows the plate they went on. */

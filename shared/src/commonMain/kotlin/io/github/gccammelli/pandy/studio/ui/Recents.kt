@@ -51,8 +51,11 @@ class Recents(private val platform: Platform, private val io: CoroutineContext =
         if (!withContext(io) { platform.saveFile(id, bytes) }) return
         val (same, others) = files.partition { it.name == name }
         val kept = listOf(RecentFile(id, name, at, bytes.size.toLong())) + others
-        // The list is written first: a copy is only thrown away once nothing on the phone points at it any more.
+        // The list is written first: a copy is only thrown away once nothing on the phone points at it any more. When the
+        // list can't be written it stays as it was, and it is the new copy that nothing points at.
+        val before = files
         if (store(kept.take(MAX_FILES))) (same + kept.drop(MAX_FILES)).filter { it.id != id }.forEach { platform.deleteFile(it.id) }
+        else { files = before; if (before.none { it.id == id }) platform.deleteFile(id) }
     }
 
     /** The kept copy, or null when it is gone (storage cleared): the entry then leaves the list. One that can't be read throws and stays. */
