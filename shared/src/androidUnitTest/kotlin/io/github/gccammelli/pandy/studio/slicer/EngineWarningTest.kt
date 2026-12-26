@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.slicer
 
+import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.SliceState
@@ -36,7 +37,7 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
 
     @AfterTest fun stop() { executor.shutdown() }
 
-    private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState = runBlocking(scope.coroutineContext) {
+    private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap(), place: Studio.() -> Unit = {}): SliceState = runBlocking(scope.coroutineContext) {
         assumeTrue("the $engineId command line and resources are set", cli != null || resources != null)
         // Set but wrong is a mistake, not a reason to skip an engine in silence.
         assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
@@ -47,14 +48,15 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
         assertNull(s.loadError, s.loadError)
         for ((name, mesh) in objects) s.addSample(name, mesh)
         for ((k, v) in settings) s.set(k, Setting.One(v))
+        s.place()
         s.slice()
         // Longer than EngineDesktop gives the slicer, so a worker that died fails the test instead of hanging it.
         kotlinx.coroutines.withTimeout(6 * 60_000L) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(50) }
         s.state
     }
 
-    private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState.Done =
-        slice(*objects, settings = settings).let { it as? SliceState.Done ?: fail("slice: $it") }
+    private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap(), place: Studio.() -> Unit = {}): SliceState.Done =
+        slice(*objects, settings = settings, place = place).let { it as? SliceState.Done ?: fail("slice: $it") }
 
     private fun Mesh.moved(x: Float, y: Float, z: Float) = Mesh(FloatArray(positions.size) { positions[it] + when (it % 3) { 0 -> x; 1 -> y; else -> z } }, indices)
     private operator fun Mesh.plus(o: Mesh) = Mesh(positions + o.positions, indices + IntArray(o.indices.size) { o.indices[it] + vertexCount })
@@ -83,6 +85,19 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
     @Test fun aSupportedOrPlainPlateHasNoWarning() {
         assertEquals(emptyList(), sliced("ninja" to floating, settings = mapOf("enable_support" to "1")).run.warnings)
         assertEquals(emptyList(), sliced("cube" to cube).run.warnings)
+    }
+
+    /** Placed away from the middle, one of them turned and with an overhang: printed right there, so there is nothing to warn about. */
+    @Test fun objectsArePrintedWhereTheyStand() {
+        val foot = Shapes.box(40f, 6f, 6f) + Shapes.box(6f, 30f, 6f).moved(0f, 6f, 0f) + Shapes.box(6f, 60f, 3f).moved(20f, 0f, 6f)
+        val done = sliced("foot" to foot, "cube" to cube, settings = mapOf("enable_support" to "1", "brim_type" to "outer_only", "brim_width" to "5")) {
+            val (a, b) = scene.objects
+            a.x = 60f; a.y = 70f; a.rotZ = 90f; b.x = 200f; b.y = 190f
+            scene.touch(); invalidate()
+        }
+        assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED })
+        val boxes = Zip.read(done.run.sliced!!).getValue("Metadata/plate_1.json").decodeToString()
+        assertTrue("\"foot\"" in boxes && "\"cube\"" in boxes, "the engine lists the objects the check looks for")
     }
 
     @Test fun layersWithNothingToPrintAreRefused() {
