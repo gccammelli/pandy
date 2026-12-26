@@ -139,16 +139,21 @@ fun trayLabel(tray: Int, h3c: Boolean = false): String = when {
     else -> "AMS ${'A' + tray / 4}${tray % 4 + 1}"
 }
 
-/** Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. */
+/**
+ * Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. [shown]: the
+ * tray of each filament as the user confirmed it; the send stops if the plate would print from another one.
+ */
 suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
                             picked: Map<Int, PickedSpool> = emptyMap(),
                             start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
+                            shown: List<Int>? = null,
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
         // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
         requireStudioPicks(print, live, picked)
+        if (shown != null && studioTrays(print, live, picked) != shown) throw ApiException("The loaded filament has changed. Review the print and try again.")
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
     val (_, planned) = ready()
@@ -169,8 +174,8 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     var leveling by remember { mutableStateOf(true) }
     var flow by remember { mutableStateOf(true) } // on by default, as in Handy
     var timelapse by remember { mutableStateOf(Repo.timelapseDefault) }
-    // While "Start print?" is open: the spools the sheet showed when Print was tapped, by filament index.
-    var confirm by remember { mutableStateOf<Map<Int, PickedSpool>?>(null) }
+    // While "Start print?" is open: the spools (by filament index) and trays the sheet showed when Print was tapped.
+    var confirm by remember { mutableStateOf<Pair<Map<Int, PickedSpool>, List<Int>>?>(null) }
     var sending by remember { mutableStateOf(false) }
     // Home Assistant mode doesn't know the printer's access code; it's asked once, here.
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
@@ -192,7 +197,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = {
             // Each filament goes to the spool shown now, matched ones included, or the send stops.
-            confirm = picked + trays.withIndex().mapNotNull { (i, tray) -> spools.firstOrNull { it.first == tray }?.let { (_, s) -> i to PickedSpool(tray, s) } }
+            confirm = (picked + trays.withIndex().mapNotNull { (i, tray) -> spools.firstOrNull { it.first == tray }?.let { (_, s) -> i to PickedSpool(tray, s) } }) to trays
         }, confirmEnabled = ready && !sending) {
         T(print.name.removeSuffix(".gcode.3mf"), 16.sp, weight = FontWeight.Medium)
         Gap(2.dp)
@@ -234,7 +239,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         ToggleLine("Flow dynamics calibration", flow, !sending) { flow = it }
         ToggleLine("Timelapse", timelapse, !sending) { timelapse = it }
     }
-    confirm?.let { shown -> AlertDialog(
+    confirm?.let { (held, shown) -> AlertDialog(
         onDismissRequest = { confirm = null },
         containerColor = C.Card,
         title = { T(if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
@@ -249,7 +254,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, shown) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, held, shown = shown) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }

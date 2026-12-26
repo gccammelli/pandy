@@ -365,6 +365,20 @@ class StudioIntegrationTest {
         } finally { Repo.state.value = before }
     }
 
+    @Test fun aHolderWithoutASetFilamentIsNotSwappedForASpoolThatAppears() = runBlocking {
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        // Confirmed on the external holder, whose filament isn't set; then the AMS reports, with a PLA.
+        assertEquals(listOf(254), studioTrays(print, externalOnly("sensor.ext1" to """{"type":"","empty":"true"}""")))
+        val now = printer()
+        assertTrue(studioTrays(print, now).single() < 254)
+        val before = Repo.state.value
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = listOf(254)) }
+            assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
     @Test fun aPickThatHoldsIsUploadedAndRecheckedBeforeTheStart() = runBlocking {
         // Both holders loaded with orange PLA, Ext 2 picked for a PETG plate: the checks pass and the plate is uploaded.
         // While it uploads Ext 2 is emptied, so the recheck after the upload refuses the start.
