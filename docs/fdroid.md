@@ -28,7 +28,7 @@ F-Droid finds new versions from the `v*` tags. If a release does not match, F-Dr
 - **Slicer plugin**: a separate AGPL-3.0 app with both engines (Bambu Studio and OrcaSlicer), downloaded from GitHub.
   F-Droid allows this only when the user opts in knowing that F-Droid's checks do not apply. The text is
   `SLICER_CONSENT` and `UPDATE_CHECKS` in `GetSlicer.kt`; keep that meaning when rewording.
-- **Model sites**: MakerWorld, Printables and Thingiverse are non-free services, declared as `NonFreeNet`.
+- **Model sites**: MakerWorld, Printables, Thingiverse and Cults3D are non-free services, declared as `NonFreeNet`.
 - **Bambu Handy**: when the printer only accepts Bambu's own apps, Pandy offers to open Handy, or its Play Store page.
 - **Test G-code**: F-Droid's scanner refuses the `.gcode.gz` test files, so the recipe removes them. They are not in
   the app.

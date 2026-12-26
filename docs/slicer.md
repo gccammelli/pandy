@@ -51,7 +51,7 @@ one. **Save** checks it answers. An address entered here is used instead of the 
 
 ## Print a model
 
-1. **Models** tab (tap it again, or press and hold it, to switch between MakerWorld, Thingiverse and Printables): open a model and tap the magenta **Print** (where MakerWorld shows "Open in Bambu Handy"; on models
+1. **Models** tab (tap it again, or press and hold it, to switch between MakerWorld, Thingiverse, Printables and Cults3D): open a model and tap the magenta **Print** (where MakerWorld shows "Open in Bambu Handy"; on models
    without it, Pandy's Print sits above "Download 3MF", which stays a plain download). Sign in to MakerWorld once.
 2. Pandy picks the profile made for your printer when the model has one, and shows its plates with their pictures,
    the filaments and which AMS slot each uses, and Handy's options (bed leveling, flow calibration, timelapse).
@@ -79,6 +79,9 @@ limited by the filament's maximum flow. Filament temperatures, custom G-code and
 editor are not available here.
 
 ## When Print doesn't show
+
+On Cults3D there is no **Print**: downloads there are usually ZIP files, which Pandy saves to the phone. Unpack the ZIP and
+open its STL or 3MF in Studio.
 
 On Thingiverse and Printables, **Print** appears when a printer is set up in Pandy. On MakerWorld, the printer must
 take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: Settings › Network, or WLAN on P1/A1).
