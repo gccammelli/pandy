@@ -33,9 +33,9 @@ object ThreeMf {
         abstract fun trim()
 
         class Vertices : Packed("vertex", listOf("x", "y", "z")) {
-            var values = FloatArray(3 * 256); private set
+            var values = FloatArray(0); private set
             override fun put(value: String?): Boolean {
-                if (count == values.size) values = values.copyOf(count * 2)
+                if (count == values.size) values = values.copyOf(maxOf(3 * 256, count * 2))
                 val v = value?.toFloatOrNull()?.takeIf { it.isFinite() } ?: return false
                 values[count] = v; return true
             }
@@ -43,9 +43,9 @@ object ThreeMf {
         }
 
         class Triangles : Packed("triangle", listOf("v1", "v2", "v3")) {
-            var values = IntArray(3 * 256); private set
+            var values = IntArray(0); private set
             override fun put(value: String?): Boolean {
-                if (count == values.size) values = values.copyOf(count * 2)
+                if (count == values.size) values = values.copyOf(maxOf(3 * 256, count * 2))
                 values[count] = value?.toIntOrNull() ?: return false
                 return true
             }

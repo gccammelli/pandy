@@ -57,4 +57,22 @@ class ThreeMfMemoryTest {
         assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.names(stream).toList())
         assertEquals(mapOf("b.txt" to "two"), Zip.read(stream) { it == "b.txt" }.mapValues { it.value.decodeToString() })
     }
+
+    @Test fun emptyMeshElementsTakeNoRoom() {
+        val file = Zip.write(listOf("3D/3dmodel.model" to ("""<model><resources><object id="1"><mesh>""" + "<vertices/>".repeat(300_000) + "</mesh></object></resources><build/></model>").encodeToByteArray()))
+        assertEquals(0, ThreeMf.read(file).size)
+    }
+
+    /** The names must be of the entries a read then finds, also when the directory turns out to be unusable half way. */
+    @Test fun namesAndContentsComeFromTheSameReader() {
+        val file = Zip.write(listOf("one.txt" to "one".encodeToByteArray(), "two.txt" to "two".encodeToByteArray()))
+        val directory = file.indices.first { file.copyOfRange(it, it + 4).contentEquals(byteArrayOf(0x50, 0x4b, 1, 2)) }
+        val second = directory + 46 + 7
+        file[directory + 46] = 'X'.code.toByte() // the directory's first name isn't the entry's own
+        for (spoil in listOf(second + 8 to 1, second + 10 to 99)) { // encrypted; an unknown compression
+            val bad = file.copyOf().also { it[spoil.first] = spoil.second.toByte() }
+            assertEquals(listOf("one.txt", "two.txt"), Zip.names(bad).toList())
+            assertEquals(Zip.names(bad), Zip.read(bad).keys)
+        }
+    }
 }

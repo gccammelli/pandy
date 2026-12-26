@@ -51,9 +51,13 @@ actual object Zip {
      * Reads the entries through the central directory. Unlike a stream reader this also takes entries stored with a data
      * descriptor (sizes after the data), which the slicers write: a stream reader drops or rejects them. ZIP64 fields are
      * read too, as the desktop slicers write them even in small projects. Null when the archive has no central directory
-     * this can follow (encrypted, inconsistent), so the stream reader can try.
+     * this can follow (encrypted, inconsistent), so the stream reader can try. That is settled before [wanted] is asked
+     * for anything: a name taken from a directory that is then given up would be of no entry the stream reader finds.
      */
     private fun readCentral(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray>? = try { central(bytes, wanted) } catch (e: IndexOutOfBoundsException) { null }
+
+    /** An entry as the directory lists it; [start]: where its [packed] bytes are. */
+    private data class Listed(val name: String, val method: Int, val crc: Long, val start: Long, val packed: Long, val length: Long)
 
     private fun central(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray>? {
         val size = bytes.size.toLong()
@@ -78,7 +82,7 @@ actual object Zip {
             i--
         }
         if (end < 0) return null
-        val entries = LinkedHashMap<String, ByteArray>(); val names = HashSet<String>()
+        val names = HashSet<String>(); val listed = ArrayList<Listed>()
         var p = dirOffset; var total = 0L
         repeat(count) {
             if (p + 46 > end || u32(bytes, p.toInt()) != 0x02014b50L) return null
@@ -86,7 +90,7 @@ actual object Zip {
             val flags = u16(bytes, at + 8); val method = u16(bytes, at + 10); val crc = u32(bytes, at + 16)
             var packed = u32(bytes, at + 20); var length = u32(bytes, at + 24)
             val nameLength = u16(bytes, at + 28); val extra = u16(bytes, at + 30); val comment = u16(bytes, at + 32); var local = u32(bytes, at + 42)
-            if (flags and 1 != 0 || p + 46 + nameLength + extra > end) return null
+            if (flags and 1 != 0 || (method != 0 && method != 8) || p + 46 + nameLength + extra > end) return null
             if (packed == 0xffffffffL || length == 0xffffffffL || local == 0xffffffffL) {
                 // The numbers that don't fit are in the ZIP64 extra field, in this order.
                 var x = at + 46 + nameLength; val last = x + extra
@@ -109,10 +113,14 @@ actual object Zip {
             require(length <= MAX_EXPANDED - total) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
             total += length
             p += 46 + nameLength + extra + comment
-            if (!wanted(name)) return@repeat
+            listed.add(Listed(name, method, crc, start, packed, length))
+        }
+        val entries = LinkedHashMap<String, ByteArray>()
+        for ((name, method, crc, start, packed, length) in listed) {
+            if (!wanted(name)) continue
             val data = when (method) {
                 0 -> { require(packed == length) { "Malformed ZIP archive: $name is damaged" }; bytes.copyOfRange(start.toInt(), (start + length).toInt()) }
-                8 -> {
+                else -> {
                     // Inflated into a growing buffer, never past the declared size: a false size can't make it allocate.
                     val inflater = Inflater(true)
                     try {
@@ -127,7 +135,6 @@ actual object Zip {
                         out.toByteArray()
                     } finally { inflater.end() }
                 }
-                else -> return null
             }
             val check = CRC32(); check.update(data)
             require(check.value == crc) { "Malformed ZIP archive: $name is damaged" }
