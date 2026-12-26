@@ -362,9 +362,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** The value the slice will use for a process option: the user's change, else the preset's. */
     fun value(key: String): Setting? = overrides[key] ?: process?.get(key)
 
+    /** What the user gets without a change: the preset's value, else the engine's own default where the add-on tells it. */
+    fun unchanged(key: String): Setting? = process?.get(key) ?: schema?.get(key)?.defaultSetting
+
     fun set(key: String, value: Setting) {
         if (key in io.github.gccammelli.pandy.studio.slicer.BLOCKED_OPTIONS) return
-        if (process?.get(key) == value) overrides.remove(key) else overrides[key] = value
+        if (unchanged(key) == value) overrides.remove(key) else overrides[key] = value
         invalidate()
     }
 
@@ -510,11 +513,15 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun primeTower(): Boolean = (option("enable_prime_tower") ?: "1") == "1" && option("spiral_mode") != "1" &&
         (toolsUsed().size > 1 || option("timelapse_type") == "1" || option("enable_wrapping_detection") == "1")
 
-    /** 1-based filaments the plate prints with: each object's, and the supports' when they name their own (0 = the object's). */
+    /**
+     * 1-based filaments the plate prints with: each object's, and those that supports or OrcaSlicer's "Filament for
+     * features" name for themselves (0 = the object's).
+     */
     private fun toolsUsed(): Set<Int> {
         val used = scene.objects.map { it.filament + 1 }.toMutableSet()
-        if (option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0)
-            for (key in listOf("support_filament", "support_interface_filament")) option(key)?.toIntOrNull()?.takeIf { it in 1..filaments.size }?.let { used += it } // a filament the job lacks: the engine uses the object's
+        val support = option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0
+        for (key in FEATURE_FILAMENTS + if (support) listOf("support_filament", "support_interface_filament") else emptyList())
+            option(key)?.toIntOrNull()?.takeIf { it in 1..filaments.size }?.let { used += it } // a filament the job lacks: the engine uses the object's
         return used
     }
 
@@ -574,9 +581,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         scene.touch(); invalidate()
     }
 
-    /** The plate's filaments as a print needs them: slot (from 1), type and colour of each one an object uses. */
+    /** The plate's filaments as a print needs them: slot (from 1), type and colour of each one it prints with. */
     fun usedFilaments(): List<Map<String, String>> =
-        scene.objects.map { it.filament }.distinct().sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
+        toolsUsed().map { it - 1 }.sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
             filaments.getOrNull(i)?.let { (preset, color) ->
                 mapOf("id" to "${i + 1}", "type" to (preset.string("filament_type") ?: preset.name.substringBefore(" @")), "color" to color)
             }
@@ -700,6 +707,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
         /** Whether a file is a 3MF project (plates, print settings) rather than a plain model. Unpacks the file. */
         fun isProject(name: String, bytes: ByteArray) = name.lowercase().endsWith(".3mf") && runCatching { requirePlainEditorModel(bytes) }.isFailure
+
+        /** OrcaSlicer's "Filament for features" settings: the filament each one is printed with, 0 for the object's. */
+        private val FEATURE_FILAMENTS = listOf("outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+            "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id", "wipe_tower_filament")
 
         /** Bambu Studio's CLI logs its steps; these map to the progress shown while slicing. */
         private val STEPS = listOf(

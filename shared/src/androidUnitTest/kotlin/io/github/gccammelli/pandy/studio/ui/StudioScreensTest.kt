@@ -51,9 +51,19 @@ class StudioScreensTest {
         "sparse_infill_pattern":{"type":"coEnum","label":"Infill pattern","enum":["grid","gyroid"],"enum_labels":["Grid","Gyroid"],"tooltip":"Pattern of the infill"},
         "enable_support":{"type":"coBool","label":"Enable support","tooltip":"Generate supports"},
         "wall_loops":{"type":"coInt","label":"Wall loops","min":1.0,"max":20.0},
-        "sparse_infill_density":{"type":"coPercent","label":"Infill density","min":0.0,"max":100.0}}"""
+        "sparse_infill_density":{"type":"coPercent","label":"Infill density","min":0.0,"max":100.0},
+        "timelapse_type":{"type":"coEnum","label":"Timelapse","enum":["0","1"],"enum_labels":["Traditional","Smooth"]},
+        "thick_bridges":{"type":"coBool","label":"Thick bridges"},
+        "exclude_object":{"type":"coBool","label":"Exclude objects","default":"1"},
+        "tip_diameter":{"type":"coFloat","label":"Tip diameter","min":0.1,"max":10.0},
+        "default_jerk":{"type":"coFloats","label":"Default jerk","min":0.0,"default":["9","9"]},
+        "flow_model":{"type":"coStrings","label":"Flow model"},
+        "post_process":{"type":"coStrings","label":"Scripts"},
+        "slicing_pipeline_plugin":{"type":"coStrings","label":"Slicing plugin"}}"""
     private val layout = """{"process":[{"page":"Quality","groups":[{"title":"Layers","options":["layer_height","wall_loops"]}]},
         {"page":"Strength","groups":[{"title":"Infill","options":["sparse_infill_pattern","sparse_infill_density"]},{"title":"Walls","options":["enable_support","ghost_option"]}]},
+        {"page":"Others","groups":[{"title":"Special mode","options":["timelapse_type","thick_bridges","exclude_object","tip_diameter","default_jerk","flow_model"]},
+            {"title":"Scripts","options":["post_process","slicing_pipeline_plugin"]}]},
         {"page":"Dependencies","groups":[{"title":"Hidden","options":["layer_height"]}]}],"filament":[]}"""
     private val files = studioTestProfiles.toMutableMap().apply {
         put("profiles/BBL/process/std.json", """{"type":"process","name":"0.20mm Standard @BBL X1C","instantiation":"true","layer_height":"0.2","wall_loops":"2","sparse_infill_pattern":"grid",
@@ -108,6 +118,40 @@ class StudioScreensTest {
         text("Reset all").performClick()
         compose.runOnIdle { assertTrue(studio.overrides.isEmpty()) }
         text("Reset all").assertDoesNotExist()
+    }
+
+    @Test fun settingsThePresetDoesNotNameAreListedAndCanBeChanged() {
+        show { SettingsScreen(studio, nav, 0) }
+        text("Search 10 settings").assertExists()
+        text("Others").performClick()
+        assertEquals(3, count("Default") - count("Default jerk")) // the three whose default the add-on doesn't tell
+        text("9").assertExists()
+        for (hidden in listOf("Flow model", "Scripts", "Slicing plugin")) assertEquals(0, count(hidden), hidden)
+        // A choice: nothing is marked as chosen until the user picks one, and resetting gives it back to the slicer.
+        text("Timelapse").performClick(); text("Smooth").performClick(); compose.waitForIdle()
+        assertEquals(Setting.One("1"), studio.overrides["timelapse_type"]); text("Others · 1").assertExists()
+        text("Timelapse").performClick(); text("Reset to the default").performClick()
+        compose.runOnIdle { assertTrue(studio.overrides.isEmpty()) }
+        // A switch whose state isn't known asks for one.
+        text("Thick bridges").performClick(); text("Off").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("thick_bridges" to Setting.One("0")), studio.overrides.toMap()) }
+        compose.runOnIdle { studio.reset("thick_bridges") }
+        // A number starts empty, without an error, and keeps the slicer's limits.
+        text("Tip diameter").performClick()
+        text("Min 0.1 · Max 10 · Default: the slicer's own").assertExists(); text("Apply").assertIsNotEnabled()
+        field().performTextReplacement("20"); text("At most 10").assertExists()
+        field().performTextReplacement("0.6"); text("Apply").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("tip_diameter" to Setting.One("0.6")), studio.overrides.toMap()) }
+    }
+
+    @Test fun aKnownDefaultIsShownAndChoosingItAgainIsNoChange() {
+        assertEquals(null, studio.value("exclude_object")) // only shown: the slice leaves it to the engine
+        studio.set("exclude_object", Setting.One("0")); assertEquals(setOf("exclude_object"), studio.overrides.keys.toSet())
+        studio.set("exclude_object", Setting.One("1")); assertTrue(studio.overrides.isEmpty())
+        show { SettingsScreen(studio, nav, 2) }
+        text("Default jerk").performClick(); text("Min 0 · Default: 9").assertExists()
+        field().performTextReplacement("7"); text("Apply").performClick()
+        compose.runOnIdle { assertEquals(Setting.Many(listOf("7", "7")), studio.overrides["default_jerk"]) }
     }
 
     @Test fun theSettingsSearchFindsByNameKeyOrHelpAcrossPages() {

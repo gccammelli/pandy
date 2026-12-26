@@ -18,8 +18,10 @@ import java.util.concurrent.TimeUnit
  * arguments, and every log line passed on. Each run gets a temporary folder, deleted when it ends, however it ends.
  *
  * [strict]: the slicer's warnings are not collected, and OrcaSlicer refuses a plate it would warn about.
+ * [pandy]: the add-on's own folder for this engine (schema.json, layout.json); a desktop slicer has none.
  */
-internal class EngineDesktop(private val engineId: String, private val cli: File, private val resources: File, private val strict: Boolean = false) : Platform {
+internal class EngineDesktop(private val engineId: String, private val cli: File, private val resources: File, private val strict: Boolean = false,
+                             private val pandy: File? = null) : Platform {
     private val settings = mutableMapOf<String, String>()
     /** Every job run so far, oldest first. */
     val jobs = mutableListOf<SliceJob>()
@@ -29,7 +31,9 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
     override suspend fun engineInfo() = EngineInfo("desktop", "desktop", "desktop", id = engineId, name = engineId)
     override fun loadSetting(key: String) = settings[key]
     override fun saveSetting(key: String, value: String) { settings[key] = value }
-    override suspend fun profiles() = ProfileSource { File(resources, it).takeIf { f -> f.isFile }?.readText() }
+    override suspend fun profiles() = ProfileSource {
+        (if (it.startsWith("pandy/") && pandy != null) File(pandy, it.removePrefix("pandy/")) else File(resources, it)).takeIf { f -> f.isFile }?.readText()
+    }
 
     override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun = run(job, onLog)
 

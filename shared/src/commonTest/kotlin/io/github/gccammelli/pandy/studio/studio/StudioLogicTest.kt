@@ -268,7 +268,9 @@ class StudioLogicTest {
         s.set("layer_height", Setting.One("0.3")); assertEquals("0.3", s.value("layer_height")!!.first)
         s.set("layer_height", Setting.One("0.2")); assertTrue(s.overrides.isEmpty())
         s.set("layer_height", Setting.One("0.1")); s.reset("layer_height"); assertTrue(s.overrides.isEmpty())
-        val blocked = BLOCKED_OPTIONS.first(); s.set(blocked, Setting.One("1")); assertFalse(blocked in s.overrides)
+        for (blocked in BLOCKED_OPTIONS) { s.set(blocked, Setting.One("1")); assertFalse(blocked in s.overrides, blocked) }
+        for (runsOrWritesCode in listOf("post_process", "slicing_pipeline_plugin", "print_plugin_config_overrides", "process_change_extrusion_role_gcode"))
+            assertTrue(runsOrWritesCode in BLOCKED_OPTIONS, runsOrWritesCode)
         s.set("layer_height", Setting.One("0.3")); s.chooseProcess(s.processes.single()); assertEquals("0.3", s.value("layer_height")!!.first)
         assertNull(s.value("nonexistent"))
     }
@@ -317,6 +319,12 @@ class StudioLogicTest {
         assertEquals(listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")), s.usedFilaments())
         s.setFilament(1, s.filamentChoices.first { "PETG" in it.name }, "#123456"); s.scene.objects.last().filament = 1
         assertEquals(listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42"), mapOf("id" to "2", "type" to "PETG", "color" to "#123456")), s.usedFilaments())
+        // A filament that only supports or a part of the object is printed with has to be loaded as well.
+        s.scene.objects.forEach { it.filament = 0 }; assertEquals(listOf("1"), s.usedFilaments().map { it["id"] })
+        s.set("inner_wall_filament_id", Setting.One("2")); assertEquals(listOf("1", "2"), s.usedFilaments().map { it["id"] })
+        s.set("inner_wall_filament_id", Setting.One("0")); assertEquals(listOf("1"), s.usedFilaments().map { it["id"] })
+        s.set("enable_support", Setting.One("1")); s.set("support_filament", Setting.One("2")); assertEquals(listOf("1", "2"), s.usedFilaments().map { it["id"] })
+        s.set("support_filament", Setting.One("3")); assertEquals(listOf("1"), s.usedFilaments().map { it["id"] }) // the job has two
         s.scene.objects.forEach { it.filament = 5 }; assertTrue(s.usedFilaments().isEmpty())
     }
 
