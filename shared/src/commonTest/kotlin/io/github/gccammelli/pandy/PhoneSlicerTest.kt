@@ -12,7 +12,7 @@ class PhoneSlicerTest {
 
     @Test fun passesTheSlicersWarningsOn() = runTest {
         suspend fun warnings(extra: String) = phoneSliceResult(PhoneSlicerResponse(result.dropLast(1) + extra + "}", file), mapOf("wall_loops" to "3"), 2, "printer", "textured").third
-        assertEquals(emptyList(), warnings("")) // plugins up to 0.1.7
+        assertEquals(emptyList(), warnings("")) // plugins up to 0.1.9
         assertEquals(listOf("floating regions"), warnings(""","warnings":["floating regions"," ",null,{},true,42,"floating regions "]"""))
         assertEquals(emptyList(), warnings(""","warnings":"odd""""))
     }

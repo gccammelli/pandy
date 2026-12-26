@@ -54,7 +54,7 @@ class FakeHomeAssistant(val model: String = "X1C", val isDualNozzle: Boolean = f
         put("active", active); put("color", color); putJsonArray("cols") { add(JsonPrimitive(color)) }
         put("empty", empty); put("name", name); put("type", type); put("remain", remain); put("remain_enabled", remain >= 0)
         put("nozzle_temp_min", if (type == "PETG") "230" else "190"); put("nozzle_temp_max", if (type == "PETG") "260" else "230")
-        put("filament_id", "GFA00")
+        put("filament_id", when (name) { "Empty" -> ""; "Bambu PETG HF" -> "GFG02"; "Generic PETG" -> "GFG99"; "Generic PLA" -> "GFL99"; else -> "GFA00" })
     }
 
     private var startedAt = Clock.System.now().toEpochMilliseconds()
@@ -165,7 +165,7 @@ class FakeHomeAssistant(val model: String = "X1C", val isDualNozzle: Boolean = f
             putJsonArray("identifiers") { add(buildJsonArray { add(JsonPrimitive("bambu_lab")); add(JsonPrimitive(ident)) }) }
         })
         d(dev, "${model}_00M000000000000", model, "00M000000000000", null)
-        d(amsDev, "${model}_00M000000000000_AMS_1", "AMS", "00M000000000000_AMS_1", dev)
+        d(amsDev, "${model}_00M000000000000_AMS_1", "AMS", "00M000000000000_AMS_0", dev)
         d(extDev, "${model}_00M000000000000_ExternalSpool", "External Spool", "00M000000000000_ExternalSpool", dev)
         if (isDual) {
             d(extDev2, "${model}_00M000000000000_ExternalSpool2", "External Spool", "00M000000000000_ExternalSpool2", dev)

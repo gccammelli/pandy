@@ -53,6 +53,9 @@ enum class BuildPlate(val slicerName: String, val shortLabel: String, val temper
     TEXTURED_PEI("Textured PEI Plate", "Textured PEI", "textured_plate_temp"),
 }
 
+/** The spool a plate's filament was picked from: the printer (its serial), the tray, and what the tray held then. */
+data class SpoolSource(val printer: String, val tray: Int, val type: String, val color: Long, val filamentId: String)
+
 /** The app's state: presets, the plate, the user's setting changes and the last slice. */
 class Studio(private var platform: Platform, private val scope: CoroutineScope) {
     val scene = Scene()
@@ -66,6 +69,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     var filamentChoices by mutableStateOf<List<Preset>>(emptyList()); private set
     /** The plate's filaments (AMS slots), each a system preset and a display colour. */
     val filaments = mutableStateListOf<Pair<Preset, String>>()
+    /** The spool a filament slot was picked from, with the preset and colour it gave the slot. */
+    private data class FromSpool(val source: SpoolSource, val preset: String, val color: String)
+    private val fromSpools = mutableStateMapOf<Int, FromSpool>()
     /** The user's process changes over the selected process preset, as Bambu Studio marks them modified. */
     val overrides = mutableStateMapOf<String, Setting>()
     var state by mutableStateOf<SliceState>(SliceState.Idle)
@@ -106,7 +112,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         library = null; schema = null; engine = null; printer = null; process = null
         scene.bed = Bed() // the previous printer's bed must not stay if the new engine fails to load
         printers = emptyList(); processes = emptyList(); filamentChoices = emptyList()
-        overrides.clear(); filaments.clear(); syncColors()
+        overrides.clear(); filaments.clear(); fromSpools.clear(); syncColors()
         scene.allObjects.forEach { it.filament = 0 }
         return load(preferred, preferRequested = true)
     }
@@ -185,7 +191,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val keep = filaments.map { (f, c) -> (filamentChoices.firstOrNull { it.name.substringBefore(" @") == f.name.substringBefore(" @") } ?: f) to c }
         filaments.clear()
         if (keep.isNotEmpty() && keep.all { (f, _) -> f in filamentChoices }) filaments.addAll(keep)
-        else (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
+        else {
+            fromSpools.clear()
+            (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
+        }
         syncColors(); invalidate()
     }
 
@@ -342,9 +351,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun incompatibleFilaments(plate: BuildPlate): List<Preset> = filaments.map { it.first }.distinctBy { it.name }
         .filter { it.string(plate.temperatureKey) == "0" }
 
-    fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset)) {
-        if (slot < filaments.size) filaments[slot] = preset to color else filaments.add(preset to color)
+    /** [from]: the loaded spool it was picked from, which the print sheet then offers first. */
+    fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset), from: SpoolSource? = null) {
+        val at = slot.coerceAtMost(filaments.size)
+        if (at < filaments.size) filaments[at] = preset to color else filaments.add(preset to color)
+        if (from != null) fromSpools[at] = FromSpool(from, shortName(preset), color) else fromSpools.remove(at)
         syncColors(); invalidate()
+    }
+
+    /** A preset's name without the printer it is for: the same filament keeps it when another nozzle or printer is chosen. */
+    private fun shortName(p: Preset) = p.name.substringBefore(" @")
+
+    /** The loaded spool filament [slot] was picked from, while the slot still has that spool's preset and colour. */
+    fun spoolOf(slot: Int): SpoolSource? {
+        val (preset, color) = filaments.getOrNull(slot) ?: return null
+        return fromSpools[slot]?.takeIf { it.preset == shortName(preset) && it.color == color }?.source
     }
 
     fun setColor(slot: Int, color: String) { filaments.getOrNull(slot)?.let { filaments[slot] = it.first to color }; syncColors() }
@@ -352,7 +373,13 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun removeFilament(slot: Int) {
         if (filaments.size <= 1) return
         filaments.removeAt(slot)
-        scene.allObjects.forEach { if (it.filament >= filaments.size) it.filament = 0 }
+        val later = fromSpools.filterKeys { it > slot }.mapKeys { it.key - 1 }
+        fromSpools.keys.filter { it >= slot }.forEach { fromSpools.remove(it) }
+        fromSpools.putAll(later)
+        scene.allObjects.forEach { o ->
+            if (o.filament == slot) o.filament = 0 else if (o.filament > slot) o.filament -= 1 // still the same filament
+            if (o.filament >= filaments.size) o.filament = 0
+        }
         syncColors(); invalidate()
     }
 
@@ -362,9 +389,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** The value the slice will use for a process option: the user's change, else the preset's. */
     fun value(key: String): Setting? = overrides[key] ?: process?.get(key)
 
+    /** What the user gets without a change: the preset's value, else the engine's own default where the add-on tells it. */
+    fun unchanged(key: String): Setting? = process?.get(key) ?: schema?.get(key)?.defaultSetting
+
     fun set(key: String, value: Setting) {
         if (key in io.github.gccammelli.pandy.studio.slicer.BLOCKED_OPTIONS) return
-        if (process?.get(key) == value) overrides.remove(key) else overrides[key] = value
+        if (unchanged(key) == value) overrides.remove(key) else overrides[key] = value
         invalidate()
     }
 
@@ -510,11 +540,15 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun primeTower(): Boolean = (option("enable_prime_tower") ?: "1") == "1" && option("spiral_mode") != "1" &&
         (toolsUsed().size > 1 || option("timelapse_type") == "1" || option("enable_wrapping_detection") == "1")
 
-    /** 1-based filaments the plate prints with: each object's, and the supports' when they name their own (0 = the object's). */
+    /**
+     * 1-based filaments the plate prints with: each object's, and those that supports or OrcaSlicer's "Filament for
+     * features" name for themselves (0 = the object's).
+     */
     private fun toolsUsed(): Set<Int> {
         val used = scene.objects.map { it.filament + 1 }.toMutableSet()
-        if (option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0)
-            for (key in listOf("support_filament", "support_interface_filament")) option(key)?.toIntOrNull()?.takeIf { it in 1..filaments.size }?.let { used += it } // a filament the job lacks: the engine uses the object's
+        val support = option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0
+        for (key in FEATURE_FILAMENTS + if (support) listOf("support_filament", "support_interface_filament") else emptyList())
+            option(key)?.toIntOrNull()?.takeIf { it in 1..filaments.size }?.let { used += it } // a filament the job lacks: the engine uses the object's
         return used
     }
 
@@ -574,13 +608,17 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         scene.touch(); invalidate()
     }
 
-    /** The plate's filaments as a print needs them: slot (from 1), type and colour of each one an object uses. */
+    /** The plate's filaments as a print needs them: slot (from 1), type and colour of each one it prints with. */
     fun usedFilaments(): List<Map<String, String>> =
-        scene.objects.map { it.filament }.distinct().sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
+        toolsUsed().map { it - 1 }.sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
             filaments.getOrNull(i)?.let { (preset, color) ->
                 mapOf("id" to "${i + 1}", "type" to (preset.string("filament_type") ?: preset.name.substringBefore(" @")), "color" to color)
             }
         }
+
+    /** The loaded spools [usedFilaments] were picked from, by index in that list; a filament chosen any other way has none. */
+    fun usedSpools(): Map<Int, SpoolSource> =
+        usedFilaments().mapIndexedNotNull { i, f -> spoolOf(f.getValue("id").toInt() - 1)?.let { i to it } }.toMap()
 
     /** Whether the plate prints one object after another (the process's print sequence, or the user's change to it). */
     val byObject get() = value("print_sequence")?.first == "by object"
@@ -636,6 +674,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val layers = layerPlan()
         if (layers != null && layers.errors.isNotEmpty()) { sliceJob?.cancel(); state = SliceState.Failed(layers.errors.distinct().joinToString("\n")); return }
         val job = job(layers) ?: return
+        val placed = scene.sceneObjects()
+        val firstLayer = layerLimits()?.first ?: 0.2
         val raft = (option("raft_layers")?.toIntOrNull() ?: 0) > 0
         sliceJob?.cancel()
         state = SliceState.Running("Preparing", null)
@@ -643,7 +683,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             val refusal = arrayOfNulls<String>(2) // [reason, previous line]
             val run = try {
                 platform.slice(job) { line ->
-                    (validateError(line) ?: refusal[1]?.takeIf { "run found error" in line }?.let(::plainReason))?.let { refusal[0] = it }
+                    (validateError(line) ?: refusal[1]?.takeIf { "run found error" in line }?.let { plainReason(it, ::isSetting) })?.let { refusal[0] = it }
                     refusal[1] = line
                     progressOf(line)?.let { (status, p) -> state = SliceState.Running(status, p) }
                 }
@@ -656,21 +696,23 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             } catch (e: Exception) {
                 // A plugin up to 0.1.4 doesn't know the nozzle flow types: it refuses the job rather than slice for Standard nozzles.
                 val requested = job.nozzleVolumeTypes
-                val message = refusal[0] ?: e.message ?: e.toString()
+                val message = refusal[0]?.let(::withLabel) ?: e.message ?: e.toString()
                 state = if (requested != null && "Unsupported editor job field" in message) SliceState.Failed(oldPluginNozzles(requested), pluginUpdate = true)
                     else SliceState.Failed(message)
                 return@launch
             }
             ensureActive()
             if (!run.ok) {
-                state = SliceState.Failed(failureReason(run))
+                state = SliceState.Failed(withLabel(failureReason(run, ::isSetting)))
                 return@launch
             }
             state = SliceState.Running("Loading preview", 1f)
+            var moved = false
             val (model, warnings, sliced) = try { withContext(Dispatchers.Default) {
-                val files = Zip.read(run.sliced!!)
+                val files = Zip.read(run.sliced!!) { it.startsWith("Metadata/") } // not the copy of the models
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
+                moved = io.github.gccammelli.pandy.studio.slicer.PlateLayout.moved(placed, files, firstLayer)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
             } } catch (e: Exception) {
@@ -684,11 +726,16 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             scene.preview = model
             scene.layerLow = 1; scene.layerHigh = model.layers.size
             scene.mode = ViewMode.PREVIEW
-            state = SliceState.Done(run, model, warnings, flow, layers)
+            state = SliceState.Done(if (moved) run.warned(io.github.gccammelli.pandy.studio.slicer.PlateLayout.MOVED) else run, model, warnings, flow, layers)
         }
     }
 
     fun cancel() { sliceJob?.cancel(); state = SliceState.Idle }
+
+    private fun isSetting(key: String) = schema?.get(key) != null
+
+    /** A refusal that starts with a setting's key, with the name the settings page has for it instead. */
+    private fun withLabel(reason: String): String = schema?.get(reason.substringBefore(": "))?.label?.let { "$it: ${reason.substringAfter(": ")}" } ?: reason
 
     companion object {
         fun slicedForOtherNozzles(types: List<String>?) = "The slicer didn't slice this plate for your printer's " +
@@ -700,6 +747,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
         /** Whether a file is a 3MF project (plates, print settings) rather than a plain model. Unpacks the file. */
         fun isProject(name: String, bytes: ByteArray) = name.lowercase().endsWith(".3mf") && runCatching { requirePlainEditorModel(bytes) }.isFailure
+
+        /** OrcaSlicer's "Filament for features" settings: the filament each one is printed with, 0 for the object's. */
+        private val FEATURE_FILAMENTS = listOf("outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
+            "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id", "wipe_tower_filament")
 
         /** Bambu Studio's CLI logs its steps; these map to the progress shown while slicing. */
         private val STEPS = listOf(
@@ -714,20 +765,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
          * parameters in the 3mf"; its log has the real reason ("got error when validate: …", e.g. a prime tower over
          * mismatched layers, or objects too close for printing one by one), which is what the user needs.
          */
-        fun failureReason(run: SliceRun): String {
+        fun failureReason(run: SliceRun, isSetting: (String) -> Boolean = { false }): String {
             val stop = run.log.indexOfLast { "run found error" in it }
             return run.log.asReversed().firstNotNullOfOrNull(::validateError)
-                ?: run.log.getOrNull(stop - 1)?.takeIf { stop > 0 }?.let(::plainReason) ?: run.outcome?.message?.takeIf { it.isNotBlank() && it != "Success." }
+                ?: run.log.getOrNull(stop - 1)?.takeIf { stop > 0 }?.let { plainReason(it, isSetting) } ?: run.outcome?.message?.takeIf { it.isNotBlank() && it != "Success." }
                 ?: ("The slicer stopped (code ${run.exitCode})." + run.log.takeLast(3).joinToString("\n", "\n"))
         }
 
         /**
          * OrcaSlicer prints the reason on its own line, just before "run found error": that line, when it reads as a
          * sentence rather than a log record. The tail of a logged warning ("…, no_check=0") isn't one: the plugin's own
-         * message has that reason whole.
+         * message has that reason whole. Both slicers refuse a setting's value the same way, as "setting_key: reason";
+         * only a key that [isSetting] knows counts, so that "error: …" isn't taken for one.
          */
-        fun plainReason(line: String): String? =
-            line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.contains(", no_check=") }
+        fun plainReason(line: String, isSetting: (String) -> Boolean = { false }): String? =
+            line.trim().takeIf { it.length in 8..400 && (it[0].isUpperCase() || ": " in it && isSetting(it.substringBefore(": "))) && !it.contains(", no_check=") }
 
         /** The reason in a log line "… got error when validate: The prime tower …", or null. */
         fun validateError(line: String): String? = line.substringAfter("got error when validate:", "").trim().takeIf { it.isNotEmpty() }

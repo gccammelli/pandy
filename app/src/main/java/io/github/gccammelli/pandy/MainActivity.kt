@@ -89,7 +89,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
             // Reading and unpacking happen off the main thread; OutOfMemoryError included: the file comes from another app.
             runCatching { withContext(Dispatchers.IO) { readModel(uri).let { (name, bytes) -> Triple(name, bytes, session.isProject(name, bytes)) } } }
                 .onSuccess { (name, bytes, project) -> if (!session.open(name, bytes, project)) toast("Pandy opens STL and 3MF files.") }
-                .onFailure { toast((it as? ApiException)?.message ?: "Couldn't open the file.") }
+                .onFailure { toast(sharedFailure(it)) }
         }
     }
 
@@ -317,6 +317,10 @@ fun sharedUri(i: Intent?): Uri? = runCatching {
     @Suppress("DEPRECATION")
     when (i?.action) { Intent.ACTION_VIEW -> i.data; Intent.ACTION_SEND -> i.extras?.get(Intent.EXTRA_STREAM) as? Uri; else -> null }
 }.getOrNull()
+
+/** What the user is told about a file from another app that couldn't be read. */
+fun sharedFailure(e: Throwable): String = (e as? ApiException)?.message
+    ?: if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) io.github.gccammelli.pandy.studio.ui.openFailure(null, e) else "Couldn't open the file."
 
 /**
  * Whether Pandy may read a file another app asked it to open: only what that app shares through a content provider,

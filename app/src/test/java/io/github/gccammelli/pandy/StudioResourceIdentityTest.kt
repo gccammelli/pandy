@@ -32,6 +32,13 @@ class StudioResourceIdentityTest {
         assertFailsWith<IllegalArgumentException> { studioResourceVersion("bambu", old, tree, null) }
     }
 
+    @Test fun orcasPresetsComeFromTheEditorsTreeAndItsFilamentIdsFromTheEngines() {
+        assertEquals("pandy/editor/profiles/BBL.json", studioResourcePath("orca", "profiles/BBL.json"))
+        assertEquals("resources/printers/bambu_filament_ids.json", studioResourcePath("orca", "printers/bambu_filament_ids.json"))
+        assertEquals("resources/profiles/BBL.json", studioResourcePath("bambu", "profiles/BBL.json"))
+        for (engine in listOf("bambu", "orca")) assertEquals("pandy/schema.json", studioResourcePath(engine, "pandy/schema.json"))
+    }
+
     private fun makeTree(engineId: String): File {
         val dir = Files.createTempDirectory("studio-tree-$engineId").toFile()
         val root = if (engineId == "orca") "pandy/editor" else "resources"

@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import io.github.gccammelli.pandy.PlatformUi
@@ -51,9 +53,19 @@ class StudioScreensTest {
         "sparse_infill_pattern":{"type":"coEnum","label":"Infill pattern","enum":["grid","gyroid"],"enum_labels":["Grid","Gyroid"],"tooltip":"Pattern of the infill"},
         "enable_support":{"type":"coBool","label":"Enable support","tooltip":"Generate supports"},
         "wall_loops":{"type":"coInt","label":"Wall loops","min":1.0,"max":20.0},
-        "sparse_infill_density":{"type":"coPercent","label":"Infill density","min":0.0,"max":100.0}}"""
+        "sparse_infill_density":{"type":"coPercent","label":"Infill density","min":0.0,"max":100.0},
+        "timelapse_type":{"type":"coEnum","label":"Timelapse","enum":["0","1"],"enum_labels":["Traditional","Smooth"]},
+        "thick_bridges":{"type":"coBool","label":"Thick bridges"},
+        "exclude_object":{"type":"coBool","label":"Exclude objects","default":"1"},
+        "tip_diameter":{"type":"coFloat","label":"Tip diameter","min":0.1,"max":10.0},
+        "default_jerk":{"type":"coFloats","label":"Default jerk","min":0.0,"default":["9","9"]},
+        "flow_model":{"type":"coStrings","label":"Flow model"},
+        "post_process":{"type":"coStrings","label":"Scripts"},
+        "slicing_pipeline_plugin":{"type":"coStrings","label":"Slicing plugin"}}"""
     private val layout = """{"process":[{"page":"Quality","groups":[{"title":"Layers","options":["layer_height","wall_loops"]}]},
         {"page":"Strength","groups":[{"title":"Infill","options":["sparse_infill_pattern","sparse_infill_density"]},{"title":"Walls","options":["enable_support","ghost_option"]}]},
+        {"page":"Others","groups":[{"title":"Special mode","options":["timelapse_type","thick_bridges","exclude_object","tip_diameter","default_jerk","flow_model"]},
+            {"title":"Scripts","options":["post_process","slicing_pipeline_plugin"]}]},
         {"page":"Dependencies","groups":[{"title":"Hidden","options":["layer_height"]}]}],"filament":[]}"""
     private val files = studioTestProfiles.toMutableMap().apply {
         put("profiles/BBL/process/std.json", """{"type":"process","name":"0.20mm Standard @BBL X1C","instantiation":"true","layer_height":"0.2","wall_loops":"2","sparse_infill_pattern":"grid",
@@ -108,6 +120,88 @@ class StudioScreensTest {
         text("Reset all").performClick()
         compose.runOnIdle { assertTrue(studio.overrides.isEmpty()) }
         text("Reset all").assertDoesNotExist()
+    }
+
+    @Test fun settingsThePresetDoesNotNameAreListedAndCanBeChanged() {
+        show { SettingsScreen(studio, nav, 0) }
+        text("Search 10 settings").assertExists()
+        text("Others").performClick()
+        assertEquals(3, count("Default") - count("Default jerk")) // the three whose default the add-on doesn't tell
+        text("9").assertExists()
+        for (hidden in listOf("Flow model", "Scripts", "Slicing plugin")) assertEquals(0, count(hidden), hidden)
+        // A choice: nothing is marked as chosen until the user picks one, and resetting gives it back to the slicer.
+        text("Timelapse").performClick(); text("Smooth").performClick(); compose.waitForIdle()
+        assertEquals(Setting.One("1"), studio.overrides["timelapse_type"]); text("Others · 1").assertExists()
+        text("Timelapse").performClick(); text("Reset to the default").performClick()
+        compose.runOnIdle { assertTrue(studio.overrides.isEmpty()) }
+        // A switch whose state isn't known asks for one.
+        text("Thick bridges").performClick(); text("Off").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("thick_bridges" to Setting.One("0")), studio.overrides.toMap()) }
+        compose.runOnIdle { studio.reset("thick_bridges") }
+        // A number starts empty, without an error, and keeps the slicer's limits.
+        text("Tip diameter").performClick()
+        text("Min 0.1 · Max 10 · Default: the slicer's own").assertExists(); text("Apply").assertIsNotEnabled()
+        field().performTextReplacement("20"); text("At most 10").assertExists()
+        field().performTextReplacement("0.6"); text("Apply").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("tip_diameter" to Setting.One("0.6")), studio.overrides.toMap()) }
+    }
+
+    @Test fun aKnownDefaultIsShownAndChoosingItAgainIsNoChange() {
+        assertEquals(null, studio.value("exclude_object")) // only shown: the slice leaves it to the engine
+        studio.set("exclude_object", Setting.One("0")); assertEquals(setOf("exclude_object"), studio.overrides.keys.toSet())
+        studio.set("exclude_object", Setting.One("1")); assertTrue(studio.overrides.isEmpty())
+        show { SettingsScreen(studio, nav, 2) }
+        text("Default jerk").performClick(); text("Min 0 · Default: 9").assertExists()
+        field().performTextReplacement("7"); text("Apply").performClick()
+        compose.runOnIdle { assertEquals(Setting.Many(listOf("7", "7")), studio.overrides["default_jerk"]) }
+    }
+
+    /** Settings with a page and declarations of their own: [declared] is the schema, [listed] what the page names. */
+    private fun studioWith(declared: String, vararg listed: String) = runBlocking {
+        val page = """{"process":[{"page":"Extra","groups":[{"title":"All","options":[${listed.joinToString(",") { "\"$it\"" }}]}]}],"filament":[]}"""
+        val own = object : Platform by StudioTestHost(files + mapOf("pandy/schema.json" to declared, "pandy/layout.json" to page)) {}
+        Studio(own, this).also { it.load().join() }
+    }
+
+    @Test fun switchesChangeInTheListAndInTheirSheet() {
+        val s = studioWith("""{"enable_support":{"type":"coBool","label":"Enable support"},"exclude_object":{"type":"coBool","label":"Exclude objects","default":"1"}}""", "enable_support", "exclude_object")
+        show { SettingsScreen(s, nav, 0) }
+        fun switches() = compose.onAllNodes(androidx.compose.ui.test.isToggleable())
+        // The preset's "off" and the engine's "on": each changed in the list, and back again.
+        switches()[0].assertIsOff().performClick(); switches()[1].assertIsOn().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("enable_support" to Setting.One("1"), "exclude_object" to Setting.One("0")), s.overrides.toMap()) }
+        switches()[0].performClick(); switches()[1].performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+        // In the sheet of the one whose default the add-on tells: a switch, not a question.
+        text("Exclude objects").performClick(); assertEquals(0, count("Off"))
+        switches().onLast().assertIsOn().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("exclude_object" to Setting.One("0")), s.overrides.toMap()) }
+        switches().onLast().assertIsOff().performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+    }
+
+    @Test fun choicesAndTextsShowTheDefaultTheAddOnTells() {
+        val s = studioWith("""{"wall_direction":{"type":"coEnum","label":"Wall direction","enum":["ccw","cw"],"enum_labels":["Counter clockwise","Clockwise"],"default":"ccw"},
+            "seam_gap":{"type":"coFloatOrPercent","label":"Seam gap","sidetext":"mm or %","default":"10%"},"skirt_speed":{"type":"coFloat","label":"Skirt speed","sidetext":"mm/s","default":"50"},
+            "notes":{"type":"coString","label":"Notes"},"version":{"type":"coString","label":"Version","readonly":true}}""", "wall_direction", "seam_gap", "skirt_speed", "notes", "version", "undeclared")
+        show { SettingsScreen(s, nav, 0) }
+        text("Counter clockwise").assertExists(); text("10%").assertExists(); text("50 mm/s").assertExists()
+        // Neither one that can't be written nor one the add-on doesn't declare.
+        text("Search 4 settings").assertExists(); assertEquals(0, count("Version") + count("undeclared"))
+        text("Wall direction").performClick(); text("Clockwise").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("wall_direction" to Setting.One("cw")), s.overrides.toMap()) }
+        text("Clockwise").assertExists()
+        text("Wall direction").performClick(); text("Counter clockwise").performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+        // A text without a known default: empty is not a value to apply, anything else is.
+        text("Notes").performClick()
+        text("Default: the slicer's own").assertExists(); text("Apply").assertIsNotEnabled()
+        field().performTextReplacement("for Luna"); text("Apply").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("notes" to Setting.One("for Luna")), s.overrides.toMap()) }
+        text("for Luna").assertExists()
+        // Once the user has set it, it may be emptied.
+        text("Notes").performClick(); field().performTextReplacement(""); text("Apply").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("notes" to Setting.One("")), s.overrides.toMap()) }
     }
 
     @Test fun theSettingsSearchFindsByNameKeyOrHelpAcrossPages() {

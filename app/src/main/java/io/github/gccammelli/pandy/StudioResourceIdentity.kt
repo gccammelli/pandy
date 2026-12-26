@@ -18,6 +18,16 @@ internal fun studioResourceVersion(engineId: String, metadata: JSONObject, archi
 }
 
 /**
+ * Where a file Studio asks for is in the plugin's archive. OrcaSlicer's presets are in a tree of their own for the
+ * editor; its other resources (printers/bambu_filament_ids.json) are only in the engine's.
+ */
+internal fun studioResourcePath(engineId: String, path: String): String = when {
+    path.startsWith("pandy/") -> path
+    engineId == "orca" && !path.startsWith("printers/") -> "pandy/editor/$path"
+    else -> "resources/$path"
+}
+
+/**
  * Checks that an extracted profile tree still has its sentinel, parseable schema/layout, vendor index, at least one
  * instantiable machine preset and every indexed preset file present and non-empty. Any missing or corrupt file forces
  * a clean re-extract instead of letting PresetLibrary silently drop presets.

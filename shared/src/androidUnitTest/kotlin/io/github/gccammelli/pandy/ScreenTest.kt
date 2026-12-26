@@ -1915,7 +1915,7 @@ class ScreenTest {
         // The drawn colours, not only the descriptions: the dot's centre is the black spool, the band (left of its text) the model's grey.
         assertEquals(0xFF161616.toInt(), centrePixel("Loaded spool #161616"))
         assertEquals(0xFFF0F0F0.toInt(), compose.onNodeWithContentDescription("Model filament #F0F0F0", useUnmergedTree = true).captureToImage().toPixelMap().let { it[2, it.height / 2].toArgb() })
-        assertEquals(5, Repo.filamentPreset(st.printers.orEmpty().first().serial)[filamentKey("PLA", "#F0F0F0")]) // the pick (AMS 1 slot 2, tray 5 in the demo printer) is kept as a preset
+        assertEquals(1, Repo.filamentPreset(st.printers.orEmpty().first().serial)[filamentKey("PLA", "#F0F0F0")]) // the pick (AMS 1 slot 2, tray 1) is kept as a preset
     }
 
     private fun centrePixel(description: String) = compose.onNodeWithContentDescription(description, useUnmergedTree = true).captureToImage().toPixelMap().let { it[it.width / 2, it.height / 2].toArgb() }
