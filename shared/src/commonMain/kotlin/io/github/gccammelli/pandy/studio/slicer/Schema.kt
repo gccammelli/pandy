@@ -37,6 +37,13 @@ data class OptionDef(
 @Serializable data class SettingsPage(val page: String, val groups: List<OptionGroup>)
 @Serializable data class Layout(val process: List<SettingsPage>, val filament: List<SettingsPage>)
 
+/**
+ * Settings on the slicers' own pages that change nothing, found by EngineSettingsTest: Bambu Studio is built without the
+ * first two, and the old names of the last two in OrcaSlicer's own presets win over them.
+ */
+internal val WITHOUT_EFFECT = setOf("max_volumetric_extrusion_rate_slope_positive", "max_volumetric_extrusion_rate_slope_negative",
+    "outer_wall_filament_id", "internal_solid_filament_id")
+
 /** Bambu Studio's options and its settings pages (Tab.cpp), shipped with the engine as pandy/schema.json and pandy/layout.json. */
 class Schema(val options: Map<String, OptionDef>, val layout: Layout) {
     operator fun get(key: String) = options[key]
@@ -51,7 +58,7 @@ class Schema(val options: Map<String, OptionDef>, val layout: Layout) {
      * left out then: without the preset's list nobody knows how many entries the engine expects.
      */
     private fun offers(key: String, named: Boolean): Boolean {
-        if (key in BLOCKED_OPTIONS) return false
+        if (key in BLOCKED_OPTIONS || key in WITHOUT_EFFECT) return false
         if (named) return true
         val def = options[key] ?: return false
         return !def.readonly && def.type != "coStrings"

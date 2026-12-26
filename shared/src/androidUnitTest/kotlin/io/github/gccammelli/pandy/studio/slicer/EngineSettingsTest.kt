@@ -28,7 +28,7 @@ import kotlin.test.*
  *
  * SCHEMA is the slicer add-on's folder with that engine's schema.json and layout.json. An engine without its variables is
  * skipped. It is several hundred slices for each engine. PANDY_SETTINGS_REPORT names a folder for a table of every
- * result, with the value each engine uses by default.
+ * result, with the value each engine uses by default. PANDY_SETTINGS_ONLY=key,key tries only those.
  */
 class BambuEngineSettingsTest : EngineSettingsTest("bambu", "PANDY_BAMBU")
 class OrcaEngineSettingsTest : EngineSettingsTest("orca", "PANDY_ORCA") {
@@ -60,17 +60,19 @@ abstract class EngineSettingsTest(private val engineId: String, private val env:
         s.addSample("box", Shapes.box(12f, 12f, 3f))
         val schema = s.schema!!
         val baseline = settingsOf(slice(s) as? SliceState.Done ?: fail("the unchanged plate: ${s.state}"))
+        val only = System.getenv("PANDY_SETTINGS_ONLY")?.split(",")
         val named = { key: String -> s.process?.get(key) != null }
-        val keys = schema.processPages(named).flatMap { p -> p.groups.flatMap { it.options } }.distinct().filter { !named(it) && wanted(schema[it]!!) }
+        val keys = schema.processPages(named).flatMap { p -> p.groups.flatMap { it.options } }.distinct().filter { !named(it) && wanted(schema[it]!!) && only?.contains(it) != false }
         assertTrue(keys.isNotEmpty(), "the preset leaves settings out")
 
         val report = System.getenv("PANDY_SETTINGS_REPORT")?.let { File(it).apply { mkdirs() }.resolve("$engineId-${printer.replace(' ', '-')}.tsv") }
         report?.writeText("key\tvalue\tresult\n")
         fun row(key: String, value: String, result: String) { report?.appendText(listOf(key, value, result).joinToString("\t") { it.replace(Regex("\\s+"), " ") } + "\n") }
         val problems = mutableListOf<String>()
+        val nozzle = s.printer!!.nozzleDiameter
         for (key in keys) {
             row(key, "default", baseline[key]?.let(::entries)?.joinToString(",") ?: "not in the sliced file")
-            for (value in candidates(schema[key]!!)) {
+            for (value in if (key == BRIDGE_WIDTH) listOf(nozzle, "1") else candidates(schema[key]!!)) {
                 s.set(key, withValue(s.value(key), value))
                 val result = when (val state = slice(s)) {
                     is SliceState.Done -> settingsOf(state)[key].let { got ->
@@ -81,7 +83,9 @@ abstract class EngineSettingsTest(private val engineId: String, private val env:
                 }
                 s.reset(key)
                 row(key, value, result)
-                if (result != "used") problems += "$key = $value: $result"
+                // The one value the settings page allows and an engine rightly refuses: a bridge wider than the nozzle.
+                val expected = if (key == BRIDGE_WIDTH && value.toDouble() > nozzle.toDouble()) result.startsWith("refused: Bridge: Bridge line width must not exceed nozzle diameter") else result == "used"
+                if (!expected) problems += "$key = $value: $result"
             }
         }
         assertTrue(problems.isEmpty(), "${problems.size} values of ${keys.size} settings weren't used on $printer:\n${problems.joinToString("\n")}")
@@ -105,6 +109,8 @@ abstract class EngineSettingsTest(private val engineId: String, private val env:
         val b = asked.removeSuffix("%").toDoubleOrNull() ?: return false
         return got.endsWith("%") == asked.endsWith("%") && kotlin.math.abs(a - b) < 1e-6
     }
+
+    private companion object { const val BRIDGE_WIDTH = "bridge_line_width" }
 
     /** Every choice, both states of a switch, two numbers within the limits, or a text. */
     private fun candidates(def: OptionDef): List<String> {

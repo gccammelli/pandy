@@ -223,6 +223,28 @@ class SliceRefusalTest {
         assertEquals("The prime tower is only supported if all objects have the same variable layer height.", Studio.failureReason(SliceRun(generic, 205, null, 1, orca, null)))
         assertEquals(generic.message, Studio.failureReason(SliceRun(generic, 205, null, 1, listOf("[x] log", "run found error, return -51, exit..."), null)))
         assertNull(Studio.validateError("got error when validate:   "))
+        // A setting's value that the engine refuses, from OrcaSlicer 2.5.4: the last line before the end names it.
+        val value = listOf("Param values in 3mf/config error: ", "bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000", "run found error, return -18, exit...")
+        val invalid = SliceOutcome(-18, "Invalid parameter value(s) included in the 3mf file.")
+        assertEquals("bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000", Studio.failureReason(SliceRun(invalid, 238, null, 1, value, null)))
+        assertEquals(invalid.message, Studio.failureReason(SliceRun(invalid, 238, null, 1, listOf("[12:00] info: x", "run found error, return -18, exit..."), null)))
+    }
+
+    @Test fun aRefusedSettingIsNamedAsOnTheSettingsPage() = runBlocking {
+        val files = studioTestProfiles + ("pandy/schema.json" to """{"bridge_line_width":{"type":"coFloatOrPercent","label":"Bridge"}}""")
+        for (throws in listOf(false, true)) {
+            val host = object : Platform by StudioTestHost(files) {
+                override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun {
+                    val log = listOf("Param values in 3mf/config error: ", "bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000", "run found error, return -18, exit...")
+                    log.forEach(onLog)
+                    if (throws) throw IllegalStateException("Invalid parameter value(s) included in the 3mf file.")
+                    return SliceRun(SliceOutcome(-18, "Invalid parameter value(s) included in the 3mf file."), 238, null, 1, log, null)
+                }
+            }
+            val s = Studio(host, this); s.load().join(); s.addSample("cube", Shapes.box(10f, 10f, 10f))
+            s.slice(); while (s.state is SliceState.Running) yield()
+            assertEquals(SliceState.Failed("Bridge: Bridge line width must not exceed nozzle diameter: 0.500000"), s.state)
+        }
     }
 
     @Test fun aPluginThatThrowsStillShowsTheValidationReason() = runBlocking {

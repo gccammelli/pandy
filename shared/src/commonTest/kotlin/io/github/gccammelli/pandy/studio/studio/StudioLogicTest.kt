@@ -271,6 +271,10 @@ class StudioLogicTest {
         for (blocked in BLOCKED_OPTIONS) { s.set(blocked, Setting.One("1")); assertFalse(blocked in s.overrides, blocked) }
         for (runsOrWritesCode in listOf("post_process", "slicing_pipeline_plugin", "print_plugin_config_overrides", "process_change_extrusion_role_gcode"))
             assertTrue(runsOrWritesCode in BLOCKED_OPTIONS, runsOrWritesCode)
+        // Settings that change nothing are not offered, whether or not a preset names them.
+        val idle = listOf("max_volumetric_extrusion_rate_slope_positive", "max_volumetric_extrusion_rate_slope_negative", "outer_wall_filament_id", "internal_solid_filament_id")
+        val schema = Schema((idle + "inner_wall_filament_id").associateWith { OptionDef("coInt") }, Layout(listOf(SettingsPage("Others", listOf(OptionGroup("All", idle + "inner_wall_filament_id")))), emptyList()))
+        for (named in listOf(true, false)) assertEquals(listOf("inner_wall_filament_id"), schema.processPages { named }.single().groups.single().options)
         s.set("layer_height", Setting.One("0.3")); s.chooseProcess(s.processes.single()); assertEquals("0.3", s.value("layer_height")!!.first)
         assertNull(s.value("nonexistent"))
     }

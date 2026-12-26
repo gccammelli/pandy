@@ -663,14 +663,14 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             } catch (e: Exception) {
                 // A plugin up to 0.1.4 doesn't know the nozzle flow types: it refuses the job rather than slice for Standard nozzles.
                 val requested = job.nozzleVolumeTypes
-                val message = refusal[0] ?: e.message ?: e.toString()
+                val message = refusal[0]?.let(::withLabel) ?: e.message ?: e.toString()
                 state = if (requested != null && "Unsupported editor job field" in message) SliceState.Failed(oldPluginNozzles(requested), pluginUpdate = true)
                     else SliceState.Failed(message)
                 return@launch
             }
             ensureActive()
             if (!run.ok) {
-                state = SliceState.Failed(failureReason(run))
+                state = SliceState.Failed(withLabel(failureReason(run)))
                 return@launch
             }
             state = SliceState.Running("Loading preview", 1f)
@@ -696,6 +696,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     }
 
     fun cancel() { sliceJob?.cancel(); state = SliceState.Idle }
+
+    /** A refusal that starts with a setting's key, with the name the settings page has for it instead. */
+    private fun withLabel(reason: String): String = schema?.get(reason.substringBefore(": "))?.label?.let { "$it: ${reason.substringAfter(": ")}" } ?: reason
 
     companion object {
         fun slicedForOtherNozzles(types: List<String>?) = "The slicer didn't slice this plate for your printer's " +
@@ -735,10 +738,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         /**
          * OrcaSlicer prints the reason on its own line, just before "run found error": that line, when it reads as a
          * sentence rather than a log record. The tail of a logged warning ("…, no_check=0") isn't one: the plugin's own
-         * message has that reason whole.
+         * message has that reason whole. Both slicers refuse a setting's value the same way, as "setting_key: reason".
          */
         fun plainReason(line: String): String? =
-            line.trim().takeIf { it.length in 8..400 && it[0].isUpperCase() && !it.contains(", no_check=") }
+            line.trim().takeIf { it.length in 8..400 && (it[0].isUpperCase() || SETTING_REFUSED.containsMatchIn(it)) && !it.contains(", no_check=") }
+
+        private val SETTING_REFUSED = Regex("^[a-z][a-z0-9_]*: \\S")
 
         /** The reason in a log line "… got error when validate: The prime tower …", or null. */
         fun validateError(line: String): String? = line.substringAfter("got error when validate:", "").trim().takeIf { it.isNotEmpty() }
