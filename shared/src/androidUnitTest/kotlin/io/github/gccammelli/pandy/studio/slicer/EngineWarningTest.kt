@@ -3,6 +3,7 @@
 package io.github.gccammelli.pandy.studio.slicer
 
 import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.SliceState
@@ -11,6 +12,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 import java.io.File
 import java.util.concurrent.Executors
@@ -32,6 +37,7 @@ class OrcaEngineWarningTest : EngineWarningTest("orca", "PANDY_ORCA")
 abstract class EngineWarningTest(private val engineId: String, private val env: String) {
     private val cli = System.getenv("${env}_CLI")?.let(::File)
     private val resources = System.getenv("${env}_RESOURCES")?.let(::File)
+    private lateinit var studio: Studio
     private val executor = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
 
@@ -43,7 +49,7 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
         assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
         assertTrue(resources?.isDirectory == true, "${env}_RESOURCES is a folder")
         val host = EngineDesktop(engineId, cli!!, resources!!)
-        val s = Studio(host, scope).also { host.studio = it }
+        val s = Studio(host, scope).also { host.studio = it; studio = it }
         s.load("Bambu Lab X1 Carbon 0.4 nozzle").join()
         assertNull(s.loadError, s.loadError)
         for ((name, mesh) in objects) s.addSample(name, mesh)
@@ -57,6 +63,20 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
 
     private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap(), place: Studio.() -> Unit = {}): SliceState.Done =
         slice(*objects, settings = settings, place = place).let { it as? SliceState.Done ?: fail("slice: $it") }
+
+    /**
+     * The engine's list of objects was read, so "not moved" means something: against the same sliced file, each object is
+     * in place where it stands on the plate, and not when it stands 60 mm further right (more than brim and supports add).
+     */
+    private fun assertPlacesAreCompared(done: SliceState.Done) {
+        val files = Zip.read(done.run.sliced!!)
+        val firstLayer = Json.parseToJsonElement(files.getValue("Metadata/project_settings.config").decodeToString())
+            .jsonObject.getValue("initial_layer_print_height").jsonPrimitive.double
+        for (o in studio.scene.sceneObjects()) {
+            assertFalse(PlateLayout.moved(listOf(o), files, firstLayer), "${o.name} is where it stands")
+            assertTrue(PlateLayout.moved(listOf(o.copy(transform = Mat4.translation(60f, 0f, 0f) * o.transform)), files, firstLayer), "${o.name} elsewhere")
+        }
+    }
 
     private fun Mesh.moved(x: Float, y: Float, z: Float) = Mesh(FloatArray(positions.size) { positions[it] + when (it % 3) { 0 -> x; 1 -> y; else -> z } }, indices)
     private operator fun Mesh.plus(o: Mesh) = Mesh(positions + o.positions, indices + IntArray(o.indices.size) { o.indices[it] + vertexCount })
@@ -96,8 +116,7 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
             scene.touch(); invalidate()
         }
         assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED })
-        val boxes = Zip.read(done.run.sliced!!).getValue("Metadata/plate_1.json").decodeToString()
-        assertTrue("\"foot\"" in boxes && "\"cube\"" in boxes, "the engine lists the objects the check looks for")
+        assertPlacesAreCompared(done)
     }
 
     /** Ears lower than half the first layer aren't printed, which doesn't mean the object moved. */
@@ -105,6 +124,7 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
         for (height in listOf(0.06f, 0.09f, 0.15f)) {
             val done = sliced("eared" to cube.moved(15f, 0f, 0f) + Shapes.box(50f, 10f, height)) { scene.objects.single().let { it.x = 60f; it.y = 70f }; scene.touch(); invalidate() }
             assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED }, "ears of $height mm")
+            assertPlacesAreCompared(done)
         }
     }
 

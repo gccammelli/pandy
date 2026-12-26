@@ -73,7 +73,8 @@ class PlateLayoutTest {
 
     @Test fun oneUnreadableEntryDoesNotHideTheOthers() {
         val placed = listOf(bar("a", 50f, 60f))
-        val broken = arrayOf("""{"bbox":[1,2,3,4]}""", """{"name":null,"bbox":[1,2,3,4]}""", """{"name":"a"}""", """{"name":"a","bbox":["left",2,3,4]}""")
+        val broken = arrayOf("""{"bbox":[1,2,3,4]}""", """{"name":null,"bbox":[1,2,3,4]}""", """{"name":"a"}""", """{"name":"a","bbox":["left",2,3,4]}""",
+            "null", "3", """{"name":"a","bbox":null}""", """{"name":"a","bbox":{}}""", """{"name":{},"bbox":[1,2,3,4]}""")
         assertFalse(moved(placed, sliced(*broken, box("a", 50, 60, 90, 80))))
         assertTrue(moved(placed, sliced(*broken, box("a", 70, 60, 110, 80))))
     }

@@ -5,7 +5,7 @@ package io.github.gccammelli.pandy.studio.slicer
 import io.github.gccammelli.pandy.studio.io.SceneObject
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -25,8 +25,9 @@ object PlateLayout {
 
     /**
      * Whether an object of [placed] prints somewhere else, or turned, given the height (mm) of its [firstLayer]. False
-     * when the [sliced] 3MF's files don't tell. Not noticed: a move within a brim, a half turn, a quarter turn of
-     * something square, and an object that lands where another one of the same name stood.
+     * when the [sliced] 3MF's files don't tell. Not noticed: a move within a brim or within the supports (OrcaSlicer's
+     * box can include them: about 29 mm past a small foot under a wide cap), a half turn, a quarter turn of something
+     * square, and an object that lands where another one of the same name stood.
      */
     fun moved(placed: List<SceneObject>, sliced: Map<String, ByteArray>, firstLayer: Double): Boolean {
         val printed = sliced["Metadata/plate_1.json"]?.let(::boxes).orEmpty()
@@ -40,9 +41,11 @@ object PlateLayout {
     /** The first-layer box of every object the engine lists ("bbox_objects": left, front, right, back, brim included). */
     private fun boxes(json: ByteArray): List<Pair<String, Edges>> = runCatching {
         Json.parseToJsonElement(json.decodeToString()).jsonObject.getValue("bbox_objects").jsonArray.mapNotNull { e ->
-            val name = e.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-            val b = e.jsonObject["bbox"]?.jsonArray?.map { it.jsonPrimitive.doubleOrNull ?: return@mapNotNull null }
-            if (b?.size == 4) name to Edges(b[0], b[1], b[2], b[3]) else null
+            // Each entry by itself: an odd one must not hide the others.
+            runCatching {
+                val b = e.jsonObject.getValue("bbox").jsonArray.map { it.jsonPrimitive.double }
+                e.jsonObject.getValue("name").jsonPrimitive.contentOrNull?.takeIf { b.size == 4 }?.to(Edges(b[0], b[1], b[2], b[3]))
+            }.getOrNull()
         }
     }.getOrDefault(emptyList())
 
