@@ -18,7 +18,9 @@ import io.github.gccammelli.pandy.studio.ui.PluginDownload
 import io.github.gccammelli.pandy.studio.ui.StudioPrintSheet
 import io.github.gccammelli.pandy.studio.ui.studioTrays
 import io.github.gccammelli.pandy.studio.ui.trayLabel
+import io.github.gccammelli.pandy.studio.ui.StudioScreen
 import io.github.gccammelli.pandy.studio.ui.StudioSession
+import io.github.gccammelli.pandy.studio.ui.StudioTab
 import io.github.gccammelli.pandy.studio.ui.StudioTestHost
 import io.github.gccammelli.pandy.ui.AppTheme
 import io.github.gccammelli.pandy.ui.Nav
@@ -159,6 +161,32 @@ class StudioTabTest {
         compose.onNodeWithText("0.4 mm").assertExists()
         compose.onNodeWithText("Bambu Studio 02.08.02.61").assertExists()
         compose.onAllNodesWithText("Devices").onLast().assertExists() // the tab bar stays on Studio's first screen
+    }
+
+    @Test fun everyScreenOfTheTabWaitsForAFileBeingOpened() {
+        pluginInstalled = true
+        val s = loadedStudio()
+        s.addSample("cube", io.github.gccammelli.pandy.studio.model.Shapes.box(10f, 10f, 10f))
+        val reads = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        StudioSession.reading = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { reads += block }
+        }
+        show { StudioTab(printer) }
+        fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        val screens = listOf(StudioScreen.Home to "What are you printing?", StudioScreen.Plate to "Slice", StudioScreen.Settings() to "Print settings", StudioScreen.About to "About the engine")
+        for ((screen, text) in screens) {
+            compose.runOnIdle { if (screen != StudioScreen.Home) StudioSession.nav.go(screen) }
+            compose.mainClock.advanceTimeBy(1000)
+            assertTrue(shown(text), "$screen")
+            compose.runOnIdle { StudioSession.offer(s, StudioSession.nav, listOf(Triple("bad.stl", byteArrayOf(1), 1))); StudioSession.answer(false) }
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1000)
+            assertTrue(shown("Opening") && shown("bad.stl"), "$screen"); assertFalse(shown(text), "$screen can still be used")
+            reads.remove().run()
+            compose.waitUntil(5000) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); StudioSession.opening == null }
+            compose.mainClock.advanceTimeBy(1000)
+            assertTrue(shown(text), "$screen"); assertFalse(shown("Opening"), "$screen")
+        }
     }
 
     /** The demo X1 Carbon, idle, with another nozzle type reported (the Bambu Lab integration's sensor state). */

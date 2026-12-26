@@ -403,7 +403,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun addFile(name: String, bytes: ByteArray, plate: Int = 1, replace: Boolean = false) = addFile(ModelFile.read(name, bytes), plate, replace)
 
     /** Puts a file that has been read in the editor. */
-    fun addFile(file: ModelFile, plate: Int = 1, replace: Boolean = false) = when (file) {
+    fun addFile(file: ModelFile, plate: Int, replace: Boolean) = when (file) {
         is ModelFile.Project -> addProject(file, plate, replace)
         is ModelFile.Models -> addModels(file, replace)
     }

@@ -294,6 +294,28 @@ class StudioLogicTest {
         assertFailsWith<IllegalArgumentException> { s.addFile("project.3mf", Zip.write(listOf("3D/3dmodel.model" to "<model/>".encodeToByteArray(), "Metadata/project_settings.config" to "{}".encodeToByteArray()))) }
     }
 
+    @Test fun aPlainFilesOwnLayoutIsKeptAndOneWithoutObjectsIsRefused() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        val pair = listOf(SceneObject("one", cube, Mat4.translation(30f, 40f, 0f)), SceneObject("two", cube, Mat4.translation(70f, 40f, 0f)))
+        s.addFile("pair.3mf", ThreeMf.writePlain(pair))
+        assertEquals(40f, s.scene.objects[1].x - s.scene.objects[0].x, 0.01f); assertEquals(s.scene.objects[0].y, s.scene.objects[1].y, 0.01f)
+        assertTrue("no objects" in assertFailsWith<IllegalArgumentException> { s.addFile("empty.3mf", ThreeMf.writePlain(emptyList()), replace = true) }.message!!)
+        assertEquals(2, s.scene.objects.size)
+    }
+
+    @Test fun aProjectThatNamesNoPlatesIsOnePlateAndAnEmptyPlateStaysEmpty() {
+        val s = loaded(); val model = ThreeMf.writePlain(listOf(SceneObject("one", Shapes.box(10f, 10f, 10f), Mat4.translation(400f, 40f, 0f))))
+        fun project(settings: String) = Zip.write(Zip.read(model).toList() + ("Metadata/model_settings.config" to settings.encodeToByteArray()))
+        for (none in listOf("<config/>", "<config><plate></plate></config>")) {
+            s.addFile("project.3mf", project(none), replace = true)
+            assertEquals(listOf(listOf("one")), s.scene.plates.map { p -> p.objects.map { it.name } })
+            assertEquals(s.scene.bed.centerX, s.scene.objects.single().x, 0.01f)
+        }
+        s.addFile("project.3mf", project("""<config><plate><metadata key="plater_id" value="1"/></plate><plate><metadata key="plater_id" value="2"/>
+            <model_instance><metadata key="object_id" value="1"/></model_instance></plate></config>"""), replace = true)
+        assertEquals(listOf(0, 1), s.scene.plates.map { it.objects.size })
+    }
+
     @Test fun theJobAndTheUsedFilamentsDescribeThePlate() {
         val s = loaded()
         assertNull(s.job()); assertFalse(s.canSlice)
