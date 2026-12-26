@@ -54,9 +54,11 @@ class StudioNav {
  * A sliced plate, ready for the printer: the file, the printer preset it was sliced for and the filaments it uses.
  * [nozzleVolumeTypes]: the nozzle flow types it was sliced for, left first (null: Standard nozzles).
  * [warnings]: what the slicer warned about the plate; shown before printing, never a reason not to.
+ * [spools]: the loaded spools its filaments were picked from in Studio, by index in [filaments].
  */
 class StudioPrint(val file: ByteArray, val name: String, val printer: String, val filaments: List<Map<String, String>>,
-                  val nozzleVolumeTypes: List<String>? = null, val warnings: List<String> = emptyList())
+                  val nozzleVolumeTypes: List<String>? = null, val warnings: List<String> = emptyList(),
+                  val spools: Map<Int, io.github.gccammelli.pandy.studio.studio.SpoolSource> = emptyMap())
 
 /** What the slicer warned about a plate, on the preview and again on the print sheet. A long list scrolls, so Print stays in reach. */
 @Composable
@@ -290,7 +292,7 @@ fun StudioTab(p: Printer) {
         AnimatedContent(nav.current, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "studio") { s ->
             when (s) {
                 StudioScreen.Home -> Home(studio, nav, p)
-                StudioScreen.Plate -> PlateScreen(studio, nav)
+                StudioScreen.Plate -> PlateScreen(studio, nav, p)
                 is StudioScreen.Settings -> SettingsScreen(studio, nav, s.page)
                 StudioScreen.About -> AboutScreen(studio, nav)
             }
