@@ -99,6 +99,21 @@ class RecentsTest {
         assertContentEquals(byteArrayOf(1), recents.read(recents.files.single()))
     }
 
+    @Test fun aListThatCannotBeReadNowIsNotWrittenOver() = runBlocking<Unit> {
+        val phone = Keeping(); Recents(phone) { 5 }.remember("old.stl", byteArrayOf(1))
+        val before = phone.files.mapValues { it.value.toList() }; var fails = true
+        val host = object : Platform by phone { override fun readFile(id: String) = if (fails) throw IllegalStateException("EIO") else phone.readFile(id) }
+        val recents = Recents(host) { 6 }
+        assertTrue(recents.files.isEmpty())
+        recents.remember("new.stl", byteArrayOf(2)) // still unreadable: the list is as it was, and no copy is left behind
+        assertEquals(before, phone.files.mapValues { it.value.toList() }); assertTrue(recents.files.isEmpty())
+        // Once it can be read again, what was in it is back and the next file joins it.
+        fails = false
+        recents.remember("new.stl", byteArrayOf(2))
+        assertEquals(listOf("new.stl", "old.stl"), recents.files.map { it.name }); assertEquals(3, phone.files.size)
+        assertEquals(recents.files, Recents(phone) { 7 }.files)
+    }
+
     @Test fun agesAndSizesReadPlainly() {
         val day = 86_400_000L
         assertEquals("Today", openedAgo(10 * day, 10 * day + 5)); assertEquals("Today", openedAgo(10 * day, 11 * day - 1))

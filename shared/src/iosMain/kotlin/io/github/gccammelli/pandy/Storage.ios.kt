@@ -46,7 +46,7 @@ actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
                 stream.avail_out = size.toUInt()
                 check(platform.zlib.inflateInit2(stream.ptr, -15) == platform.zlib.Z_OK) { "Couldn't initialize zlib" }
                 try {
-                    check(platform.zlib.inflate(stream.ptr, platform.zlib.Z_FINISH) == platform.zlib.Z_STREAM_END) { "Couldn't inflate file" }
+                    check(platform.zlib.inflate(stream.ptr, platform.zlib.Z_FINISH) == platform.zlib.Z_STREAM_END && stream.avail_out == 0u) { "Couldn't inflate file" }
                 } finally { platform.zlib.inflateEnd(stream.ptr) }
             }
         }

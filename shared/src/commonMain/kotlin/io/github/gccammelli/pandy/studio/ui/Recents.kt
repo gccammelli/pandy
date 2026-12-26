@@ -24,13 +24,17 @@ import kotlin.time.Clock
  */
 class Recents(private val platform: Platform, private val io: CoroutineContext = Dispatchers.Default,
               private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
+    /** The list couldn't be read, which doesn't mean that there is none: until it can be, nothing is written over it. */
+    private var unread = false
     var files by mutableStateOf(load()); private set
 
-    private fun load(): List<RecentFile> = runCatching {
-        platform.readFile(INDEX)?.decodeToString()?.let { json.decodeFromString<List<RecentFile>>(it) }
-    }.getOrNull().orEmpty()
+    private fun load(): List<RecentFile> {
+        val saved = try { platform.readFile(INDEX).also { unread = false } } catch (e: Throwable) { unread = true; null }
+        return runCatching { saved?.decodeToString()?.let { json.decodeFromString<List<RecentFile>>(it) } }.getOrNull().orEmpty()
+    }
 
     private fun store(list: List<RecentFile>): Boolean {
+        if (unread) return false
         files = list
         return platform.saveFile(INDEX, json.encodeToString(list).encodeToByteArray())
     }
@@ -43,6 +47,8 @@ class Recents(private val platform: Platform, private val io: CoroutineContext =
 
     private suspend fun keep(name: String, bytes: ByteArray) {
         if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
+        if (unread) files = load()
+        if (unread) return // a copy the list can't name would only take up room
         val at = now()
         // The copy's own name: when it was opened, the name's hash (two names can clean up to the same text) and a
         // readable tail of the name, never a path.

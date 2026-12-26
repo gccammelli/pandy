@@ -131,7 +131,7 @@ class StudioIntegrationTest {
         val host = object : io.github.gccammelli.pandy.studio.Platform by StudioTestHost() {
             override suspend fun pickModels(): List<Pair<String, ByteArray>> = throw failure
             override fun saveFile(id: String, bytes: ByteArray) = true
-            override fun readFile(id: String): ByteArray? = throw failure
+            override fun readFile(id: String): ByteArray? = if (id == "index.json") null else throw failure
             override fun deleteFile(id: String) { error("$id was deleted") }
         }
         val s = Studio(host, this).also { it.load().join() }; val nav = StudioNav()
