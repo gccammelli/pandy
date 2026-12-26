@@ -650,7 +650,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             val refusal = arrayOfNulls<String>(2) // [reason, previous line]
             val run = try {
                 platform.slice(job) { line ->
-                    (validateError(line) ?: refusal[1]?.takeIf { "run found error" in line }?.let(::plainReason))?.let { refusal[0] = it }
+                    (validateError(line) ?: refusal[1]?.takeIf { "run found error" in line }?.let { plainReason(it, ::isSetting) })?.let { refusal[0] = it }
                     refusal[1] = line
                     progressOf(line)?.let { (status, p) -> state = SliceState.Running(status, p) }
                 }
@@ -670,7 +670,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             }
             ensureActive()
             if (!run.ok) {
-                state = SliceState.Failed(withLabel(failureReason(run)))
+                state = SliceState.Failed(withLabel(failureReason(run, ::isSetting)))
                 return@launch
             }
             state = SliceState.Running("Loading preview", 1f)
@@ -696,6 +696,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     }
 
     fun cancel() { sliceJob?.cancel(); state = SliceState.Idle }
+
+    private fun isSetting(key: String) = schema?.get(key) != null
 
     /** A refusal that starts with a setting's key, with the name the settings page has for it instead. */
     private fun withLabel(reason: String): String = schema?.get(reason.substringBefore(": "))?.label?.let { "$it: ${reason.substringAfter(": ")}" } ?: reason
@@ -728,22 +730,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
          * parameters in the 3mf"; its log has the real reason ("got error when validate: …", e.g. a prime tower over
          * mismatched layers, or objects too close for printing one by one), which is what the user needs.
          */
-        fun failureReason(run: SliceRun): String {
+        fun failureReason(run: SliceRun, isSetting: (String) -> Boolean = { false }): String {
             val stop = run.log.indexOfLast { "run found error" in it }
             return run.log.asReversed().firstNotNullOfOrNull(::validateError)
-                ?: run.log.getOrNull(stop - 1)?.takeIf { stop > 0 }?.let(::plainReason) ?: run.outcome?.message?.takeIf { it.isNotBlank() && it != "Success." }
+                ?: run.log.getOrNull(stop - 1)?.takeIf { stop > 0 }?.let { plainReason(it, isSetting) } ?: run.outcome?.message?.takeIf { it.isNotBlank() && it != "Success." }
                 ?: ("The slicer stopped (code ${run.exitCode})." + run.log.takeLast(3).joinToString("\n", "\n"))
         }
 
         /**
          * OrcaSlicer prints the reason on its own line, just before "run found error": that line, when it reads as a
          * sentence rather than a log record. The tail of a logged warning ("…, no_check=0") isn't one: the plugin's own
-         * message has that reason whole. Both slicers refuse a setting's value the same way, as "setting_key: reason".
+         * message has that reason whole. Both slicers refuse a setting's value the same way, as "setting_key: reason";
+         * only a key that [isSetting] knows counts, so that "error: …" isn't taken for one.
          */
-        fun plainReason(line: String): String? =
-            line.trim().takeIf { it.length in 8..400 && (it[0].isUpperCase() || SETTING_REFUSED.containsMatchIn(it)) && !it.contains(", no_check=") }
-
-        private val SETTING_REFUSED = Regex("^[a-z][a-z0-9_]*: \\S")
+        fun plainReason(line: String, isSetting: (String) -> Boolean = { false }): String? =
+            line.trim().takeIf { it.length in 8..400 && (it[0].isUpperCase() || ": " in it && isSetting(it.substringBefore(": "))) && !it.contains(", no_check=") }
 
         /** The reason in a log line "… got error when validate: The prime tower …", or null. */
         fun validateError(line: String): String? = line.substringAfter("got error when validate:", "").trim().takeIf { it.isNotEmpty() }

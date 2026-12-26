@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import io.github.gccammelli.pandy.PlatformUi
@@ -152,6 +154,54 @@ class StudioScreensTest {
         text("Default jerk").performClick(); text("Min 0 · Default: 9").assertExists()
         field().performTextReplacement("7"); text("Apply").performClick()
         compose.runOnIdle { assertEquals(Setting.Many(listOf("7", "7")), studio.overrides["default_jerk"]) }
+    }
+
+    /** Settings with a page and declarations of their own: [declared] is the schema, [listed] what the page names. */
+    private fun studioWith(declared: String, vararg listed: String) = runBlocking {
+        val page = """{"process":[{"page":"Extra","groups":[{"title":"All","options":[${listed.joinToString(",") { "\"$it\"" }}]}]}],"filament":[]}"""
+        val own = object : Platform by StudioTestHost(files + mapOf("pandy/schema.json" to declared, "pandy/layout.json" to page)) {}
+        Studio(own, this).also { it.load().join() }
+    }
+
+    @Test fun switchesChangeInTheListAndInTheirSheet() {
+        val s = studioWith("""{"enable_support":{"type":"coBool","label":"Enable support"},"exclude_object":{"type":"coBool","label":"Exclude objects","default":"1"}}""", "enable_support", "exclude_object")
+        show { SettingsScreen(s, nav, 0) }
+        fun switches() = compose.onAllNodes(androidx.compose.ui.test.isToggleable())
+        // The preset's "off" and the engine's "on": each changed in the list, and back again.
+        switches()[0].assertIsOff().performClick(); switches()[1].assertIsOn().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("enable_support" to Setting.One("1"), "exclude_object" to Setting.One("0")), s.overrides.toMap()) }
+        switches()[0].performClick(); switches()[1].performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+        // In the sheet of the one whose default the add-on tells: a switch, not a question.
+        text("Exclude objects").performClick(); assertEquals(0, count("Off"))
+        switches().onLast().assertIsOn().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("exclude_object" to Setting.One("0")), s.overrides.toMap()) }
+        switches().onLast().assertIsOff().performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+    }
+
+    @Test fun choicesAndTextsShowTheDefaultTheAddOnTells() {
+        val s = studioWith("""{"wall_direction":{"type":"coEnum","label":"Wall direction","enum":["ccw","cw"],"enum_labels":["Counter clockwise","Clockwise"],"default":"ccw"},
+            "seam_gap":{"type":"coFloatOrPercent","label":"Seam gap","sidetext":"mm or %","default":"10%"},"skirt_speed":{"type":"coFloat","label":"Skirt speed","sidetext":"mm/s","default":"50"},
+            "notes":{"type":"coString","label":"Notes"},"version":{"type":"coString","label":"Version","readonly":true}}""", "wall_direction", "seam_gap", "skirt_speed", "notes", "version", "undeclared")
+        show { SettingsScreen(s, nav, 0) }
+        text("Counter clockwise").assertExists(); text("10%").assertExists(); text("50 mm/s").assertExists()
+        // Neither one that can't be written nor one the add-on doesn't declare.
+        text("Search 4 settings").assertExists(); assertEquals(0, count("Version") + count("undeclared"))
+        text("Wall direction").performClick(); text("Clockwise").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("wall_direction" to Setting.One("cw")), s.overrides.toMap()) }
+        text("Clockwise").assertExists()
+        text("Wall direction").performClick(); text("Counter clockwise").performClick()
+        compose.runOnIdle { assertTrue(s.overrides.isEmpty()) }
+        // A text without a known default: empty is not a value to apply, anything else is.
+        text("Notes").performClick()
+        text("Default: the slicer's own").assertExists(); text("Apply").assertIsNotEnabled()
+        field().performTextReplacement("for Luna"); text("Apply").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("notes" to Setting.One("for Luna")), s.overrides.toMap()) }
+        text("for Luna").assertExists()
+        // Once the user has set it, it may be emptied.
+        text("Notes").performClick(); field().performTextReplacement(""); text("Apply").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Setting>("notes" to Setting.One("")), s.overrides.toMap()) }
     }
 
     @Test fun theSettingsSearchFindsByNameKeyOrHelpAcrossPages() {
