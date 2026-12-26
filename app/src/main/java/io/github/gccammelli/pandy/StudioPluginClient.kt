@@ -153,7 +153,7 @@ class StudioPluginClient(private val context: Context, val engineId: String = "b
     override suspend fun profiles(): ProfileSource {
         val root = resources().canonicalFile
         return ProfileSource { path ->
-            val file = File(root, if (path.startsWith("pandy/")) path else "${if (engineId == "orca") "pandy/editor" else "resources"}/$path").canonicalFile
+            val file = File(root, studioResourcePath(engineId, path)).canonicalFile
             require(file.path.startsWith(root.path + File.separator)) { "Invalid profile path." }
             file.takeIf { it.isFile }?.readText()
         }

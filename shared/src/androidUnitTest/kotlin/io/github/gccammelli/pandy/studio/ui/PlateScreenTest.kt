@@ -100,7 +100,7 @@ class PlateScreenTest {
     @Before @After fun clean() { StudioSession.reset(); StudioSession.notice = null }
 
     private fun show(studio: Studio = this.studio) = compose.setContent {
-        CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { PlateScreen(studio, nav) } }
+        CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { PlateScreen(studio, nav, null) } }
     }
     private fun text(t: String) = compose.onNodeWithText(t)
 
@@ -174,7 +174,7 @@ class PlateScreenTest {
         val screen = androidx.compose.runtime.mutableStateOf(true)
         compose.setContent {
             CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) {
-                AppTheme { if (screen.value) Home(studio, nav) else PlateScreen(studio, nav) }
+                AppTheme { if (screen.value) Home(studio, nav) else PlateScreen(studio, nav, null) }
             }
         }
         text("Nozzles").assertExists(); text("0.4 mm · HF left").assertExists() // on Studio's first screen too

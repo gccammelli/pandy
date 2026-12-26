@@ -43,8 +43,9 @@ import kotlinx.coroutines.launch
 
 fun hexColor(s: String): Color = Color(0xFF000000 or (s.removePrefix("#").take(6).toLongOrNull(16) ?: 0xE0409C))
 
+/** The plate editor. [p]: the connected printer, whose loaded spools the filament sheet offers. Without a default, so it can't be left out unseen. */
 @Composable
-fun PlateScreen(studio: Studio, nav: StudioNav) {
+fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Printer?) {
     val scene = studio.scene
     val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
@@ -129,7 +130,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav) {
         "nozzle" -> NozzleSheet(studio) { sheet = null }
         "process" -> ProcessSheet(studio) { sheet = null }
         "plate" -> PlateSheet(studio) { sheet = null }
-        "filament" -> FilamentSheet(studio, filamentSlot) { sheet = null }
+        "filament" -> FilamentSheet(studio, filamentSlot, p) { sheet = null }
     }
 }
 
@@ -353,7 +354,7 @@ private fun PreviewPanel(studio: Studio, done: SliceState.Done) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // What Print hands over; null while the plate can't be printed.
             val print = done.run.sliced?.takeIf { done.warnings.isEmpty() }?.let { file ->
-                studio.printer?.let { StudioPrint(file, name, it.name, studio.usedFilaments(), done.nozzleVolumeTypes, done.run.warnings) }
+                studio.printer?.let { StudioPrint(file, name, it.name, studio.usedFilaments(), done.nozzleVolumeTypes, done.run.warnings, studio.usedSpools()) }
             }
             val ready = print != null
             Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(24.dp)).background(if (ready) C.Accent else C.Track)

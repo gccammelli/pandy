@@ -56,6 +56,12 @@ slicer** again.
   installed, Studio opens on the plugin's default engine.
 * **Presets**: the selected engine's printer, filament and process presets, read from the plugin. A new plate starts on the
   printer selected in Pandy.
+* **Filament**: the sheet starts with the spools loaded on the connected printer, whichever model it is: the AMS slots
+  (an H3C's tools), then the external spools as set on the printer (**Ext**). Picking one takes its colour and its own
+  profile in the selected engine. A spool whose filament the engine has no profile for (a custom one, say) is sliced
+  with the generic profile of its material, and the sheet says so; without one it can't be picked. The print sheet
+  then starts with that spool; if it is no longer loaded, or was swapped, it asks for another one before printing. The
+  spools show only while Studio slices for the connected printer's model. All other filaments are listed below them.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
