@@ -71,6 +71,11 @@ object SequenceGcode {
     )
     /** Commands that drive the nozzle down onto the bed. */
     private val TO_BED = setOf("G28", "G29", "G380")
+    /**
+     * The one printer whose maker's end code uses G380 to move away from the finished print. G380 is a move in Z that
+     * stops when it meets something; everywhere else it is part of the start sequence, where it also goes down.
+     */
+    private const val G380_AWAY = "Bambu Lab P3C"
 
     private class Bucket(val label: String) {
         private val layers = HashMap<Long, MutableList<P2>>()
@@ -115,17 +120,18 @@ object SequenceGcode {
     }
 
     /** The printer and plate settings the check needs, from the file's config block. */
-    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?)
+    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null)
 
     fun settings(gcode: CharSequence): Settings {
         val values = config(gcode)
-        val c = Clearance.of(printerModel(values)) { values[it] }
+        val model = printerModel(values)
+        val c = Clearance.of(model) { values[it] }
         // Any point that is not two finite numbers makes the whole area unknown: the plane is the plate then.
         val parts = values["printable_area"]?.split(',').orEmpty()
         val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
             .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
-        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"])
-        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"])
+        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model)
+        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model)
     }
 
     /**
@@ -306,6 +312,8 @@ object SequenceGcode {
                 cmd == "G28" && (a.containsKey('X') || a.containsKey('Y')) && !a.containsKey('Z') -> {
                     anywhere(cmd); if (a.containsKey('X')) kx = false; if (a.containsKey('Y')) ky = false
                 }
+                // It may stop anywhere on its way, so the head counts as no higher than before, and as lost.
+                cmd == "G380" && printing && awayFromPrint(a) -> { kx = false; ky = false; kz = false }
                 cmd in TO_BED -> {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
@@ -320,6 +328,17 @@ object SequenceGcode {
                 // Unknown: it may move, and afterwards where the head is is not known either.
                 else -> { anywhere(cmd); kx = false; ky = false; kz = false }
             }
+        }
+
+        /**
+         * Whether a G380 is the P3C's own "G380 S2 Z… F… P…" at the end of a print, which takes the plate further from
+         * the nozzle: in absolute coordinates, to a height above where the nozzle is, which is already above all that
+         * is printed. Anything else about it (another printer, S, axis or mode, a block that may be skipped) is refused.
+         */
+        fun awayFromPrint(a: Map<Char, Double>): Boolean {
+            val target = a['Z'] ?: return false
+            return s.model == G380_AWAY && absolute && depth == 0 && a['S'] == 2.0 && a.keys.all { it in "SZFP" } &&
+                target.isFinite() && target > z && top <= z + LEVEL
         }
 
         /** A move from a position Pandy lost track of (after homing or an unknown command), at height [zLow] or above. */
