@@ -674,6 +674,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val layers = layerPlan()
         if (layers != null && layers.errors.isNotEmpty()) { sliceJob?.cancel(); state = SliceState.Failed(layers.errors.distinct().joinToString("\n")); return }
         val job = job(layers) ?: return
+        val placed = scene.sceneObjects()
+        val firstLayer = layerLimits()?.first ?: 0.2
         val raft = (option("raft_layers")?.toIntOrNull() ?: 0) > 0
         sliceJob?.cancel()
         state = SliceState.Running("Preparing", null)
@@ -705,10 +707,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 return@launch
             }
             state = SliceState.Running("Loading preview", 1f)
+            var moved = false
             val (model, warnings, sliced) = try { withContext(Dispatchers.Default) {
                 val files = Zip.read(run.sliced!!) { it.startsWith("Metadata/") } // not the copy of the models
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
+                moved = io.github.gccammelli.pandy.studio.slicer.PlateLayout.moved(placed, files, firstLayer)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
             } } catch (e: Exception) {
@@ -722,7 +726,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             scene.preview = model
             scene.layerLow = 1; scene.layerHigh = model.layers.size
             scene.mode = ViewMode.PREVIEW
-            state = SliceState.Done(run, model, warnings, flow, layers)
+            state = SliceState.Done(if (moved) run.warned(io.github.gccammelli.pandy.studio.slicer.PlateLayout.MOVED) else run, model, warnings, flow, layers)
         }
     }
 

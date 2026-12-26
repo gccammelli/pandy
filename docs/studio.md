@@ -100,6 +100,8 @@ slicer** again.
   over LAN without a Home Assistant connection (Pandy falls back to Home Assistant when the direct connection fails),
   which leaves out the Home Assistant features. The H2C's
   nozzle rack isn't handled yet: Studio slices it for Standard nozzles and the print sheet doesn't check them.
+* Objects print where they stand on the plate, turned as shown. Slicer plugins up to 0.1.8 rearranged them; Studio
+  compares the sliced file with the plate and says so above **Print**, which still prints what the preview shows.
 * **Print** opens Pandy's print sheet: the printer, which loaded spool each filament uses, and the usual options.
   Nothing is sent until you confirm there. The printer must be online, idle and reachable on the LAN
   ([LAN Only and Developer Mode](setup.md)), as for every other print Pandy starts.

@@ -2,6 +2,8 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.slicer
 
+import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.SliceState
@@ -10,6 +12,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
 import java.io.File
 import java.util.concurrent.Executors
@@ -31,30 +37,46 @@ class OrcaEngineWarningTest : EngineWarningTest("orca", "PANDY_ORCA")
 abstract class EngineWarningTest(private val engineId: String, private val env: String) {
     private val cli = System.getenv("${env}_CLI")?.let(::File)
     private val resources = System.getenv("${env}_RESOURCES")?.let(::File)
+    private lateinit var studio: Studio
     private val executor = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
 
     @AfterTest fun stop() { executor.shutdown() }
 
-    private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState = runBlocking(scope.coroutineContext) {
+    private fun slice(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap(), place: Studio.() -> Unit = {}): SliceState = runBlocking(scope.coroutineContext) {
         assumeTrue("the $engineId command line and resources are set", cli != null || resources != null)
         // Set but wrong is a mistake, not a reason to skip an engine in silence.
         assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
         assertTrue(resources?.isDirectory == true, "${env}_RESOURCES is a folder")
         val host = EngineDesktop(engineId, cli!!, resources!!)
-        val s = Studio(host, scope).also { host.studio = it }
+        val s = Studio(host, scope).also { host.studio = it; studio = it }
         s.load("Bambu Lab X1 Carbon 0.4 nozzle").join()
         assertNull(s.loadError, s.loadError)
         for ((name, mesh) in objects) s.addSample(name, mesh)
         for ((k, v) in settings) s.set(k, Setting.One(v))
+        s.place()
         s.slice()
         // Longer than EngineDesktop gives the slicer, so a worker that died fails the test instead of hanging it.
         kotlinx.coroutines.withTimeout(6 * 60_000L) { while (s.state is SliceState.Running) kotlinx.coroutines.delay(50) }
         s.state
     }
 
-    private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap()): SliceState.Done =
-        slice(*objects, settings = settings).let { it as? SliceState.Done ?: fail("slice: $it") }
+    private fun sliced(vararg objects: Pair<String, Mesh>, settings: Map<String, String> = emptyMap(), place: Studio.() -> Unit = {}): SliceState.Done =
+        slice(*objects, settings = settings, place = place).let { it as? SliceState.Done ?: fail("slice: $it") }
+
+    /**
+     * The engine's list of objects was read, so "not moved" means something: against the same sliced file, each object is
+     * in place where it stands on the plate, and not when it stands 60 mm further right (more than brim and supports add).
+     */
+    private fun assertPlacesAreCompared(done: SliceState.Done) {
+        val files = Zip.read(done.run.sliced!!)
+        val firstLayer = Json.parseToJsonElement(files.getValue("Metadata/project_settings.config").decodeToString())
+            .jsonObject.getValue("initial_layer_print_height").jsonPrimitive.double
+        for (o in studio.scene.sceneObjects()) {
+            assertFalse(PlateLayout.moved(listOf(o), files, firstLayer), "${o.name} is where it stands")
+            assertTrue(PlateLayout.moved(listOf(o.copy(transform = Mat4.translation(60f, 0f, 0f) * o.transform)), files, firstLayer), "${o.name} elsewhere")
+        }
+    }
 
     private fun Mesh.moved(x: Float, y: Float, z: Float) = Mesh(FloatArray(positions.size) { positions[it] + when (it % 3) { 0 -> x; 1 -> y; else -> z } }, indices)
     private operator fun Mesh.plus(o: Mesh) = Mesh(positions + o.positions, indices + IntArray(o.indices.size) { o.indices[it] + vertexCount })
@@ -83,6 +105,27 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
     @Test fun aSupportedOrPlainPlateHasNoWarning() {
         assertEquals(emptyList(), sliced("ninja" to floating, settings = mapOf("enable_support" to "1")).run.warnings)
         assertEquals(emptyList(), sliced("cube" to cube).run.warnings)
+    }
+
+    /** Placed away from the middle, one of them turned and with an overhang: printed right there, so there is nothing to warn about. */
+    @Test fun objectsArePrintedWhereTheyStand() {
+        val foot = Shapes.box(40f, 6f, 6f) + Shapes.box(6f, 30f, 6f).moved(0f, 6f, 0f) + Shapes.box(6f, 60f, 3f).moved(20f, 0f, 6f)
+        val done = sliced("foot" to foot, "cube" to cube, settings = mapOf("enable_support" to "1", "brim_type" to "outer_only", "brim_width" to "5")) {
+            val (a, b) = scene.objects
+            a.x = 60f; a.y = 70f; a.rotZ = 90f; b.x = 200f; b.y = 190f
+            scene.touch(); invalidate()
+        }
+        assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED })
+        assertPlacesAreCompared(done)
+    }
+
+    /** Ears lower than half the first layer aren't printed, which doesn't mean the object moved. */
+    @Test fun aDetailTooLowToPrintIsNoMove() {
+        for (height in listOf(0.06f, 0.09f, 0.15f)) {
+            val done = sliced("eared" to cube.moved(15f, 0f, 0f) + Shapes.box(50f, 10f, height)) { scene.objects.single().let { it.x = 60f; it.y = 70f }; scene.touch(); invalidate() }
+            assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED }, "ears of $height mm")
+            assertPlacesAreCompared(done)
+        }
     }
 
     @Test fun layersWithNothingToPrintAreRefused() {
