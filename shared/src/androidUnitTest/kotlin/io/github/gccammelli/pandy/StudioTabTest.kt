@@ -629,6 +629,19 @@ class StudioTabTest {
         assertEquals(listOf("The loaded filament has changed. Review the print and try again."), toasts)
     }
 
+    /** If the sheet gets another printer while "Start print?" is open, also with the same spools, it has to be asked again. */
+    @Test fun anotherPrinterIsNotStartedWithoutAsking() = withoutDemo {
+        val first = withNozzle("hardened_steel")
+        var now by androidx.compose.runtime.mutableStateOf(first)
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament), now) {} }
+        compose.onNodeWithText("Printer access code").performTextInput("12345678")
+        compose.onAllNodesWithText("Print").onLast().performClick()
+        compose.onNodeWithText("Start print?").assertExists()
+        compose.runOnIdle { now = withNozzle("hardened_steel", info = printer.info.copy(serial = "OTHER", name = "Other")) }
+        compose.onNodeWithText("Start print?").assertDoesNotExist()
+        compose.onAllNodesWithText("Print").onLast().assertExists()
+    }
+
     /** A picked spool whose state is missing (a reconnect) or that was swapped is never replaced unseen by a match. */
     @Test fun thePrintSheetWaitsForAPickedSpoolThatIsGoneOrSwapped() {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage

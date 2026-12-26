@@ -182,7 +182,8 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     var flow by remember { mutableStateOf(true) } // on by default, as in Handy
     var timelapse by remember { mutableStateOf(Repo.timelapseDefault) }
     // While "Start print?" is open: the spools to keep to (by filament index), and what the sheet showed each filament prints from.
-    var confirm by remember { mutableStateOf<Pair<Map<Int, PickedSpool>, List<Pair<Int, PickedSpool?>>>?>(null) }
+    // It closes when the sheet gets another printer (the selected one left the list): that one was never confirmed.
+    var confirm by remember(p.serial) { mutableStateOf<Pair<Map<Int, PickedSpool>, List<Pair<Int, PickedSpool?>>>?>(null) }
     var sending by remember { mutableStateOf(false) }
     // Home Assistant mode doesn't know the printer's access code; it's asked once, here.
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
