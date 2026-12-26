@@ -100,7 +100,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     # GitHub's hosted macOS runners are sometimes unavailable ("job was not acquired by Runner of type hosted"): the repository
     # variable PANDY_IOS_RUNNER switches the label (macos-14, a newer image, or a self-hosted Mac) without a code change.
-    runs-on: ${{ vars.PANDY_IOS_RUNNER || 'macos-15' }}
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,6 +116,21 @@ jobs:
 
       - name: Shared tests on the iOS simulator
         run: ./gradlew :shared:iosSimulatorArm64Test
+
+      - name: Count the iOS tests
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as E
+          n = [0, 0, 0]
+          for f in glob.glob('shared/build/test-results/iosSimulatorArm64Test/*.xml'):
+              for t in E.parse(f).getroot().iter('testcase'):
+                  bad = t.find('failure') if t.find('failure') is not None else t.find('error')
+                  n[0] += 1; n[1] += bad is not None; n[2] += t.find('skipped') is not None
+                  if bad is not None: print('IOSFAIL', t.get('classname'), t.get('name'), (bad.get('message') or bad.text or '')[:400].replace('\n', ' '))
+                  if 'ZipDamage' in t.get('classname'): print('IOSTEST', t.get('classname'), t.get('name'), 'failed' if bad is not None else 'ok')
+          print('IOSCOUNT tests', n[0], 'failed', n[1], 'skipped', n[2])
+          PY
 
       - name: Build unsigned .ipa
         run: |
