@@ -23,14 +23,27 @@ class ModelSitesTest {
         assertTrue(ModelSite.Thingiverse.ownsFile("https://thingiverse.com:443/a.stl#x"))
     }
 
-    @Test fun othersListsTheTwoOtherSites() {
-        assertEquals(listOf(ModelSite.Thingiverse, ModelSite.Printables), ModelSite.MakerWorld.others)
-        assertEquals(3, ModelSite.entries.size)
+    @Test fun othersListsTheOtherSites() {
+        assertEquals(listOf(ModelSite.Thingiverse, ModelSite.Printables, ModelSite.Cults3D), ModelSite.MakerWorld.others)
+        assertEquals(4, ModelSite.entries.size)
     }
 
     @Test fun theNewSitesAndTheirSignInLoadInPandy() {
-        for (h in listOf("www.thingiverse.com", "cdn.thingiverse.com", "www.printables.com", "account.prusa3d.com")) assertTrue(inAppPage("https", h), h)
+        for (h in listOf("www.thingiverse.com", "cdn.thingiverse.com", "www.printables.com", "account.prusa3d.com", "cults3d.com", "www.cults3d.com")) assertTrue(inAppPage("https", h), h)
         assertFalse(inAppPage("https", "thingiverse.com.evil.example"))
+        assertFalse(inAppPage("https", "cults3d.com.evil.example"))
+        assertFalse(inAppPage("https", "notcults3d.com"))
+    }
+
+    @Test fun cults3dOwnsItsPagesAndFilesAndIsNeverPrinted() {
+        assertEquals("https://cults3d.com/en", ModelSite.Cults3D.home)
+        assertTrue(ModelSite.Cults3D.ownsPage("cults3d.com"))
+        assertFalse(ModelSite.Cults3D.ownsPage("cults3d.com.evil.example"))
+        assertTrue(ModelSite.Cults3D.ownsFile("https://files.cults3d.com/a/model.zip?x=1"))
+        assertFalse(ModelSite.Cults3D.ownsFile("https://notcults3d.com/model.zip"))
+        // Its downloads are mostly ZIPs: no Print button, whatever the printer does.
+        for (p in PrinterAvailability.entries) assertFalse(canPrintFromPage(ModelSite.Cults3D, p), p.name)
+        assertEquals(listOf(ModelSite.Cults3D), ModelSite.entries.filter { !it.prints })
     }
 
     @Test fun onlyStlAndThreeMfCanBePrinted() {

@@ -413,7 +413,7 @@ fun AddDirectScreen() = Page("Direct LAN connection", { Nav.back() }) {
 
 /**
  * Tap does [onClick], except when this is already the selected tab ([selected]): then it offers the model sites (MakerWorld,
- * Thingiverse, Printables), as a long press always does, and opens the chosen one in the Models tab. [onOpen] runs when the
+ * Thingiverse, Printables, Cults3D), as a long press always does, and opens the chosen one in the Models tab. [onOpen] runs when the
  * menu opens.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -440,7 +440,7 @@ fun ModelsTip(modifier: Modifier, close: () -> Unit) {
     Box(modifier.padding(start = 12.dp, bottom = 10.dp).widthIn(max = 280.dp).clip(RoundedCornerShape(14.dp)).background(C.Accent)
         .clickable(onClick = close).padding(horizontal = 14.dp, vertical = 12.dp)) {
         Column {
-            T("Tap Models again to switch between MakerWorld, Thingiverse and Printables.", 14.sp, Color.White, FontWeight.Medium, lh = 19.sp)
+            T("Tap Models again to switch between MakerWorld, Thingiverse, Printables and Cults3D.", 14.sp, Color.White, FontWeight.Medium, lh = 19.sp)
             T("Got it", 13.sp, Color.White, FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
         }
     }

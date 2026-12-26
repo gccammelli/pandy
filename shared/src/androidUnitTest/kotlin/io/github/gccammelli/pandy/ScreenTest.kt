@@ -957,7 +957,7 @@ class ScreenTest {
         compose.onNodeWithText("Tap Models again",substring=true).assertDoesNotExist() // only over the Models tab
         compose.onNodeWithText("Models").performClick(); assertEquals(0,Nav.tab)
         compose.onNodeWithText("MakerWorld ✓").assertDoesNotExist() // the first tap only switches tab
-        compose.onNodeWithText("Tap Models again to switch between MakerWorld, Thingiverse and Printables.").assertExists()
+        compose.onNodeWithText("Tap Models again to switch between MakerWorld, Thingiverse, Printables and Cults3D.").assertExists()
         compose.onNodeWithText("Models").performClick() // already selected: the menu
         compose.onNodeWithText("MakerWorld ✓").assertExists()
         compose.onNodeWithText("Thingiverse").assertExists()
@@ -1003,6 +1003,30 @@ class ScreenTest {
         } finally { downloadModel=realDownload }
         assertEquals("benchy.stl",savedFiles.first().first)
         compose.runOnIdle { Nav.site=ModelSite.MakerWorld }
+    }
+
+    @Test fun cults3dOpensFromTheMenuAndItsDownloadsAreSavedEvenWithAPrinterAndSlicer() {
+        Repo.setSlicer("http://slicer.example:8737",null)
+        compose.runOnIdle { Nav.site=ModelSite.MakerWorld; Nav.tab=0 }
+        show("Models") { Tabs(st,printer) }
+        compose.onNodeWithText("Models").performTouchInput { longClick() }
+        compose.onNodeWithText("Cults3D").performClick()
+        assertEquals(ModelSite.Cults3D,Nav.site)
+        compose.waitForIdle()
+        val web=descendants(compose.activity.window.decorView).filterIsInstance<android.webkit.WebView>().single()
+        val shadow=org.robolectric.Shadows.shadowOf(web)
+        assertEquals("https://cults3d.com/en",shadow.lastLoadedUrl)
+        val realDownload=downloadModel
+        downloadModel={ _,_ -> byteArrayOf(1,2,3) }
+        try {
+            for (name in listOf("model.zip","part.stl")) {
+                savedFiles.clear()
+                compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://files.cults3d.com/a/$name","","attachment; filename=\"$name\"","application/octet-stream",3) }
+                compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }
+                assertEquals(name,savedFiles.single().first)
+                compose.onNodeWithText("Select a Print Profile").assertDoesNotExist()
+            }
+        } finally { downloadModel=realDownload; Repo.setSlicer(null,null); compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
     }
 
     private fun stlBytes() = ("solid x\n" + listOf("0 0 0","10 0 0","0 10 0","0 0 10").let { v -> listOf(listOf(0,1,2),listOf(0,1,3),listOf(0,2,3),listOf(1,2,3)).joinToString("") { t -> "facet normal 0 0 0\nouter loop\n" + t.joinToString("") { "vertex ${v[it]}\n" } + "endloop\nendfacet\n" } } + "endsolid x\n").encodeToByteArray()

@@ -218,7 +218,10 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             }
             setDownloadListener { u, _, disposition, mime, _ ->
                 // Some MakerWorld responses append the RFC 5987 filename parameter to the guessed name.
-                val name = downloadName(URLUtil.guessFileName(u, disposition, mime))
+                // "application/octet-stream" says nothing about the file, but Android would rename "model.zip" to "model.bin" for it:
+                // on a site whose files are only saved, the file keeps its own name.
+                val type = mime.takeUnless { !site.prints && it.equals("application/octet-stream", ignoreCase = true) }
+                val name = downloadName(URLUtil.guessFileName(u, disposition, type))
                 debugLog("download $name (${u.take(40)}…)")
                 if (u.startsWith("blob:")) {
                     // Made in the page: read it there and pass the bytes back.

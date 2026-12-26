@@ -1,7 +1,7 @@
 AntiFeatures:
   NonFreeNet:
-    en-US: The Models tab shows MakerWorld, Printables and Thingiverse, which are
-      non-free websites. Printer control works without them.
+    en-US: The Models tab shows MakerWorld, Printables, Thingiverse and Cults3D,
+      which are non-free websites. Printer control works without them.
 Categories:
   - Remote Controller
 License: MIT
