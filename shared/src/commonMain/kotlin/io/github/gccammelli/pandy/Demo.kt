@@ -165,7 +165,7 @@ class FakeHomeAssistant(val model: String = "X1C", val isDualNozzle: Boolean = f
             putJsonArray("identifiers") { add(buildJsonArray { add(JsonPrimitive("bambu_lab")); add(JsonPrimitive(ident)) }) }
         })
         d(dev, "${model}_00M000000000000", model, "00M000000000000", null)
-        d(amsDev, "${model}_00M000000000000_AMS_1", "AMS", "00M000000000000_AMS_1", dev)
+        d(amsDev, "${model}_00M000000000000_AMS_1", "AMS", "00M000000000000_AMS_0", dev)
         d(extDev, "${model}_00M000000000000_ExternalSpool", "External Spool", "00M000000000000_ExternalSpool", dev)
         if (isDual) {
             d(extDev2, "${model}_00M000000000000_ExternalSpool2", "External Spool", "00M000000000000_ExternalSpool2", dev)

@@ -22,14 +22,17 @@ import kotlin.test.assertTrue
 /** What a tray reports: Bambu's filament id, material and colour (RRGGBB); null is an empty tray. */
 internal data class TestTray(val id: String, val type: String, val color: String, val name: String = type)
 
+/** The state of tray [t], as the Bambu Lab integration reports it. */
+internal fun entityOf(id: String, t: TestTray?) = Entity(id, t?.name ?: "Empty", if (t == null) json.parseToJsonElement("""{"empty":"true","type":""}""").jsonObject else
+    json.parseToJsonElement("""{"name":"${t.name}","type":"${t.type}","color":"#${t.color}FF","empty":"false","filament_id":"${t.id}"}""").jsonObject)
+
 /** A printer with one AMS holding [trays] and, with [ext], an external spool. */
-internal fun printerWith(trays: List<TestTray?>, ext: TestTray? = null, model: String = "X1C", serial: String = "S1", online: Boolean = true): Printer {
-    fun entity(id: String, t: TestTray?) = Entity(id, t?.name ?: "Empty", if (t == null) json.parseToJsonElement("""{"empty":"true","type":""}""").jsonObject else
-        json.parseToJsonElement("""{"name":"${t.name}","type":"${t.type}","color":"#${t.color}FF","empty":"false","filament_id":"${t.id}"}""").jsonObject)
-    val states = trays.mapIndexed { i, t -> entity("sensor.tray${i + 1}", t) } + entity("sensor.ext", ext) +
+internal fun printerWith(trays: List<TestTray?>, ext: TestTray? = null, model: String = "X1C", serial: String = "S1", online: Boolean = true,
+                         unit: (Map<Int, String>) -> AmsInfo = { AmsInfo("a", 1, "AMS", emptyMap(), it) }): Printer {
+    val states = trays.mapIndexed { i, t -> entityOf("sensor.tray${i + 1}", t) } + entityOf("sensor.ext", ext) +
         Entity("binary_sensor.online", if (online) "on" else "off", JsonObject(emptyMap()))
     val info = PrinterInfo("p", serial, "Bench", model, null, mapOf("binary_sensor.online" to "binary_sensor.online"),
-        listOf(AmsInfo("a", 1, "AMS", emptyMap(), trays.indices.associate { it + 1 to "sensor.tray${it + 1}" })), listOf("sensor.ext"))
+        listOf(unit(trays.indices.associate { it + 1 to "sensor.tray${it + 1}" })), listOf("sensor.ext"))
     return Printer(info, states.associateBy { it.id })
 }
 
@@ -101,6 +104,22 @@ class LoadedFilamentsTest {
         assertEquals(names[0], got.last().preset?.name); assertTrue(got.last().exact)
     }
 
+    /** The filament sheet names a place as the print sheet does, from the tray number, not from the AMS's place in the list. */
+    @Test fun anAmsHtAndASecondAmsAreNamedAsOnThePrintSheet() {
+        val s = studio()
+        fun named(tray: Int, label: String, unit: (Map<Int, String>) -> AmsInfo) {
+            val got = loadedFilaments(s, printerWith(listOf(white), unit = unit)).single()
+            assertEquals(tray, got.source.tray); assertEquals(label, got.label); assertEquals("AMS $label", trayLabel(tray))
+        }
+        named(128, "HT A") { AmsInfo("h", 2, "AMS HT", emptyMap(), it, protocolId = 128) }
+        named(4, "B1") { AmsInfo("b", 1, "AMS", emptyMap(), it, protocolId = 1) } // the first AMS isn't connected
+        // Home Assistant can list the HT first.
+        val p = printerWith(listOf(white))
+        val ht = AmsInfo("h", 1, "AMS HT", emptyMap(), p.info.ams.single().trays, protocolId = 128)
+        val both = Printer(p.info.copy(ams = listOf(ht, p.info.ams.single().copy(index = 2, protocolId = 0))), listOf(entityOf("sensor.tray1", white), Entity("binary_sensor.online", "on", JsonObject(emptyMap()))).associateBy { it.id })
+        assertEquals(listOf("A1", "HT A"), loadedFilaments(s, both).map { it.label })
+    }
+
     private fun Studio.pick(slot: Int, f: LoadedFilament) = setFilament(slot, f.preset!!, "#${(f.spool.color and 0xFFFFFF).toString(16).padStart(6, '0').uppercase()}", f.source)
     private fun Studio.toPrint() = StudioPrint(byteArrayOf(1), "x", printer!!.name, usedFilaments(), spools = usedSpools())
 
@@ -118,14 +137,17 @@ class LoadedFilamentsTest {
         s.toPrint().let { assertEquals(listOf(1), studioTrays(it, p, studioPicks(it, p))) }
     }
 
-    @Test fun aSpoolThatWasSwappedOrIsOnAnotherPrinterIsNotPrintedFrom() {
+    @Test fun aSpoolThatWasSwappedOrIsMissingStopsThePrintAndOneOfAnotherPrinterIsIgnored() {
         val s = studio(); s.addSample("cube", Shapes.box(10f, 10f, 10f))
         val p = printerWith(listOf(null, white))
         s.pick(0, loadedFilaments(s, p).single())
         val print = s.toPrint()
-        assertEquals(setOf(0), studioPicks(print, p).keys)
+        fun lost(now: Printer) = lostPicks(print, now, studioPicks(print, now))
+        assertEquals(setOf(0), studioPicks(print, p).keys); assertEquals(emptySet(), lost(p))
         for (other in listOf(printerWith(listOf(null, null)), printerWith(listOf(null, white.copy(color = "000000"))), printerWith(listOf(null, white.copy(id = "GFA05"))),
-            printerWith(listOf(null, petg)), printerWith(listOf(null, white), serial = "S2"))) assertEquals(emptyMap(), studioPicks(print, other))
+            printerWith(listOf(null, petg)), printerWith(listOf(white, null)))) assertEquals(setOf(0), lost(other))
+        val second = printerWith(listOf(null, white), serial = "S2")
+        assertEquals(emptyMap(), studioPicks(print, second)); assertEquals(emptySet(), lost(second))
     }
 
     @Test fun aSlotForgetsItsSpoolWhenItsFilamentOrColourChangesAndKeepsItWhenAnotherSlotGoes() {
@@ -140,6 +162,16 @@ class LoadedFilamentsTest {
         s.setColor(0, "#123456"); assertNull(s.spoolOf(0))
         s.pick(0, a); s.setFilament(0, a.preset!!, s.filaments[0].second); assertNull(s.spoolOf(0)) // chosen from the full list
         s.pick(0, a); s.choosePrinter(s.printer!!); assertEquals(a.source, s.spoolOf(0))
+    }
+
+    @Test fun anObjectKeepsItsFilamentWhenAnEarlierSlotIsRemoved() {
+        val s = studio(); s.addSample("cube", Shapes.box(10f, 10f, 10f))
+        val (a, b, c) = loadedFilaments(s, printerWith(listOf(white, petg, custom)))
+        s.pick(0, a); s.pick(1, b); s.pick(2, c); s.scene.objects.single().filament = 1
+        s.removeFilament(0)
+        assertEquals(mapOf(0 to b.source), s.usedSpools()); assertEquals("PETG", s.usedFilaments().single()["type"])
+        s.removeFilament(0) // its own
+        assertEquals(mapOf(0 to c.source), s.usedSpools())
     }
 
     @Test fun onlyFilamentsThePlateUsesBringTheirSpool() {

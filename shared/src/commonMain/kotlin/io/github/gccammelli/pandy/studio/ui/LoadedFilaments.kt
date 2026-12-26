@@ -7,7 +7,6 @@ import io.github.gccammelli.pandy.Spool
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.externalTray
 import io.github.gccammelli.pandy.printerPreset
-import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.studio.slicer.Preset
 import io.github.gccammelli.pandy.studio.slicer.PrinterModel
 import io.github.gccammelli.pandy.studio.studio.SpoolSource
@@ -15,8 +14,8 @@ import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.trayId
 
 /**
- * A spool on the connected printer, offered in Studio's filament sheet. [label]: its place as the Devices tab names it
- * ("A1", "Ext"). [preset]: the engine's profile to slice it with, or null when the chosen printer has none for it.
+ * A spool on the connected printer, offered in Studio's filament sheet. [label]: its place as the print sheet names it,
+ * shortened ("A1", "HT A", "Ext"). [preset]: the engine's profile to slice it with, or null when the chosen printer has none for it.
  * [exact]: that is the filament's own profile, not the generic one of its material.
  */
 data class LoadedFilament(val label: String, val spool: Spool, val source: SpoolSource, val preset: Preset?, val exact: Boolean)
@@ -24,9 +23,9 @@ data class LoadedFilament(val label: String, val spool: Spool, val source: Spool
 /** What a tray holds now, to tell later whether it is still the same spool. */
 fun Printer.spoolSource(tray: Int, s: Spool) = SpoolSource(serial, tray, s.type, s.color, s.filamentId.orEmpty())
 
-/** Every spool on the printer whose filament it knows, AMS first, with its place's name and tray id. */
+/** Every spool on the printer whose filament it knows, with its place's name and tray id: AMS, AMS HT, then external. */
 private fun Printer.labelledSpools(): List<Triple<String, Int, Spool>> =
-    (ams.flatMap { (a, spools) -> spools.mapIndexedNotNull { i, s -> s?.let { Triple(a.slotLabel(i), a.trayId(i), it) } } } +
+    (ams.flatMap { (a, spools) -> spools.mapIndexedNotNull { i, s -> s?.let { Triple(trayLabel(a.trayId(i)).removePrefix("AMS "), a.trayId(i), it) } } }.sortedBy { it.second } +
         external.map { Triple(externalBadge(it.slot), it.externalTray, it) })
         .filter { (_, _, s) -> s.known && s.type != "?" } // "?" is a spool nobody has set up yet
 
@@ -63,10 +62,9 @@ internal fun genericFor(choices: List<Preset>, type: String): Preset? {
 }
 
 /**
- * The spools the plate's filaments were picked from in Studio, as the print sheet's first choice (by index in
- * [StudioPrint.filaments]): only those of [p] that are still in their tray. The others are matched as usual.
+ * The spools of [p] the plate's filaments were picked from in Studio (by index in [StudioPrint.filaments]), as the print
+ * sheet's first choice. One that isn't in its tray now is kept, so that the sheet asks ([lostPicks]) instead of
+ * printing from another spool. Filaments picked on another printer are matched as usual.
  */
-fun studioPicks(print: StudioPrint, p: Printer): Map<Int, PickedSpool> {
-    val now = p.labelledSpools().map { (_, tray, s) -> p.spoolSource(tray, s) }.toSet()
-    return print.spools.filterValues { it in now }.mapValues { (_, s) -> PickedSpool(s.tray, s.type, s.color) }
-}
+fun studioPicks(print: StudioPrint, p: Printer): Map<Int, PickedSpool> =
+    print.spools.filterValues { it.printer == p.serial }.mapValues { (_, s) -> PickedSpool(s.tray, s.type, s.color, s.filamentId) }

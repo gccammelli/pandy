@@ -376,7 +376,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val later = fromSpools.filterKeys { it > slot }.mapKeys { it.key - 1 }
         fromSpools.keys.filter { it >= slot }.forEach { fromSpools.remove(it) }
         fromSpools.putAll(later)
-        scene.allObjects.forEach { if (it.filament >= filaments.size) it.filament = 0 }
+        scene.allObjects.forEach { o ->
+            if (o.filament == slot) o.filament = 0 else if (o.filament > slot) o.filament -= 1 // still the same filament
+            if (o.filament >= filaments.size) o.filament = 0
+        }
         syncColors(); invalidate()
     }
 

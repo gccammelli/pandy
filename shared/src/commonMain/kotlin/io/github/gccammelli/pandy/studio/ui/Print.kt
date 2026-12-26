@@ -85,7 +85,9 @@ internal fun nozzleFlowBlock(print: StudioPrint, p: Printer): String? {
 }
 
 /** A spool chosen for a filament: its tray, and what it held then, so another spool put in that tray isn't printed from unseen. */
-data class PickedSpool(val tray: Int, val type: String, val color: Long)
+data class PickedSpool(val tray: Int, val type: String, val color: Long, val filamentId: String) {
+    constructor(tray: Int, s: Spool) : this(tray, s.type, s.color, s.filamentId.orEmpty())
+}
 
 /**
  * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
@@ -97,20 +99,22 @@ fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = 
     val loaded = p.loadedSpools()
     return print.filaments.mapIndexed { i, f ->
         val sameType = loaded.filter { it.second.type.equals(f["type"], ignoreCase = true) }
-        picked[i]?.takeIf { c -> loaded.any { it.first == c.tray && it.second.type == c.type && it.second.color == c.color } }?.tray
+        picked[i]?.takeIf { c -> loaded.any { (tray, s) -> PickedSpool(tray, s) == c } }?.tray
             ?: (sameType.filter { it.first !in 247..255 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
             ?: if (print.filaments.size == 1) p.unmatchedFallbackTray() else -1
     }
 }
 
+/** The filaments (by index) whose spool in [picked] is no longer loaded, or was changed, or isn't what they print from. */
+fun lostPicks(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool>): Set<Int> {
+    val trays = studioTrays(print, p, picked)
+    val held = p.loadedSpools().map { (tray, s) -> PickedSpool(tray, s) }
+    return picked.filter { (i, c) -> trays.getOrNull(i) != c.tray || c !in held }.keys
+}
+
 /** Whether every spool chosen in [picked] is still loaded, unchanged, and still the tray each filament prints from: a send
  *  never goes ahead on a pick that only looks right because a match or the no-AMS fallback lands on the same tray. */
-fun studioPicksHold(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool>): Boolean {
-    val loaded = p.loadedSpools()
-    val trays = studioTrays(print, p, picked)
-    val held = loaded.map { (tray, s) -> PickedSpool(tray, s.type, s.color) }
-    return picked.all { (i, c) -> trays.getOrNull(i) == c.tray && c in held }
-}
+fun studioPicksHold(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool>): Boolean = lostPicks(print, p, picked).isEmpty()
 
 /** Throws the "filament has changed" error a send stops with unless [studioPicksHold]. */
 fun requireStudioPicks(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool>) {
@@ -171,10 +175,13 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
     val block = if (Repo.demo) null else studioPrintBlock(print, p)
-    // The spools chosen in Studio come first, while they are still loaded; the user can change them here.
-    val picked = remember(print, p.serial) { mutableStateMapOf<Int, PickedSpool>().apply { putAll(studioPicks(print, p)) } }
+    // What was chosen on this sheet goes before what was picked in Studio. A chosen spool that isn't loaded now (or not
+    // yet, after a reconnect) keeps its filament without a tray, and the plate from printing, until it's back or replaced.
+    val chosen = remember(print, p.serial) { mutableStateMapOf<Int, PickedSpool>() }
+    val picked = studioPicks(print, p) + chosen
+    val lost = lostPicks(print, p, picked)
     var picking by remember { mutableStateOf<Int?>(null) }
-    val trays = studioTrays(print, p, picked)
+    val trays = studioTrays(print, p, picked).mapIndexed { i, tray -> if (i in lost) -1 else tray }
     val spools = p.loadedSpools()
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
@@ -194,16 +201,17 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 T("${f["id"]} · ${f["type"]}", 15.sp, modifier = Modifier.weight(1f))
                 if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
-                T(if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
+                T(if (i in lost) "Choose a spool" else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
                 if (spools.isNotEmpty()) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
             }
+            if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, p.model == "H3C")}) isn't loaded now, or was changed.", 13.sp, C.Orange, lh = 18.sp)
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
             // Not for the spool it was sliced for: a support filament's profile can name its type differently ("PLA", not "PLA-S").
             if (spool != null && !spool.type.equals(f["type"], ignoreCase = true) && print.spools[i] != p.spoolSource(tray, spool)) {
                 T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}.", 13.sp, C.Orange, lh = 18.sp)
             }
         }
-        if (!Repo.demo && trays.any { it < 0 }) {
+        if (!Repo.demo && trays.withIndex().any { (i, tray) -> tray < 0 && i !in lost }) {
             Gap(4.dp)
             T(if (spools.isEmpty()) "Load this filament type on the printer, or pick the loaded one in Studio and slice again."
                 else "Tap the filament to choose a loaded spool, or load this type on the printer.", 13.sp, C.Sub, lh = 18.sp)
@@ -231,9 +239,11 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     close(); Nav.stack.clear(); Nav.tab = 1
                 } else {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
+                    // Each filament goes to the spool shown here, matched ones included, or the send stops.
+                    val shown = trays.withIndex().mapNotNull { (i, tray) -> spools.firstOrNull { it.first == tray }?.let { (_, s) -> i to PickedSpool(tray, s) } }.toMap()
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, picked.toMap()) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, picked + shown) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }
@@ -243,7 +253,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         dismissButton = { TextButton(onClick = { confirm = false }) { T("Cancel", color = C.Sub) } },
     )
     picking?.let { i ->
-        print.filaments.getOrNull(i)?.let { f -> SpoolPicker(f, spools, trays[i], { picking = null }) { tray -> spools.firstOrNull { it.first == tray }?.second?.let { picked[i] = PickedSpool(tray, it.type, it.color) }; picking = null } }
+        print.filaments.getOrNull(i)?.let { f -> SpoolPicker(f, spools, trays[i], { picking = null }) { tray -> spools.firstOrNull { it.first == tray }?.second?.let { chosen[i] = PickedSpool(tray, it) }; picking = null } }
     }
 }
 
