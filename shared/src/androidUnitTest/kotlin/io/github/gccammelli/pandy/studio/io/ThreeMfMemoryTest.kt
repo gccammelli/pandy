@@ -128,4 +128,11 @@ class ThreeMfMemoryTest {
         val file = manyParts(800, listOf("filler.bin" to ByteArray(60 shl 20)))
         assertEquals(800, ThreeMf.read(file.copyOf(file.size - 22)).size)
     }
+
+    /** A mesh reserves room only for what it holds: a tiny file can open very many of them inside each other. */
+    @Test fun meshesInsideEachOtherTakeLittleMemory() {
+        val depth = 200_000
+        val inner = """<mesh><vertices><vertex x="0" y="0" z="0"/>""".repeat(depth) + "</vertices></mesh>".repeat(depth)
+        assertEquals(1, mesh("""<vertices><vertex x="0" y="0" z="0"/>$inner</vertices>""").vertexCount)
+    }
 }
