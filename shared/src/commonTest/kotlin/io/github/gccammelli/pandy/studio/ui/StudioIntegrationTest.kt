@@ -374,7 +374,22 @@ class StudioIntegrationTest {
         val before = Repo.state.value
         Repo.state.value = before.copy(printers = listOf(now))
         try {
-            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = listOf(254)) }
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = listOf(254 to null)) }
+            assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aHolderWhoseFilamentIsSetAfterPrintWasTappedStopsTheSend() = runBlocking {
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        val shown = studioSources(print, externalOnly("sensor.ext1" to """{"type":"","empty":"true"}"""))
+        assertEquals(listOf<Pair<Int, PickedSpool?>>(254 to null), shown)
+        // PETG is set for the holder: still the only tray, but not what was confirmed.
+        val now = externalOnly("sensor.ext1" to """{"type":"PETG","color":"#FF8000"}""")
+        assertEquals(listOf(254), studioTrays(print, now))
+        val before = Repo.state.value
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = shown) }
             assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
         } finally { Repo.state.value = before }
     }

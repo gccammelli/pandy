@@ -553,6 +553,16 @@ class StudioTabTest {
         compose.onNodeWithText("A3").assertExists(); compose.onNodeWithText("Ext").assertDoesNotExist()
     }
 
+    /** The Studio tab hands the connected printer to the plate editor, whose filament sheet lists its spools. */
+    @Test fun theStudioTabGivesThePlateItsPrintersSpools() {
+        pluginInstalled = true
+        loadedStudio()
+        StudioSession.nav.go(io.github.gccammelli.pandy.studio.ui.StudioScreen.Plate)
+        show { io.github.gccammelli.pandy.studio.ui.StudioTab(printer) }
+        compose.onNodeWithText("PLA").performClick()
+        compose.onNodeWithText("Loaded on ${printer.name}").assertExists()
+    }
+
     /** With only a PLA profile and no generic ones, or another printer chosen, the sheet says why a spool can't be used. */
     @Test fun theFilamentSheetSaysWhySpoolsCannotBePicked() {
         val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(), "Bambu Lab X1 Carbon 0.4 nozzle")

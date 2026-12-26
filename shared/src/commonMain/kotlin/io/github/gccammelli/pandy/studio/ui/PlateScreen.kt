@@ -43,9 +43,9 @@ import kotlinx.coroutines.launch
 
 fun hexColor(s: String): Color = Color(0xFF000000 or (s.removePrefix("#").take(6).toLongOrNull(16) ?: 0xE0409C))
 
-/** The plate editor. [p]: the connected printer, whose loaded spools the filament sheet offers. */
+/** The plate editor. [p]: the connected printer, whose loaded spools the filament sheet offers. Without a default, so it can't be left out unseen. */
 @Composable
-fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Printer? = null) {
+fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Printer?) {
     val scene = studio.scene
     val platform = LocalPlatform.current
     val scope = rememberCoroutineScope()
