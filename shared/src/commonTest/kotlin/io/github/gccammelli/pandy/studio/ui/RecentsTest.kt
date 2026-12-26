@@ -1,6 +1,7 @@
 package io.github.gccammelli.pandy.studio.ui
 
 import io.github.gccammelli.pandy.studio.Platform
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -14,7 +15,7 @@ class RecentsTest {
         override fun deleteFile(id: String) { files.remove(id) }
     }
 
-    @Test fun keepsTheLastFiveNewestFirstAndOneCopyPerName() {
+    @Test fun keepsTheLastFiveNewestFirstAndOneCopyPerName() = runBlocking<Unit> {
         val phone = Keeping(); var clock = 1000L
         val recents = Recents(phone) { clock }
         for (n in 1..6) { clock += 10; recents.remember("part$n.stl", byteArrayOf(n.toByte())) }
@@ -28,7 +29,7 @@ class RecentsTest {
         assertEquals(recents.files, Recents(phone) { clock }.files)
     }
 
-    @Test fun namesBecomeSafeFileNamesAndOddOnesStillWork() {
+    @Test fun namesBecomeSafeFileNamesAndOddOnesStillWork() = runBlocking<Unit> {
         val phone = Keeping()
         val recents = Recents(phone) { 5 }
         recents.remember("../my stand-2 (v2).3mf", byteArrayOf(1))
@@ -42,7 +43,7 @@ class RecentsTest {
         assertContentEquals(byteArrayOf(1), recents.read(file))
     }
 
-    @Test fun whatCannotBeKeptIsLeftOut() {
+    @Test fun whatCannotBeKeptIsLeftOut() = runBlocking<Unit> {
         val phone = Keeping()
         val recents = Recents(phone) { 5 }
         recents.remember("empty.stl", ByteArray(0))
@@ -71,7 +72,7 @@ class RecentsTest {
         assertTrue(Recents(Keeping(mutableMapOf("index.json" to "not json".encodeToByteArray()))) { 5 }.files.isEmpty())
     }
 
-    @Test fun aCopyThatIsGoneLeavesTheList() {
+    @Test fun aCopyThatIsGoneLeavesTheList() = runBlocking<Unit> {
         val phone = Keeping(); var clock = 0L
         val recents = Recents(phone) { clock }
         recents.remember("a.stl", byteArrayOf(1)); clock = 1; recents.remember("b.stl", byteArrayOf(2))

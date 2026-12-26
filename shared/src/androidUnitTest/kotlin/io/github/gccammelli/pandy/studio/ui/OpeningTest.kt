@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Giancarlo Cammelli
+package io.github.gccammelli.pandy.studio.ui
+
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import io.github.gccammelli.pandy.MainThreadStateRule
+import io.github.gccammelli.pandy.PlatformUi
+import io.github.gccammelli.pandy.studio.LocalPlatform
+import io.github.gccammelli.pandy.studio.Platform
+import io.github.gccammelli.pandy.studio.io.Stl
+import io.github.gccammelli.pandy.studio.io.ThreeMf
+import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.model.Mat4
+import io.github.gccammelli.pandy.studio.io.SceneObject
+import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.Studio
+import io.github.gccammelli.pandy.ui.AppTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.coroutines.CoroutineContext
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertNotSame
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Files are read off the main thread, so the screen stays alive while a big one opens. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class OpeningTest {
+    @get:Rule(order = 0) val mainThreadState = MainThreadStateRule()
+    @get:Rule(order = 1) val compose = createAndroidComposeRule<ComponentActivity>()
+
+    /** Reads on a background thread, each time [step] is called: until then a file is still being opened. */
+    private class Gate : CoroutineDispatcher() {
+        private val waiting = LinkedBlockingQueue<Runnable>()
+        val threads = CopyOnWriteArrayList<Thread>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
+        fun step() { val block = waiting.remove(); Thread { threads += Thread.currentThread(); block.run() }.apply { start(); join() } }
+    }
+
+    private val gate = Gate()
+    private var picked = listOf<Pair<String, ByteArray>>()
+    private val host = object : Platform by StudioTestHost() {
+        override suspend fun pickModels() = picked
+        override fun saveFile(id: String, bytes: ByteArray) = true
+    }
+    private lateinit var studio: Studio
+    private val nav get() = StudioSession.nav
+    private val cube = Stl.writeBinary(Shapes.box(10f, 10f, 10f))
+
+    @Before fun gated() { StudioSession.reset(); StudioSession.reading = gate; studio = loadedStudio(host) }
+    @After fun clean() { StudioSession.reset() }
+
+    private val ui = object : PlatformUi {
+        override val appVersion = "test"
+        override fun openUrl(url: String) = Unit
+        override fun toast(message: String) = Unit
+        override fun setDarkBars(dark: Boolean) = Unit
+        override fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit) = done(null)
+        override fun openApp(androidPackage: String, storeUrl: String) = Unit
+        override fun landscape(on: Boolean) = Unit
+        override val canNotify = true
+        override fun requestNotifications() = Unit
+        override fun watchInBackground(on: Boolean) = Unit
+        override fun pickImage(done: (ByteArray?) -> Unit) = done(null)
+        override fun saveImage(jpeg: ByteArray, name: String, done: (Throwable?) -> Unit) = done(null)
+    }
+    private fun show(content: @Composable () -> Unit) = compose.setContent {
+        CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { OpeningOverlay(StudioSession.opening, StudioSession::cancelOpening, content) } }
+    }
+    private fun text(t: String) = compose.onNodeWithText(t)
+    private fun names(studio: Studio = this.studio) = studio.scene.allObjects.map { it.name }
+    private fun offer(vararg names: String) = StudioSession.offer(studio, nav, names.map { Triple(it, if (it.startsWith("bad")) byteArrayOf(1, 2, 3) else cube, 1) })
+
+    @Test fun aFileIsReadInTheBackgroundWhileTheScreenSaysSo() {
+        picked = listOf("closer.stl" to cube)
+        show { Home(studio, nav) }
+        text("Open a file").performClick()
+        compose.runOnIdle { assertEquals("closer.stl", StudioSession.opening); assertTrue(names().isEmpty()) }
+        compose.mainClock.advanceTimeBy(400)
+        text("Opening").assertExists(); text("closer.stl").assertExists()
+        text("Open a file").assertDoesNotExist() // locked: no second file, sample or setting meanwhile
+        gate.step()
+        compose.waitForMain { nav.current == StudioScreen.Plate }
+        compose.runOnIdle { assertEquals(listOf("closer"), names()); assertNull(StudioSession.opening) }
+        assertNotSame(Looper.getMainLooper().thread, gate.threads.single())
+        text("Opening").assertDoesNotExist(); text("Continue").assertExists()
+    }
+
+    @Test fun outsideTestsFilesAreReadOnTheBackgroundDispatcher() {
+        StudioSession.reset()
+        assertEquals<CoroutineContext>(Dispatchers.Default, StudioSession.reading)
+    }
+
+    @Test fun aFileThatOpensAtOnceShowsNoCard() {
+        show { Home(studio, nav) }
+        compose.runOnIdle { offer("quick.stl") }
+        compose.mainClock.advanceTimeBy(200)
+        text("Opening").assertDoesNotExist()
+        gate.step()
+        compose.waitForMain { names().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(400)
+        text("Opening").assertDoesNotExist()
+    }
+
+    @Test fun cancelLeavesTheProjectAsItWas() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        picked = listOf("one.stl" to cube, "two.stl" to cube)
+        show { Home(studio, nav) }
+        text("Add a model").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        text("Cancel").performClick()
+        gate.step() // the thread notices once it gets to run
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("old"), names()); assertNull(StudioSession.notice); assertEquals(StudioScreen.Home, nav.current) }
+        // And the next one opens as usual.
+        picked = listOf("three.stl" to cube)
+        text("Add a model").performClick()
+        compose.waitForIdle(); gate.step()
+        compose.waitForMain { names().size == 2 }
+        compose.runOnIdle { assertEquals(listOf("old", "three"), names()) }
+    }
+
+    @Test fun aFileThatCannotBeReadIsReportedAndTheOthersOpen() {
+        show { Home(studio, nav) }
+        compose.runOnIdle { offer("bad.stl", "good.stl") }
+        gate.step()
+        compose.waitForMain { StudioSession.opening == "good.stl" }
+        gate.step()
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("good"), names()); assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl")) }
+    }
+
+    @Test fun leavingTheScreenDoesNotLoseAFileHalfWay() {
+        picked = listOf("closer.stl" to cube)
+        val screen = mainScope()
+        compose.runOnIdle { screen.launch { openProject(host, studio, nav) } }
+        compose.waitForMain { StudioSession.opening == "closer.stl" }
+        compose.runOnIdle { screen.cancel() }
+        gate.step()
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("closer"), names()); assertEquals(StudioScreen.Plate, nav.current) }
+    }
+
+    @Test fun filesOpenOneAtATime() {
+        // Both were asked for before either opened: the second waits its turn, and joins what the first replaced.
+        compose.runOnIdle { offer("first.stl"); offer("second.stl") }
+        compose.runOnIdle { assertEquals("first.stl", StudioSession.opening) }
+        gate.step()
+        compose.waitForMain { StudioSession.opening == "second.stl" }
+        compose.runOnIdle { assertEquals(listOf("first"), names()) }
+        gate.step()
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("first", "second"), names()) }
+    }
+
+    @Test fun aFileFromAnotherAppWaitsForTheOneBeingOpened() {
+        compose.runOnIdle { StudioSession.start(host, null, mainScope()) }
+        compose.waitForMain { StudioSession.studio!!.library != null }
+        compose.runOnIdle { StudioSession.open("first.stl", cube); StudioSession.takePending(); StudioSession.open("shared.stl", cube); StudioSession.takePending() }
+        compose.runOnIdle { assertEquals(listOf("shared.stl"), StudioSession.pending.map { it.first }) }
+        gate.step()
+        compose.waitForMain { names(StudioSession.studio!!).isNotEmpty() }
+        gate.step() // its copy for the recently opened list is written there too
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("first.stl"), StudioSession.recents!!.files.map { it.name }); StudioSession.takePending() }
+        // By now a project is open, so it is asked about rather than put on top of it.
+        compose.runOnIdle { assertTrue(StudioSession.pending.isEmpty()); assertTrue(StudioSession.asking != null) }
+    }
+
+    @Test fun readingABigThreeMfCanBeStoppedPartWay() {
+        val file = ThreeMf.writePlain(listOf(SceneObject("part", Shapes.box(10f, 10f, 10f), Mat4.identity())))
+        var steps = 0
+        assertIs<ModelFile.Models>(ModelFile.read("part.3mf", file) { steps++ })
+        assertTrue(steps > 0)
+        assertFailsWith<CancellationException> { ModelFile.read("part.3mf", file) { throw CancellationException() } }
+        val project = Zip.write(Zip.read(file).toList() + ("Metadata/project_settings.config" to "{}".encodeToByteArray()))
+        assertFailsWith<CancellationException> { ModelFile.read("part.3mf", project) { throw CancellationException() } }
+    }
+}

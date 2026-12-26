@@ -21,10 +21,10 @@ fun Modifier.graphicsLayerRotate(degrees: Float) = graphicsLayer { rotationZ = d
 private val pressing = setOf(Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter)
 
 /**
- * While [locked], everything inside is dimmed and its buttons can't be pressed: not by touch, a keyboard or a screen
+ * While [locked], everything inside is dimmed (unless not [dimmed]: a lock too short to be seen) and its buttons can't be pressed: not by touch, a keyboard or a screen
  * reader. Other keys still move the focus on, to a way out; a slider inside has to ignore them itself.
  */
-fun Modifier.locked(locked: Boolean) = if (!locked) this else alpha(.4f).clearAndSetSemantics {}
+fun Modifier.locked(locked: Boolean, dimmed: Boolean = true) = if (!locked) this else alpha(if (dimmed) .4f else 1f).clearAndSetSemantics {}
     .onPreviewKeyEvent { it.key in pressing }
     .pointerInput(Unit) { awaitPointerEventScope { consumeEverything() } }
 

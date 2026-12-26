@@ -6,8 +6,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.gccammelli.pandy.studio.Platform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Clock
 
 /** A file Studio opened lately and kept a copy of: [id] names the copy, [at] is when it was opened (ms). */
@@ -17,7 +20,8 @@ import kotlin.time.Clock
  * The models opened lately, newest first, kept as copies on the phone so they open again with one tap (the file a
  * picker or another app handed over can't be asked for twice). A phone that keeps no files has no list.
  */
-class Recents(private val platform: Platform, private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
+class Recents(private val platform: Platform, private val io: CoroutineContext = Dispatchers.Default,
+              private val now: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
     var files by mutableStateOf(load()); private set
 
     private fun load(): List<RecentFile> = runCatching {
@@ -29,15 +33,15 @@ class Recents(private val platform: Platform, private val now: () -> Long = { Cl
         return platform.saveFile(INDEX, json.encodeToString(list).encodeToByteArray())
     }
 
-    /** Keeps a copy of a file that just opened. Large files are not kept: the list is a convenience, not an archive. */
-    fun remember(name: String, bytes: ByteArray) {
+    /** Keeps a copy of a file that just opened; the copy is written off the calling thread. Large files are not kept: the list is a convenience, not an archive. */
+    suspend fun remember(name: String, bytes: ByteArray) {
         if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
         val at = now()
         // The copy's own name: when it was opened, the name's hash (two names can clean up to the same text) and a
         // readable tail of the name, never a path.
         val tail = name.map { if (it.isLetterOrDigit() || it == '-') it else '_' }.joinToString("").takeLast(40)
         val id = "$at-${name.hashCode().toUInt().toString(16)}-$tail"
-        if (!platform.saveFile(id, bytes)) return
+        if (!withContext(io) { platform.saveFile(id, bytes) }) return
         val (same, others) = files.partition { it.name == name }
         val kept = listOf(RecentFile(id, name, at, bytes.size.toLong())) + others
         // The list is written first: a copy is only thrown away once nothing on the phone points at it any more.
@@ -45,7 +49,7 @@ class Recents(private val platform: Platform, private val now: () -> Long = { Cl
     }
 
     /** The kept copy, or null when it is gone (storage cleared): the entry then leaves the list. */
-    fun read(file: RecentFile): ByteArray? = platform.readFile(file.id) ?: null.also { platform.deleteFile(file.id); store(files - file) }
+    suspend fun read(file: RecentFile): ByteArray? = withContext(io) { platform.readFile(file.id) } ?: null.also { platform.deleteFile(file.id); store(files - file) }
 
     companion object {
         const val MAX_FILES = 5

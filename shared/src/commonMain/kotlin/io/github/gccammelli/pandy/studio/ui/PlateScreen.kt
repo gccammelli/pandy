@@ -165,11 +165,7 @@ private fun Banner(text: String, color: Color, modifier: Modifier, onClose: (() 
 
 @Composable
 private fun SlicingCard(state: SliceState.Running, modifier: Modifier, onCancel: () -> Unit) =
-    Column(modifier.width(260.dp).clip(RoundedCornerShape(16.dp)).background(C.Card).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        T("Slicing", 17.sp, weight = FontWeight.Medium); Gap(4.dp); T(state.status, 13.sp, C.Sub); Gap(14.dp)
-        Bar(state.progress ?: .1f, C.Accent); Gap(14.dp)
-        T("Cancel", 14.sp, C.Accent, FontWeight.Medium, Modifier.clickable(onClick = onCancel).padding(8.dp))
-    }
+    BusyCard("Slicing", state.status, modifier, onCancel) { Bar(state.progress ?: .1f, C.Accent) }
 
 @Composable
 private fun ToolButton(icon: ImageVector, label: String, tint: Color = C.Text, enabled: Boolean = true, onClick: () -> Unit) =
