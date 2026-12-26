@@ -44,6 +44,12 @@ class SharedUriTest {
         assertNull(sharedUri(null))
     }
 
+    @Test fun aFileThatCannotBeReadSaysWhy() {
+        assertEquals("Pandy can't open that file.", sharedFailure(ApiException("Pandy can't open that file.")))
+        assertEquals("Couldn't open the file: it needs more memory than this phone gives Pandy.", sharedFailure(OutOfMemoryError("too big")))
+        assertEquals("Couldn't open the file.", sharedFailure(java.io.IOException("EIO")))
+    }
+
     @Test fun otherSchemesAreRefused() {
         assertFalse(allowed("file:///storage/emulated/0/Download/benchy.stl"))
         assertFalse(allowed("http://example.com/model.stl"))

@@ -3,10 +3,11 @@
 package io.github.gccammelli.pandy.studio.studio
 
 import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.io.names
 
 /** The editor currently imports geometry only and cannot preserve Bambu project metadata. */
 fun requirePlainEditorModel(bytes: ByteArray) {
-    val entries = Zip.read(bytes).keys
+    val entries = Zip.names(bytes)
     val unsupported = setOf("metadata/project_settings.config", "metadata/model_settings.config", "metadata/slic3r_pe_model.config",
         "metadata/layer_config_ranges.xml", "metadata/layer_heights_profile.txt")
     require(entries.none { it.lowercase() in unsupported }) {
@@ -23,7 +24,7 @@ data class ProjectPlate(val id: Int, val name: String, val instances: Set<Pair<S
  * taken. One object can have instances on several plates.
  */
 fun projectPlates(bytes: ByteArray): List<ProjectPlate>? {
-    val config = Zip.read(bytes).entries.firstOrNull { it.key.equals("Metadata/model_settings.config", ignoreCase = true) }?.value?.decodeToString() ?: return null
+    val config = Zip.read(bytes) { it.equals("Metadata/model_settings.config", ignoreCase = true) }.values.firstOrNull()?.decodeToString() ?: return null
     fun meta(block: String, key: String) = Regex("""<metadata\s+key="$key"\s+value="([^"]*)"""").findAll(block).map { it.groupValues[1] }.toList()
     val plates = Regex("""<plate>(.*?)</plate>""", RegexOption.DOT_MATCHES_ALL).findAll(config).map { it.groupValues[1] }.toList()
     if (plates.isEmpty()) return null

@@ -26,6 +26,6 @@ class StudioHost(private val activity: MainActivity, private val plugin: StudioP
     // The recently opened list: copies in the app's private files, whichever engine is in use.
     private fun kept(id: String) = java.io.File(java.io.File(activity.filesDir, "studio-recent"), java.io.File(id).name)
     override fun saveFile(id: String, bytes: ByteArray) = runCatching { kept(id).apply { parentFile?.mkdirs() }.writeBytes(bytes) }.isSuccess
-    override fun readFile(id: String) = runCatching { kept(id).takeIf { it.isFile }?.readBytes() }.getOrNull()
+    override fun readFile(id: String) = kept(id).takeIf { it.isFile }?.readBytes()
     override fun deleteFile(id: String) { runCatching { kept(id).delete() } }
 }

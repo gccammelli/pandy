@@ -124,10 +124,12 @@ data class SliceJob(
 }
 
 /**
- * Options the app never lets a user set: they make the slicer run programs (post-processing scripts) or name files.
+ * Options the app never lets a user set: they make the slicer run programs (post-processing scripts, OrcaSlicer's
+ * plugins), name files or put G-code of one's own into every print.
  * Neither the settings screen nor a job carries them, so the G-code is always the slicer's own.
  */
-val BLOCKED_OPTIONS = setOf("post_process", "filename_format", "gcode_substitutions")
+val BLOCKED_OPTIONS = setOf("post_process", "filename_format", "gcode_substitutions",
+    "slicing_pipeline_plugin", "print_plugin_config_overrides", "process_change_extrusion_role_gcode")
 
 /** A setting value as Bambu presets store it: a string, or a list of strings (one per filament or extruder). */
 sealed class Setting {
