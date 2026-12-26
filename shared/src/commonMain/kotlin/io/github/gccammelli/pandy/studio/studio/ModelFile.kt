@@ -27,7 +27,7 @@ sealed class ModelFile {
     class Plate(val id: Int, val name: String, val models: List<PlacedModel>)
 
     companion object {
-        /** Throws when the file can't be read. [onStep] is called regularly while a 3MF is read; throwing from it stops the reading. */
+        /** Throws when the file can't be read. [onStep] is called regularly while it is read; throwing from it stops the reading. */
         fun read(name: String, bytes: ByteArray, onStep: () -> Unit = {}): ModelFile = when {
             name.lowercase().endsWith(".3mf") -> {
                 // Opened once for all that is asked of it: opening can be slow too.
@@ -39,7 +39,7 @@ sealed class ModelFile {
                     Models(objects.map { onStep(); PlacedModel.of(it) }, placed = true)
                 }
             }
-            else -> Models(listOf(PlacedModel.of(SceneObject(name.substringBeforeLast('.'), Stl.read(bytes), Mat4.identity()))), placed = false)
+            else -> Models(listOf(PlacedModel.of(SceneObject(name.substringBeforeLast('.'), Stl.read(bytes, onStep), Mat4.identity()))), placed = false)
         }
 
         fun readProject(bytes: ByteArray): Project = readProject(Zip.open(bytes)) {}

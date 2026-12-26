@@ -9,18 +9,19 @@ import io.github.gccammelli.pandy.studio.model.Vec3
 object Stl {
     private data class Key(val x: Int, val y: Int, val z: Int)
 
-    fun read(bytes: ByteArray): Mesh {
+    /** [onStep] is called every few thousand triangles or words: a big file takes long, and throwing from it stops the reading. */
+    fun read(bytes: ByteArray, onStep: () -> Unit = {}): Mesh {
         require(bytes.size >= 5) { "STL input is too short" }
         if (bytes.size >= 84) {
             val count = u32(bytes, 80)
-            if (count <= (Int.MAX_VALUE - 84L) / 50L && 84L + 50L * count == bytes.size.toLong()) return readBinary(bytes, count.toInt())
+            if (count <= (Int.MAX_VALUE - 84L) / 50L && 84L + 50L * count == bytes.size.toLong()) return readBinary(bytes, count.toInt(), onStep)
         }
         val text = bytes.decodeToString()
         require(text.trimStart().startsWith("solid", ignoreCase = true) && text.contains("facet", ignoreCase = true)) { "Malformed STL: expected a valid binary length or ASCII solid" }
-        return readAscii(text)
+        return readAscii(text, onStep)
     }
 
-    private fun readBinary(bytes: ByteArray, count: Int): Mesh {
+    private fun readBinary(bytes: ByteArray, count: Int, onStep: () -> Unit): Mesh {
         val positions = ArrayList<Float>(count * 9); val indices = ArrayList<Int>(count * 3)
         val vertices = HashMap<Key, Int>(); var offset = 84
         fun add(x: Float, y: Float, z: Float) {
@@ -30,6 +31,7 @@ object Stl {
             indices.add(index)
         }
         repeat(count) {
+            if (it % 4096 == 0) onStep()
             offset += 12
             repeat(3) { add(readFloat(bytes,offset),readFloat(bytes,offset+4),readFloat(bytes,offset+8)); offset += 12 }
             offset += 2
@@ -37,16 +39,20 @@ object Stl {
         return Mesh(positions.toFloatArray(),indices.toIntArray())
     }
 
-    private fun readAscii(text: String): Mesh {
-        val tokens=text.split(Regex("\\s+"));val positions=ArrayList<Float>();val indices=ArrayList<Int>();val vertices=HashMap<Key,Int>();var found=0
-        var i=0
-        while(i<tokens.size) {
-            if(tokens[i].equals("vertex",true)) {
-                require(i+3<tokens.size) { "Malformed ASCII STL: incomplete vertex" }
-                val x=tokens[i+1].toFloatOrNull();val y=tokens[i+2].toFloatOrNull();val z=tokens[i+3].toFloatOrNull()
+    private fun readAscii(text: String, onStep: () -> Unit): Mesh {
+        // One word at a time: a list of all of them would be made in one go, and be larger than the file.
+        val words=text.splitToSequence(Regex("\\s+")).iterator();var read=0
+        fun next():String? { if(read++%4096==0)onStep();return if(words.hasNext())words.next() else null }
+        val positions=ArrayList<Float>();val indices=ArrayList<Int>();val vertices=HashMap<Key,Int>();var found=0
+        while(true) {
+            val word=next() ?: break
+            if(word.equals("vertex",true)) {
+                val a=next();val b=next();val c=next()
+                require(a!=null && b!=null && c!=null) { "Malformed ASCII STL: incomplete vertex" }
+                val x=a.toFloatOrNull();val y=b.toFloatOrNull();val z=c.toFloatOrNull()
                 require(x!=null && y!=null && z!=null && x.isFinite() && y.isFinite() && z.isFinite()) { "Malformed ASCII STL: invalid vertex coordinates" }
-                val key=Key(x.toRawBits(),y.toRawBits(),z.toRawBits());val index=vertices.getOrPut(key){val v=positions.size/3;positions.add(x);positions.add(y);positions.add(z);v};indices.add(index);found++;i+=4
-            } else i++
+                val key=Key(x.toRawBits(),y.toRawBits(),z.toRawBits());val index=vertices.getOrPut(key){val v=positions.size/3;positions.add(x);positions.add(y);positions.add(z);v};indices.add(index);found++
+            }
         }
         require(found>0 && found%3==0) { "Malformed ASCII STL: expected complete triangular facets" }
         return Mesh(positions.toFloatArray(),indices.toIntArray())

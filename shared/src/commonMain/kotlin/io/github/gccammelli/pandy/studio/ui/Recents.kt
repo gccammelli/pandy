@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.gccammelli.pandy.studio.Platform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -33,8 +35,13 @@ class Recents(private val platform: Platform, private val io: CoroutineContext =
         return platform.saveFile(INDEX, json.encodeToString(list).encodeToByteArray())
     }
 
+    /** Copies are written and read one after another, in the order asked for, so the list and the copies always agree. */
+    private val turn = Mutex()
+
     /** Keeps a copy of a file that just opened; the copy is written off the calling thread. Large files are not kept: the list is a convenience, not an archive. */
-    suspend fun remember(name: String, bytes: ByteArray) {
+    suspend fun remember(name: String, bytes: ByteArray) = turn.withLock { keep(name, bytes) }
+
+    private suspend fun keep(name: String, bytes: ByteArray) {
         if (bytes.isEmpty() || bytes.size > MAX_BYTES) return
         val at = now()
         // The copy's own name: when it was opened, the name's hash (two names can clean up to the same text) and a
@@ -49,7 +56,11 @@ class Recents(private val platform: Platform, private val io: CoroutineContext =
     }
 
     /** The kept copy, or null when it is gone (storage cleared): the entry then leaves the list. One that can't be read throws and stays. */
-    suspend fun read(file: RecentFile): ByteArray? = withContext(io) { platform.readFile(file.id) } ?: null.also { platform.deleteFile(file.id); store(files - file) }
+    suspend fun read(file: RecentFile): ByteArray? = turn.withLock {
+        // While this waited, the file may have been opened again: then a newer copy has taken this one's place.
+        val now = if (file in files) file else files.firstOrNull { it.name == file.name } ?: file
+        withContext(io) { platform.readFile(now.id) } ?: null.also { platform.deleteFile(now.id); store(files - now) }
+    }
 
     companion object {
         const val MAX_FILES = 5

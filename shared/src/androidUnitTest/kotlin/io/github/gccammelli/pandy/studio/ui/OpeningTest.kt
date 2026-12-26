@@ -97,16 +97,16 @@ class OpeningTest {
     private fun offer(vararg names: String) = StudioSession.offer(studio, nav, names.map { Triple(it, if (it.startsWith("bad")) byteArrayOf(1, 2, 3) else cube, 1) })
 
     @Test fun aFileIsReadInTheBackgroundWhileTheScreenSaysSo() {
-        picked = listOf("closer.stl" to cube)
+        picked = listOf("big.stl" to cube)
         show { Home(studio, nav) }
         text("Open a file").performClick()
-        compose.runOnIdle { assertEquals("closer.stl", StudioSession.opening); assertTrue(names().isEmpty()) }
+        compose.runOnIdle { assertEquals("big.stl", StudioSession.opening); assertTrue(names().isEmpty()) }
         compose.mainClock.advanceTimeBy(400)
-        text("Opening").assertExists(); text("closer.stl").assertExists()
+        text("Opening").assertExists(); text("big.stl").assertExists()
         text("Open a file").assertDoesNotExist() // locked: no second file, sample or setting meanwhile
         gate.step()
         compose.waitForMain { nav.current == StudioScreen.Plate }
-        compose.runOnIdle { assertEquals(listOf("closer"), names()); assertNull(StudioSession.opening) }
+        compose.runOnIdle { assertEquals(listOf("big"), names()); assertNull(StudioSession.opening) }
         assertNotSame(Looper.getMainLooper().thread, gate.threads.single())
         text("Opening").assertDoesNotExist(); text("Continue").assertExists()
     }
@@ -156,14 +156,14 @@ class OpeningTest {
     }
 
     @Test fun leavingTheScreenDoesNotLoseAFileHalfWay() {
-        picked = listOf("closer.stl" to cube)
+        picked = listOf("big.stl" to cube)
         val screen = mainScope()
         compose.runOnIdle { screen.launch { openProject(host, studio, nav) } }
-        compose.waitForMain { StudioSession.opening == "closer.stl" }
+        compose.waitForMain { StudioSession.opening == "big.stl" }
         compose.runOnIdle { screen.cancel() }
         gate.step()
         compose.waitForMain { StudioSession.opening == null }
-        compose.runOnIdle { assertEquals(listOf("closer"), names()); assertEquals(StudioScreen.Plate, nav.current) }
+        compose.runOnIdle { assertEquals(listOf("big"), names()); assertEquals(StudioScreen.Plate, nav.current) }
     }
 
     @Test fun filesOpenOneAtATime() {
@@ -185,9 +185,10 @@ class OpeningTest {
         compose.runOnIdle { assertEquals(listOf("shared.stl"), StudioSession.pending.map { it.first }) }
         gate.step()
         compose.waitForMain { names(StudioSession.studio!!).isNotEmpty() }
+        compose.runOnIdle { assertNull(StudioSession.opening) }
         gate.step() // its copy for the recently opened list is written there too
-        compose.waitForMain { StudioSession.opening == null }
-        compose.runOnIdle { assertEquals(listOf("first.stl"), StudioSession.recents!!.files.map { it.name }); StudioSession.takePending() }
+        compose.waitForMain { StudioSession.recents!!.files.map { it.name } == listOf("first.stl") }
+        compose.runOnIdle { StudioSession.takePending() }
         // By now a project is open, so it is asked about rather than put on top of it.
         compose.runOnIdle { assertTrue(StudioSession.pending.isEmpty()); assertTrue(StudioSession.asking != null) }
     }
@@ -249,6 +250,64 @@ class OpeningTest {
             compose.runOnIdle { screen.launch { pick() } }
             compose.runOnIdle { screen.cancel() }
             compose.runOnIdle { assertNull(StudioSession.notice) }
+        }
+    }
+
+    /** The file is open once it is in the editor: its copy for the list is written afterwards, and nobody waits for that. */
+    @Test fun aSlowCopyHoldsNothingUp() {
+        val copying = Gate(); var clock = 0L
+        val saved = CopyOnWriteArrayList<String>()
+        val phone = object : Platform by host { override fun saveFile(id: String, bytes: ByteArray) = true.also { saved += id }; override fun deleteFile(id: String) = Unit; override fun readFile(id: String) = if (id == "index.json") null else cube }
+        compose.runOnIdle { StudioSession.recents = Recents(phone, copying) { ++clock } }
+        val recents = StudioSession.recents!!
+        show { Home(studio, nav) }
+        compose.runOnIdle { offer("first.stl") }
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); text("Opening").assertExists()
+        gate.step()
+        compose.waitForMain { names() == listOf("first") }
+        compose.runOnIdle { assertNull(StudioSession.opening); assertEquals(StudioScreen.Plate, nav.current); assertTrue(recents.files.isEmpty()); assertTrue(saved.isEmpty()) }
+        compose.mainClock.advanceTimeBy(400); text("Opening").assertDoesNotExist()
+        // The next one opens meanwhile, and Cancel is about files being opened: the copies are still written, in order.
+        picked = listOf("second.stl" to cube)
+        compose.runOnIdle { mainScope().launch { addToProject(host, studio, nav) } }
+        gate.step(); compose.waitForMain { names().size == 2 }
+        compose.runOnIdle { StudioSession.cancelOpening(); assertTrue(recents.files.isEmpty()) }
+        copying.step(); compose.waitForMain { recents.files.size == 1 }
+        copying.step(); compose.waitForMain { recents.files.size == 2 }
+        assertEquals(listOf("second.stl", "first.stl"), recents.files.map { it.name })
+        // One opened from the list while a newer copy of it is written waits for that, and is read from it.
+        val old = recents.files.last()
+        compose.runOnIdle { mainScope().launch { recents.remember("first.stl", cube) }; mainScope().launch { openRecent(studio, nav, old) } }
+        copying.step(); compose.waitForMain { recents.files.first().name == "first.stl" && recents.files.first() != old }
+        copying.step(); compose.waitForMain { StudioSession.opening == "first.stl" }
+        gate.step(); compose.waitForMain { names() == listOf("first") }
+        compose.runOnIdle { assertNull(StudioSession.notice) }
+    }
+
+    @Test fun addingAModelShowsThePlateAlsoWhenTheScreenIsLeft() {
+        picked = listOf("bad.stl" to byteArrayOf(1, 2, 3), "big.stl" to cube)
+        val screen = mainScope()
+        compose.runOnIdle { screen.launch { addToProject(host, studio, nav) } }
+        compose.waitForMain { StudioSession.opening == "bad.stl" }
+        compose.runOnIdle { screen.cancel() }
+        gate.step(); compose.waitForMain { StudioSession.opening == "big.stl" }
+        gate.step(); compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertEquals(listOf("big"), names()); assertEquals(StudioScreen.Plate, nav.current) }
+    }
+
+    @Test fun readingAnStlCanBeStoppedAtEachStep() {
+        val mesh = Shapes.box(10f, 10f, 10f)
+        val many = io.github.gccammelli.pandy.studio.model.Mesh(mesh.positions, IntArray(9000 * 3) { mesh.indices[it % mesh.indices.size] })
+        val ascii = buildString { append("solid big\n"); repeat(2000) { append("facet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 $it\nendloop\nendfacet\n") }; append("endsolid big") }.encodeToByteArray()
+        for ((name, file, triangles) in listOf(Triple("binary", Stl.writeBinary(many), 9000), Triple("ascii", ascii, 2000))) {
+            var steps = 0
+            assertEquals(triangles, assertIs<ModelFile.Models>(ModelFile.read("big.stl", file) { steps++ }).models.single().mesh.triangleCount)
+            assertTrue(steps >= 3, "$name: $steps steps")
+            for (stopAt in 1..steps) {
+                var n = 0
+                assertFailsWith<CancellationException>(name) { ModelFile.read("big.stl", file) { if (++n == stopAt) throw CancellationException() } }
+                assertEquals(stopAt, n)
+            }
         }
     }
 }

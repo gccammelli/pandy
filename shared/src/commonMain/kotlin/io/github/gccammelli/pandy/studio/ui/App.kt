@@ -36,12 +36,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -104,6 +104,8 @@ object StudioSession {
     internal var reading: CoroutineContext = Dispatchers.Default
     /** Files open here rather than in a screen's own scope: leaving the screen or the tab doesn't lose one half way. */
     private var openings = openingScope()
+    /** Where the copies for the recently opened list are written ([keep]). */
+    private var copies = openingScope()
     private fun openingScope() = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     /** Files open one after the other, in the order they were asked for. */
     private var turn = Mutex()
@@ -204,13 +206,21 @@ object StudioSession {
                 } catch (e: Throwable) { // also running out of memory, which only says that this file is too big
                     notice = openFailure(name, e); return@forEach
                 }
-                // It is open now, too late to cancel. A list that can't be written is no reason to say it didn't open.
-                withContext(NonCancellable) { runCatching { recents?.remember(name, bytes) } }
+                keep(name, bytes)
             }
         } finally {
             opening = null
         }
         return opened
+    }
+
+    /**
+     * Keeps a copy of a file that is in the editor now, for the recently opened list. Nobody waits for it and Cancel
+     * doesn't reach it: the file is open. A copy that can't be written is no reason to say it didn't open.
+     */
+    private fun keep(name: String, bytes: ByteArray) {
+        val list = recents ?: return
+        copies.launch(start = CoroutineStart.UNDISPATCHED) { runCatching { list.remember(name, bytes) } }
     }
 
     /** Offers files that arrived from outside the tab, where nothing says whether they are a new project or join this one. */
@@ -222,15 +232,18 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); turn = Mutex(); opening = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); pendingPlates.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); pendingPlates.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
-/** Lets the user pick models and adds them to the plate being edited; a file that can't be opened is reported, the rest still open. */
-suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
+/**
+ * Lets the user pick models and adds them to the plate being edited; a file that can't be opened is reported, the rest
+ * still open. [opened] runs once any has, also when the screen that asked is gone by then.
+ */
+suspend fun pickModels(platform: Platform, studio: Studio, opened: () -> Unit = {}): Boolean {
     val files = picked(platform) ?: return false
     if (files.isEmpty()) return false
     StudioSession.notice = null
-    return StudioSession.open { StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = false) }
+    return StudioSession.open { StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = false).also { if (it) opened() } }
 }
 
 /**
@@ -282,7 +295,7 @@ suspend fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) = Studi
 
 /** Lets the user pick models and adds them to the open project, then shows the plate they went on. */
 suspend fun addToProject(platform: Platform, studio: Studio, nav: StudioNav) {
-    if (pickModels(platform, studio)) StudioSession.showPlate(nav)
+    pickModels(platform, studio) { StudioSession.showPlate(nav) }
 }
 
 /** "3 models on 2 plates": what a project holds, for the screens that offer to keep or replace it. */
