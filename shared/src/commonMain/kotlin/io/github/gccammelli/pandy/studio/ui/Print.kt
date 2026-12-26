@@ -171,7 +171,8 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
     val block = if (Repo.demo) null else studioPrintBlock(print, p)
-    val picked = remember { mutableStateMapOf<Int, PickedSpool>() }
+    // The spools chosen in Studio come first, while they are still loaded; the user can change them here.
+    val picked = remember(print, p.serial) { mutableStateMapOf<Int, PickedSpool>().apply { putAll(studioPicks(print, p)) } }
     var picking by remember { mutableStateOf<Int?>(null) }
     val trays = studioTrays(print, p, picked)
     val spools = p.loadedSpools()
@@ -197,7 +198,8 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 if (spools.isNotEmpty()) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
             }
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
-            if (spool != null && !spool.type.equals(f["type"], ignoreCase = true)) {
+            // Not for the spool it was sliced for: a support filament's profile can name its type differently ("PLA", not "PLA-S").
+            if (spool != null && !spool.type.equals(f["type"], ignoreCase = true) && print.spools[i] != p.spoolSource(tray, spool)) {
                 T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}.", 13.sp, C.Orange, lh = 18.sp)
             }
         }

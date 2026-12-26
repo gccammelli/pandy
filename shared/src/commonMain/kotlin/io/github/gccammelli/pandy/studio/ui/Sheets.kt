@@ -31,7 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.gccammelli.pandy.Printer
+import io.github.gccammelli.pandy.colorHex
 import io.github.gccammelli.pandy.nozzleFlowLabel
+import io.github.gccammelli.pandy.studio.slicer.Preset
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.studio.BuildPlate
 import io.github.gccammelli.pandy.studio.studio.Studio
@@ -130,8 +133,9 @@ fun PlateSheet(studio: Studio, onDismiss: () -> Unit) = Sheet(onDismiss, "Build 
 val SWATCHES = listOf("#FFFFFF", "#161616", "#898989", "#D3D3D3", "#C12E1F", "#F55A74", "#E0409C", "#AE006D", "#5E43B7", "#0A2989", "#0086D6",
     "#00AE42", "#164B35", "#C2E189", "#F4EE2A", "#FEC600", "#FF6A13", "#9D432C", "#8E8E8E", "#E4BD68")
 
+/** A filament slot's colour and profile. The spools loaded on the connected printer [p] come first, as in Bambu Studio. */
 @Composable
-fun FilamentSheet(studio: Studio, slot: Int, onDismiss: () -> Unit) {
+fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val current = studio.filaments.getOrNull(slot)
     var color by remember { mutableStateOf(current?.second) }
@@ -147,9 +151,21 @@ fun FilamentSheet(studio: Studio, slot: Int, onDismiss: () -> Unit) {
         SearchField(query, "Search filaments") { query = it }
         Gap(8.dp)
         val list = studio.filamentChoices.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
+        val all = p?.let { loadedFilaments(studio, it) }.orEmpty()
+        val loaded = all.filter { f -> query.isBlank() || listOfNotNull(f.label, f.spool.name, f.spool.type, f.preset?.name).any { it.contains(query, ignoreCase = true) } }
+        val from = studio.spoolOf(slot)?.takeIf { s -> all.any { it.source == s } }
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
+            if (p != null && loaded.isNotEmpty()) {
+                item { T("Loaded on ${p.name}", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 4.dp, bottom = 2.dp)) }
+                items(loaded) { f ->
+                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); onDismiss() }
+                }
+                item { T("All filaments", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
+            } else if (p != null && query.isBlank()) spoolsHint(studio, p)?.let { hint ->
+                item { T(hint, 13.sp, C.Sub, modifier = Modifier.padding(vertical = 6.dp), lh = 17.sp) }
+            }
             items(list) { f ->
-                val sel = current?.first?.name == f.name
+                val sel = from == null && current?.first?.name == f.name
                 Row(Modifier.fillMaxWidth().clickable { studio.setFilament(slot, f, color ?: SWATCHES[6]); onDismiss() }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -165,6 +181,29 @@ fun FilamentSheet(studio: Studio, slot: Int, onDismiss: () -> Unit) {
             T("Remove this filament", 15.sp, C.Red, FontWeight.Medium, Modifier.clickable { studio.removeFilament(slot); onDismiss() }.padding(vertical = 10.dp))
         }
         Gap(12.dp)
+    }
+}
+
+/** One loaded spool: its colour, place and filament, and the profile it is sliced with when that isn't its own. */
+@Composable
+private fun LoadedRow(studio: Studio, f: LoadedFilament, selected: Boolean, onPick: (Preset) -> Unit) {
+    val preset = f.preset
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = preset != null) { preset?.let(onPick) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        SpoolDot(Color(f.spool.color), 28.dp)
+        Spacer(Modifier.width(10.dp))
+        T(f.label, 14.sp, if (preset == null) C.Faint else C.Text, FontWeight.Medium, Modifier.widthIn(min = 32.dp))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            T(preset?.takeIf { f.exact }?.name?.substringBefore(" @") ?: f.spool.name.ifBlank { f.spool.type }, 15.sp,
+                if (preset == null) C.Faint else if (selected) C.Accent else C.Text)
+            when {
+                preset == null -> T("${studio.engine?.name ?: "This engine"} has no ${f.spool.type} profile for this printer", 12.sp, C.Sub)
+                f.exact -> T(listOfNotNull(f.spool.type, preset.string("nozzle_temperature")?.let { "$it °C" }).joinToString(" · "), 12.sp, C.Sub)
+                else -> T("Sliced as ${preset.name.substringBefore(" @")}", 12.sp, C.Sub)
+            }
+        }
+        if (selected) Icon(Icons.Default.Check, "Selected", tint = C.Accent)
     }
 }
 

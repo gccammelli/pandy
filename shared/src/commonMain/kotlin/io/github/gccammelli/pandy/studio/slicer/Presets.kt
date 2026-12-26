@@ -63,6 +63,19 @@ class PresetLibrary(private val source: ProfileSource, vendor: String = "BBL") {
         }
     }
 
+    /**
+     * OrcaSlicer's profiles have filament ids of their own; its table gives the one Bambu's printers use for each.
+     * Bambu Studio has no such file, as its profiles carry the printers' ids.
+     */
+    private val bambuIds: Map<String, String> = runCatching {
+        source.read("printers/bambu_filament_ids.json")?.let { text ->
+            json.parseToJsonElement(text).jsonObject["filaments"]?.jsonObject?.mapNotNull { (id, f) -> f.jsonObject["bambu_id"]?.jsonPrimitive?.content?.let { id to it } }?.toMap()
+        }
+    }.getOrNull().orEmpty()
+
+    /** The id a Bambu printer reports for a spool of filament preset [p] ("GFA00"), whichever engine the preset is from. */
+    fun printerFilamentId(p: Preset): String? = p.string("filament_id")?.let { bambuIds[it] ?: it }
+
     private fun rawOf(name: String): JsonObject? = raw.getOrPut(name) {
         val text = paths[name]?.let(source::read) ?: return null
         json.parseToJsonElement(text).jsonObject.also { require(it["name"]?.jsonPrimitive?.content == name) { "Preset name mismatch: $name" } }

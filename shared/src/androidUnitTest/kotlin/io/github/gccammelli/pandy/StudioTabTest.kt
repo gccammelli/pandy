@@ -16,6 +16,7 @@ import io.github.gccammelli.pandy.studio.ui.STUDIO_TAB
 import io.github.gccammelli.pandy.studio.ui.StudioPrint
 import io.github.gccammelli.pandy.studio.ui.PluginDownload
 import io.github.gccammelli.pandy.studio.ui.StudioPrintSheet
+import io.github.gccammelli.pandy.studio.ui.spoolSource
 import io.github.gccammelli.pandy.studio.ui.studioTrays
 import io.github.gccammelli.pandy.studio.ui.trayLabel
 import io.github.gccammelli.pandy.studio.ui.StudioSession
@@ -511,5 +512,46 @@ class StudioTabTest {
         compose.onNodeWithText("Print (demo)").performClick()
         compose.onNodeWithText("Start").performClick()
         compose.runOnIdle { assertEquals(1, closed); assertEquals(1, Nav.tab); assertNull(StudioSession.print) }
+    }
+
+    /** The printer's loaded spools head the filament sheet; picking one takes its profile and colour. */
+    @Test fun theFilamentSheetOffersTheLoadedSpools() {
+        fun filament(name: String, id: String, type: String) = """{"type":"filament","name":"$name @BBL X1C","instantiation":"true","filament_id":"$id","filament_type":["$type"],
+            "nozzle_temperature":["220"],"filament_vendor":["${name.substringBefore(' ')}"],"compatible_printers":["Bambu Lab X1 Carbon 0.4 nozzle"]}"""
+        val base = io.github.gccammelli.pandy.studio.ui.studioTestProfiles
+        val profiles = base + mapOf(
+            "profiles/BBL.json" to base.getValue("profiles/BBL.json").replace("\"filament_list\":[", "\"filament_list\":[{\"name\":\"Generic PLA @BBL X1C\",\"sub_path\":\"filament/generic.json\"},"),
+            "profiles/BBL/filament/generic.json" to filament("Generic PLA", "GFL99", "PLA"),
+            "profiles/BBL/filament/pla.json" to filament("Bambu PLA Basic", "GFA00", "PLA"), "profiles/BBL/filament/petg.json" to filament("Bambu PETG HF", "GFG02", "PETG"))
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X1 Carbon 0.4 nozzle")
+        var closed = 0
+        var connected by androidx.compose.runtime.mutableStateOf<Printer?>(null)
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 0, connected) { closed++ } }
+        compose.onNodeWithText("Loaded on", substring = true).assertDoesNotExist()
+        evidence("filament-sheet-before")
+        compose.runOnIdle { connected = printer }
+        compose.onNodeWithText("Loaded on ${printer.name}").assertExists()
+        compose.onNodeWithText("A1").assertExists(); compose.onNodeWithText("A3").assertExists()
+        compose.onNodeWithText("A4").assertDoesNotExist() // empty
+        evidence("filament-sheet-after")
+        compose.onNodeWithText("Ext").performClick()
+        val ext = printer.external.first()
+        compose.runOnIdle {
+            assertEquals(1, closed)
+            assertEquals(colorHex(ext.color), studio.filaments.single().second)
+            assertEquals("Generic PLA @BBL X1C", studio.filaments.single().first.name)
+            assertEquals(254, studio.spoolOf(0)?.tray)
+        }
+        evidence("filament-sheet-picked")
+    }
+
+    @Test fun thePrintSheetStartsWithTheSpoolPickedInStudio() {
+        val ext = printer.external.first()
+        val source = printer.spoolSource(254, ext)
+        val pla = listOf(mapOf("id" to "1", "type" to ext.type, "color" to colorHex(ext.color)))
+        Nav.tab = STUDIO_TAB
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla, spools = mapOf(0 to source)), printer) {} }
+        compose.onNodeWithText("External spool").assertExists()
+        evidence("print-sheet-picked-spool")
     }
 }

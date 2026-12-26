@@ -54,7 +54,7 @@ class FakeHomeAssistant(val model: String = "X1C", val isDualNozzle: Boolean = f
         put("active", active); put("color", color); putJsonArray("cols") { add(JsonPrimitive(color)) }
         put("empty", empty); put("name", name); put("type", type); put("remain", remain); put("remain_enabled", remain >= 0)
         put("nozzle_temp_min", if (type == "PETG") "230" else "190"); put("nozzle_temp_max", if (type == "PETG") "260" else "230")
-        put("filament_id", "GFA00")
+        put("filament_id", when (name) { "Empty" -> ""; "Bambu PETG HF" -> "GFG02"; "Generic PETG" -> "GFG99"; "Generic PLA" -> "GFL99"; else -> "GFA00" })
     }
 
     private var startedAt = Clock.System.now().toEpochMilliseconds()
