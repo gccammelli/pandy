@@ -132,11 +132,12 @@ class PresetLibrary(private val source: ProfileSource, vendor: String = "BBL") {
 
     companion object {
         private val META = setOf("name", "inherits", "from", "instantiation", "setting_id", "type", "include", "renamed_from")
-
-        private fun JsonElement.toSetting(): Setting = when (this) {
-            is JsonArray -> Setting.Many(map { (it as? JsonPrimitive)?.content ?: it.toString() })
-            is JsonPrimitive -> Setting.One(content)
-            else -> Setting.One(toString())
-        }
     }
+}
+
+/** A value as the presets and the schema write it. */
+internal fun JsonElement.toSetting(): Setting = when (this) {
+    is JsonArray -> Setting.Many(map { (it as? JsonPrimitive)?.content ?: it.toString() })
+    is JsonPrimitive -> Setting.One(content)
+    else -> Setting.One(toString())
 }

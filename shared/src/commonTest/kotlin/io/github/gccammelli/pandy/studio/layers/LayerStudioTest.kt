@@ -223,6 +223,39 @@ class SliceRefusalTest {
         assertEquals("The prime tower is only supported if all objects have the same variable layer height.", Studio.failureReason(SliceRun(generic, 205, null, 1, orca, null)))
         assertEquals(generic.message, Studio.failureReason(SliceRun(generic, 205, null, 1, listOf("[x] log", "run found error, return -51, exit..."), null)))
         assertNull(Studio.validateError("got error when validate:   "))
+        // A setting's value that the engine refuses, from OrcaSlicer 2.5.4: the last line before the end names it.
+        val value = listOf("Param values in 3mf/config error: ", "bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000", "run found error, return -18, exit...")
+        val invalid = SliceOutcome(-18, "Invalid parameter value(s) included in the 3mf file.")
+        assertEquals("bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000", Studio.failureReason(SliceRun(invalid, 238, null, 1, value, null)) { it == "bridge_line_width" })
+        assertEquals(invalid.message, Studio.failureReason(SliceRun(invalid, 238, null, 1, value, null)), "no schema, no setting")
+        // Nothing before the end, and a slicer that reports nothing, or success, without a file.
+        assertEquals(invalid.message, Studio.failureReason(SliceRun(invalid, 238, null, 1, listOf("run found error, return -18, exit..."), null)))
+        for (silent in listOf(null, SliceOutcome(0, "Success."), SliceOutcome(-1, " ")))
+            assertEquals("The slicer stopped (code 139).\nlast words", Studio.failureReason(SliceRun(silent, 139, null, 1, listOf("last words"), null)))
+        assertEquals(invalid.message, Studio.failureReason(SliceRun(invalid, 238, null, 1, listOf("[12:00] info: x", "run found error, return -18, exit..."), null)))
+    }
+
+    @Test fun aRefusedSettingIsNamedAsOnTheSettingsPage() = runBlocking {
+        val general = "Invalid parameter value(s) included in the 3mf file."
+        val refused = "bridge_line_width: Bridge line width must not exceed nozzle diameter: 0.500000"
+        val schema = """{"bridge_line_width":{"type":"coFloatOrPercent","label":"Bridge"}}"""
+        for ((declared, last, expected) in listOf(
+            Triple(schema, refused, "Bridge: Bridge line width must not exceed nozzle diameter: 0.500000"),
+            Triple(schema, "error: something failed", general), // looks the same, but no setting is called "error"
+            Triple("{}", refused, general),
+        )) for (throws in listOf(false, true)) {
+            val host = object : Platform by StudioTestHost(studioTestProfiles + ("pandy/schema.json" to declared)) {
+                override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun {
+                    val log = listOf("Param values in 3mf/config error: ", last, "run found error, return -18, exit...")
+                    log.forEach(onLog)
+                    if (throws) throw IllegalStateException(general)
+                    return SliceRun(SliceOutcome(-18, general), 238, null, 1, log, null)
+                }
+            }
+            val s = Studio(host, this); s.load().join(); s.addSample("cube", Shapes.box(10f, 10f, 10f))
+            s.slice(); while (s.state is SliceState.Running) yield()
+            assertEquals(SliceState.Failed(expected), s.state, "$last, throws: $throws")
+        }
     }
 
     @Test fun aPluginThatThrowsStillShowsTheValidationReason() = runBlocking {
