@@ -53,6 +53,9 @@ enum class BuildPlate(val slicerName: String, val shortLabel: String, val temper
     TEXTURED_PEI("Textured PEI Plate", "Textured PEI", "textured_plate_temp"),
 }
 
+/** The spool a plate's filament was picked from: the printer (its serial), the tray, and what the tray held then. */
+data class SpoolSource(val printer: String, val tray: Int, val type: String, val color: Long, val filamentId: String)
+
 /** The app's state: presets, the plate, the user's setting changes and the last slice. */
 class Studio(private var platform: Platform, private val scope: CoroutineScope) {
     val scene = Scene()
@@ -66,6 +69,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     var filamentChoices by mutableStateOf<List<Preset>>(emptyList()); private set
     /** The plate's filaments (AMS slots), each a system preset and a display colour. */
     val filaments = mutableStateListOf<Pair<Preset, String>>()
+    /** The spool a filament slot was picked from, with the preset and colour it gave the slot. */
+    private data class FromSpool(val source: SpoolSource, val preset: String, val color: String)
+    private val fromSpools = mutableStateMapOf<Int, FromSpool>()
     /** The user's process changes over the selected process preset, as Bambu Studio marks them modified. */
     val overrides = mutableStateMapOf<String, Setting>()
     var state by mutableStateOf<SliceState>(SliceState.Idle)
@@ -106,7 +112,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         library = null; schema = null; engine = null; printer = null; process = null
         scene.bed = Bed() // the previous printer's bed must not stay if the new engine fails to load
         printers = emptyList(); processes = emptyList(); filamentChoices = emptyList()
-        overrides.clear(); filaments.clear(); syncColors()
+        overrides.clear(); filaments.clear(); fromSpools.clear(); syncColors()
         scene.allObjects.forEach { it.filament = 0 }
         return load(preferred, preferRequested = true)
     }
@@ -185,7 +191,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val keep = filaments.map { (f, c) -> (filamentChoices.firstOrNull { it.name.substringBefore(" @") == f.name.substringBefore(" @") } ?: f) to c }
         filaments.clear()
         if (keep.isNotEmpty() && keep.all { (f, _) -> f in filamentChoices }) filaments.addAll(keep)
-        else (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
+        else {
+            fromSpools.clear()
+            (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
+        }
         syncColors(); invalidate()
     }
 
@@ -342,9 +351,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun incompatibleFilaments(plate: BuildPlate): List<Preset> = filaments.map { it.first }.distinctBy { it.name }
         .filter { it.string(plate.temperatureKey) == "0" }
 
-    fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset)) {
-        if (slot < filaments.size) filaments[slot] = preset to color else filaments.add(preset to color)
+    /** [from]: the loaded spool it was picked from, which the print sheet then offers first. */
+    fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset), from: SpoolSource? = null) {
+        val at = slot.coerceAtMost(filaments.size)
+        if (at < filaments.size) filaments[at] = preset to color else filaments.add(preset to color)
+        if (from != null) fromSpools[at] = FromSpool(from, shortName(preset), color) else fromSpools.remove(at)
         syncColors(); invalidate()
+    }
+
+    /** A preset's name without the printer it is for: the same filament keeps it when another nozzle or printer is chosen. */
+    private fun shortName(p: Preset) = p.name.substringBefore(" @")
+
+    /** The loaded spool filament [slot] was picked from, while the slot still has that spool's preset and colour. */
+    fun spoolOf(slot: Int): SpoolSource? {
+        val (preset, color) = filaments.getOrNull(slot) ?: return null
+        return fromSpools[slot]?.takeIf { it.preset == shortName(preset) && it.color == color }?.source
     }
 
     fun setColor(slot: Int, color: String) { filaments.getOrNull(slot)?.let { filaments[slot] = it.first to color }; syncColors() }
@@ -352,7 +373,13 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun removeFilament(slot: Int) {
         if (filaments.size <= 1) return
         filaments.removeAt(slot)
-        scene.allObjects.forEach { if (it.filament >= filaments.size) it.filament = 0 }
+        val later = fromSpools.filterKeys { it > slot }.mapKeys { it.key - 1 }
+        fromSpools.keys.filter { it >= slot }.forEach { fromSpools.remove(it) }
+        fromSpools.putAll(later)
+        scene.allObjects.forEach { o ->
+            if (o.filament == slot) o.filament = 0 else if (o.filament > slot) o.filament -= 1 // still the same filament
+            if (o.filament >= filaments.size) o.filament = 0
+        }
         syncColors(); invalidate()
     }
 
@@ -588,6 +615,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 mapOf("id" to "${i + 1}", "type" to (preset.string("filament_type") ?: preset.name.substringBefore(" @")), "color" to color)
             }
         }
+
+    /** The loaded spools [usedFilaments] were picked from, by index in that list; a filament chosen any other way has none. */
+    fun usedSpools(): Map<Int, SpoolSource> =
+        usedFilaments().mapIndexedNotNull { i, f -> spoolOf(f.getValue("id").toInt() - 1)?.let { i to it } }.toMap()
 
     /** Whether the plate prints one object after another (the process's print sequence, or the user's change to it). */
     val byObject get() = value("print_sequence")?.first == "by object"

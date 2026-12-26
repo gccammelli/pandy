@@ -374,7 +374,7 @@ class StudioIntegrationTest {
     @Test fun aPickThatIsNoLongerLoadedStopsTheSendEvenWhenTheFallbackLandsOnItsTray() {
         val print = plate(filament(1, "PETG", "#000000"))
         val orange = """{"type":"PLA","color":"#FF8000"}"""
-        val pick = PickedSpool(255, "PLA", 0xFFFF8000)
+        val pick = PickedSpool(255, "PLA", 0xFFFF8000, "")
         assertTrue(studioPicksHold(print, externalOnly("sensor.ext1" to orange, "sensor.ext2" to orange), mapOf(0 to pick)))
         // Ext 1 goes silent and Ext 2 is emptied: the fallback is 255 again, but the picked orange PLA is gone.
         val now = externalOnly("sensor.ext1" to null, "sensor.ext2" to """{"type":"","empty":"true"}""")
@@ -392,8 +392,37 @@ class StudioIntegrationTest {
         Repo.state.value = before.copy(printers = listOf(now))
         try {
             val e = assertFailsWith<ApiException> {
-                sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000)))
+                sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000, "")))
             }
+            assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aHolderWithoutASetFilamentIsNotSwappedForASpoolThatAppears() = runBlocking {
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        // Confirmed on the external holder, whose filament isn't set; then the AMS reports, with a PLA.
+        assertEquals(listOf(254), studioTrays(print, externalOnly("sensor.ext1" to """{"type":"","empty":"true"}""")))
+        val now = printer()
+        assertTrue(studioTrays(print, now).single() < 254)
+        val before = Repo.state.value
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = listOf(254 to null)) }
+            assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aHolderWhoseFilamentIsSetAfterPrintWasTappedStopsTheSend() = runBlocking {
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        val shown = studioSources(print, externalOnly("sensor.ext1" to """{"type":"","empty":"true"}"""))
+        assertEquals(listOf<Pair<Int, PickedSpool?>>(254 to null), shown)
+        // PETG is set for the holder: still the only tray, but not what was confirmed.
+        val now = externalOnly("sensor.ext1" to """{"type":"PETG","color":"#FF8000"}""")
+        assertEquals(listOf(254), studioTrays(print, now))
+        val before = Repo.state.value
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, shown = shown) }
             assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
         } finally { Repo.state.value = before }
     }
@@ -405,7 +434,7 @@ class StudioIntegrationTest {
         val now = externalOnly("sensor.ext1" to orange, "sensor.ext2" to orange)
         val emptied = externalOnly("sensor.ext1" to orange, "sensor.ext2" to """{"type":"","empty":"true"}""")
         val print = plate(filament(1, "PETG", "#000000"))
-        val pick = mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000))
+        val pick = mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000, ""))
         assertEquals(listOf(255), studioMapping(print, now, pick))
         val before = Repo.state.value
         val uploads = mutableListOf<String>()
@@ -590,7 +619,7 @@ class StudioIntegrationTest {
         val print = plate(filament(1, spool.type, hex(spool.color)), filament(2, spool.type, hex(spool.color)))
         val auto = studioTrays(print, p)
         val (other, held) = spools.first { it.first != auto[1] }
-        val pick = PickedSpool(other, held.type, held.color)
+        val pick = PickedSpool(other, held)
         assertEquals(listOf(auto[0], other), studioTrays(print, p, mapOf(1 to pick)))
         assertEquals(listOf(auto[0], other), studioMapping(print, p, mapOf(1 to pick)))
         // A spool of another type can be chosen, and one for a filament no spool matches.
@@ -607,6 +636,7 @@ class StudioIntegrationTest {
         assertFalse(studioPicksHold(print, p, mapOf(1 to pick.copy(tray = unloaded))))
         assertFalse(studioPicksHold(print, p, mapOf(1 to pick.copy(color = held.color xor 0xFFFFFF))))
         assertFalse(studioPicksHold(print, p, mapOf(1 to pick.copy(type = held.type + "-CF"))))
+        assertFalse(studioPicksHold(print, p, mapOf(1 to pick.copy(filamentId = "GFA01")))) // PLA Matte in PLA Basic's place
         assertFalse(studioPicksHold(print, p, mapOf(5 to pick))) // a pick for a filament the plate doesn't have
     }
 
@@ -616,7 +646,7 @@ class StudioIntegrationTest {
         assertTrue(p.loadedSpools().any { it.first < 254 && it.second.type == ext.type })
         // The external spool's own colour: still the AMS, which is what the printer feeds from by itself.
         assertTrue(studioTrays(plate(filament(1, ext.type, hex(ext.color))), p).single() < 254)
-        assertEquals(listOf(254), studioTrays(plate(filament(1, ext.type, hex(ext.color))), p, mapOf(0 to PickedSpool(254, ext.type, ext.color))))
+        assertEquals(listOf(254), studioTrays(plate(filament(1, ext.type, hex(ext.color))), p, mapOf(0 to PickedSpool(254, ext))))
     }
 
     @Test fun traysAreNamedAsOnThePrinter() {

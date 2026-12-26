@@ -6,16 +6,20 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import io.github.gccammelli.pandy.studio.ui.STUDIO_TAB
 import io.github.gccammelli.pandy.studio.ui.StudioPrint
 import io.github.gccammelli.pandy.studio.ui.PluginDownload
 import io.github.gccammelli.pandy.studio.ui.StudioPrintSheet
+import io.github.gccammelli.pandy.studio.ui.spoolSource
 import io.github.gccammelli.pandy.studio.ui.studioTrays
 import io.github.gccammelli.pandy.studio.ui.trayLabel
 import io.github.gccammelli.pandy.studio.ui.StudioSession
@@ -60,10 +64,11 @@ class StudioTabTest {
     private var releaseGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private var downloadGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
+    private val toasts = mutableListOf<String>()
     private val platform = object : PlatformUi {
         override val appVersion = "test"
         override fun openUrl(url: String) = Unit
-        override fun toast(message: String) = Unit
+        override fun toast(message: String) { toasts += message }
         override fun setDarkBars(dark: Boolean) = Unit
         override fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit) = done(null)
         override fun openApp(androidPackage: String, storeUrl: String) = Unit
@@ -162,9 +167,9 @@ class StudioTabTest {
     }
 
     /** The demo X1 Carbon, idle, with another nozzle type reported (the Bambu Lab integration's sensor state). */
-    private fun withNozzle(type: String): Printer {
-        fun state(key: String, value: String) = printer.info.ids.getValue(key).let { it to Entity(it, value, kotlinx.serialization.json.JsonObject(emptyMap())) }
-        return Printer(printer.info, entities + state("sensor.nozzle_type", type) + state("sensor.print_status", "idle"))
+    private fun withNozzle(type: String, entities: Map<String, Entity> = this.entities, info: PrinterInfo = printer.info): Printer {
+        fun state(key: String, value: String) = info.ids.getValue(key).let { it to Entity(it, value, kotlinx.serialization.json.JsonObject(emptyMap())) }
+        return Printer(info, entities + state("sensor.nozzle_type", type) + state("sensor.print_status", "idle"))
     }
 
     /** Saves what the screen shows for the pull request, when PANDY_FLOW_EVIDENCE names a folder. */
@@ -511,5 +516,160 @@ class StudioTabTest {
         compose.onNodeWithText("Print (demo)").performClick()
         compose.onNodeWithText("Start").performClick()
         compose.runOnIdle { assertEquals(1, closed); assertEquals(1, Nav.tab); assertNull(StudioSession.print) }
+    }
+
+    /** The printer's loaded spools head the filament sheet; picking one takes its profile and colour. */
+    @Test fun theFilamentSheetOffersTheLoadedSpools() {
+        fun filament(name: String, id: String, type: String) = """{"type":"filament","name":"$name @BBL X1C","instantiation":"true","filament_id":"$id","filament_type":["$type"],
+            "nozzle_temperature":["220"],"filament_vendor":["${name.substringBefore(' ')}"],"compatible_printers":["Bambu Lab X1 Carbon 0.4 nozzle"]}"""
+        val base = io.github.gccammelli.pandy.studio.ui.studioTestProfiles
+        val profiles = base + mapOf(
+            "profiles/BBL.json" to base.getValue("profiles/BBL.json").replace("\"filament_list\":[", "\"filament_list\":[{\"name\":\"Generic PLA @BBL X1C\",\"sub_path\":\"filament/generic.json\"},"),
+            "profiles/BBL/filament/generic.json" to filament("Generic PLA", "GFL99", "PLA"),
+            "profiles/BBL/filament/pla.json" to filament("Bambu PLA Basic", "GFA00", "PLA"), "profiles/BBL/filament/petg.json" to filament("Bambu PETG HF", "GFG02", "PETG"))
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X1 Carbon 0.4 nozzle")
+        var closed = 0
+        var connected by androidx.compose.runtime.mutableStateOf<Printer?>(null)
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 0, connected) { closed++ } }
+        compose.onNodeWithText("Loaded on", substring = true).assertDoesNotExist()
+        evidence("filament-sheet-before")
+        compose.runOnIdle { connected = printer }
+        compose.onNodeWithText("Loaded on ${printer.name}").assertExists()
+        compose.onNodeWithText("A1").assertExists(); compose.onNodeWithText("A3").assertExists()
+        compose.onNodeWithText("A4").assertDoesNotExist() // empty
+        evidence("filament-sheet-after")
+        compose.onNodeWithText("Ext").performClick()
+        val ext = printer.external.first()
+        compose.runOnIdle {
+            assertEquals(1, closed)
+            assertEquals(colorHex(ext.color), studio.filaments.single().second)
+            assertEquals("Generic PLA @BBL X1C", studio.filaments.single().first.name)
+            assertEquals(254, studio.spoolOf(0)?.tray)
+        }
+        evidence("filament-sheet-picked")
+        // A slot filled from a spool marks that row; a search leaves out the spools that don't fit it.
+        compose.onNodeWithContentDescription("Selected").assertExists()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("PETG")
+        compose.onNodeWithText("A3").assertExists(); compose.onNodeWithText("Ext").assertDoesNotExist()
+    }
+
+    /** The Studio tab hands the connected printer to the plate editor, whose filament sheet lists its spools. */
+    @Test fun theStudioTabGivesThePlateItsPrintersSpools() {
+        pluginInstalled = true
+        loadedStudio()
+        StudioSession.nav.go(io.github.gccammelli.pandy.studio.ui.StudioScreen.Plate)
+        show { io.github.gccammelli.pandy.studio.ui.StudioTab(printer) }
+        compose.onNodeWithText("PLA").performClick()
+        compose.onNodeWithText("Loaded on ${printer.name}").assertExists()
+    }
+
+    /** With only a PLA profile and no generic ones, or another printer chosen, the sheet says why a spool can't be used. */
+    @Test fun theFilamentSheetSaysWhySpoolsCannotBePicked() {
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(), "Bambu Lab X1 Carbon 0.4 nozzle")
+        var connected by androidx.compose.runtime.mutableStateOf(printer)
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 0, connected) { error("not picked") } }
+        compose.onNodeWithText("Bambu Studio has no PETG profile for this printer").assertExists()
+        compose.onNodeWithText("A3").performClick()
+        compose.runOnIdle { assertNull(studio.spoolOf(0)); connected = Printer(printer.info.copy(model = "A1 mini"), entities) }
+        compose.onNodeWithText("To pick from the filaments loaded on ${printer.name}, choose the A1 mini as the printer.").assertExists()
+    }
+
+    @Test fun thePrintSheetStartsWithTheSpoolPickedInStudio() {
+        val ext = printer.external.first()
+        val source = printer.spoolSource(254, ext)
+        val pla = listOf(mapOf("id" to "1", "type" to ext.type, "color" to colorHex(ext.color)))
+        Nav.tab = STUDIO_TAB
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla, spools = mapOf(0 to source)), printer) {} }
+        compose.onNodeWithText("External spool").assertExists()
+        evidence("print-sheet-picked-spool")
+    }
+
+    /** The sheet as a real printer gets it, not the demo's. */
+    private fun withoutDemo(test: () -> Unit) {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null)
+        try { test() } finally { store.settings.putString("demo", demo) }
+    }
+    private val oneFilament = listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#FFFFFF"))
+
+    @Test fun withoutAnAmsAPickedSpoolThatIsNoLongerSetLeavesTheHolderToChoose() = withoutDemo {
+        val all = withNozzle("hardened_steel")
+        val ext = all.external.first()
+        val unset = Entity(ext.entityId, "Empty", json.parseToJsonElement("""{"type":"","empty":"true"}""").jsonObject)
+        var now by androidx.compose.runtime.mutableStateOf(withNozzle("hardened_steel", entities - ext.entityId, all.info.copy(ams = emptyList(), external = listOf(ext.entityId, "sensor.ext2"))))
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament, spools = mapOf(0 to all.spoolSource(254, ext))), now) {} }
+        compose.onNodeWithText("Printer access code").performTextInput("12345678")
+        // Two holders and neither set: nothing to offer, and the sheet says what to do.
+        compose.onNodeWithText("No spool").assertExists()
+        compose.onNodeWithText("Load a filament, or set it on the printer, to print.", substring = true).assertExists()
+        compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+        compose.runOnIdle { now = withNozzle("hardened_steel", entities + (ext.entityId to unset), all.info.copy(ams = emptyList())) } // one holder
+        compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+        compose.onNodeWithText("Choose a spool").performClick()
+        compose.onNodeWithText("Filament not set").performClick()
+        compose.onNodeWithText("External spool").assertExists()
+        compose.onAllNodesWithText("Print").onLast().assertIsEnabled()
+    }
+
+    /** A matched spool that changes while "Start print?" is open isn't printed from. */
+    @Test fun startKeepsToTheSpoolsShownWhenPrintWasTapped() = withoutDemo {
+        val before = withNozzle("hardened_steel")
+        val white = before.ams.first().second.first()!!
+        val e = entities.getValue(white.entityId)
+        val swapped = withNozzle("hardened_steel", entities + (e.id to Entity(e.id, e.state, kotlinx.serialization.json.JsonObject(e.attrs + ("filament_id" to kotlinx.serialization.json.JsonPrimitive("GFA01"))))))
+        var now by androidx.compose.runtime.mutableStateOf(before)
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament), now) {} }
+        compose.onNodeWithText("Printer access code").performTextInput("12345678")
+        compose.onNodeWithText("AMS A1").assertExists()
+        compose.onAllNodesWithText("Print").onLast().performClick()
+        compose.runOnIdle { now = swapped; Repo.state.value = st.copy(printers = listOf(swapped)) }
+        compose.onNodeWithText("Start").performClick()
+        compose.waitUntil(5000) { toasts.isNotEmpty() }
+        assertEquals(listOf("The loaded filament has changed. Review the print and try again."), toasts)
+    }
+
+    /** If the sheet gets another printer while "Start print?" is open, also with the same spools, it has to be asked again. */
+    @Test fun anotherPrinterIsNotStartedWithoutAsking() = withoutDemo {
+        val first = withNozzle("hardened_steel")
+        var now by androidx.compose.runtime.mutableStateOf(first)
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament), now) {} }
+        compose.onNodeWithText("Printer access code").performTextInput("12345678")
+        compose.onAllNodesWithText("Print").onLast().performClick()
+        compose.onNodeWithText("Start print?").assertExists()
+        compose.runOnIdle { now = withNozzle("hardened_steel", info = printer.info.copy(serial = "OTHER", name = "Other")) }
+        compose.onNodeWithText("Start print?").assertDoesNotExist()
+        compose.onAllNodesWithText("Print").onLast().assertExists()
+    }
+
+    /** A picked spool whose state is missing (a reconnect) or that was swapped is never replaced unseen by a match. */
+    @Test fun thePrintSheetWaitsForAPickedSpoolThatIsGoneOrSwapped() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null) // the real sheet, which checks the printer
+        try {
+            val all = withNozzle("hardened_steel")
+            val ext = all.external.first()
+            fun withExt(e: Entity?) = withNozzle("hardened_steel", entities - ext.entityId + listOfNotNull(e).associateBy { it.id })
+            val entity = entities.getValue(ext.entityId)
+            val other = Entity(entity.id, entity.state, kotlinx.serialization.json.JsonObject(entity.attrs + ("filament_id" to kotlinx.serialization.json.JsonPrimitive("GFA01"))))
+            var now by androidx.compose.runtime.mutableStateOf(withExt(null))
+            val pla = listOf(mapOf("id" to "1", "type" to ext.type, "color" to colorHex(ext.color)))
+            Nav.tab = STUDIO_TAB
+            show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pla, spools = mapOf(0 to all.spoolSource(254, ext))), now) {} }
+            compose.onNodeWithText("Printer access code").performTextInput("12345678")
+            val gone = "The spool picked for this filament (External spool) isn't loaded now, or was changed."
+            compose.onNodeWithText(gone).assertExists(); compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+            evidence("print-sheet-spool-gone")
+            compose.runOnIdle { now = all } // its state arrives
+            compose.onNodeWithText(gone).assertDoesNotExist(); compose.onNodeWithText("External spool").assertExists()
+            compose.onAllNodesWithText("Print").onLast().assertIsEnabled()
+            compose.runOnIdle { now = withExt(other) } // another filament of the same type and colour
+            compose.onNodeWithText(gone).assertExists(); compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+            compose.onNodeWithText("Choose a spool").performClick()
+            compose.onNodeWithText("AMS A1").performClick()
+            compose.onNodeWithText(gone).assertDoesNotExist(); compose.onNodeWithText("AMS A1").assertExists()
+            compose.onAllNodesWithText("Print").onLast().assertIsEnabled()
+        } finally { store.settings.putString("demo", demo) }
     }
 }
