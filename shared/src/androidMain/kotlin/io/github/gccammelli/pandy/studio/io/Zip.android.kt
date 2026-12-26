@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
 import java.util.zip.DataFormatException
+import java.util.zip.Deflater
 import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -17,31 +18,48 @@ actual object Zip {
     /** Largest total size of a ZIP's contents the app unpacks into memory. */
     const val MAX_EXPANDED = 400L shl 20
 
-    actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> {
+    actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
+
+    actual fun open(bytes: ByteArray): ZipArchive {
         val validSignature = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() &&
             ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) || (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()) || (bytes[2] == 0x07.toByte() && bytes[3] == 0x08.toByte()))
         require(validSignature) { "Malformed ZIP archive: missing ZIP signature" }
-        readCentral(bytes, wanted)?.let { return it }
-        val entries=LinkedHashMap<String,ByteArray>()
+        list(bytes)?.let { return Archive(bytes, it) }
+        // Without a directory every entry would mean going through the file from its start: once, for a copy that has one.
+        val copy = copied(bytes)
+        return Archive(copy, requireNotNull(list(copy)) { "Malformed ZIP archive: no usable directory" })
+    }
+
+    private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
+        override val names get() = listed.keys
+        override fun read(name: String) = listed[name]?.let { unpack(bytes, it) }
+    }
+
+    /** The entries a stream reader finds in [bytes], written to a new archive as they are read: never all of them unpacked. */
+    private fun copied(bytes: ByteArray): ByteArray {
+        val output = ByteArrayOutputStream(); val names = HashSet<String>()
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { input ->
-                var total = 0L; val buf = ByteArray(1 shl 16)
-                while (true) {
-                    val entry = input.nextEntry ?: break
-                    // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
-                    val out = if (wanted(entry.name)) ByteArrayOutputStream() else null
+                ZipOutputStream(output).use { copy ->
+                    copy.setLevel(Deflater.BEST_SPEED)
+                    var total = 0L; val buf = ByteArray(1 shl 16)
                     while (true) {
-                        val n = input.read(buf); if (n < 0) break
-                        total += n
-                        require(total <= MAX_EXPANDED) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
-                        out?.write(buf, 0, n)
+                        val entry = input.nextEntry ?: break
+                        require(names.add(entry.name)) { "Malformed ZIP archive: ${entry.name} appears twice" }
+                        copy.putNextEntry(ZipEntry(entry.name))
+                        while (true) {
+                            val n = input.read(buf); if (n < 0) break
+                            // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
+                            total += n
+                            require(total <= MAX_EXPANDED) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
+                            copy.write(buf, 0, n)
+                        }
+                        copy.closeEntry(); input.closeEntry()
                     }
-                    if (out != null) entries[entry.name] = out.toByteArray()
-                    input.closeEntry()
                 }
             }
         } catch(e: IllegalArgumentException) { throw e } catch(e: Exception) { throw IllegalArgumentException("Malformed ZIP archive: ${e.message ?: "invalid data"}",e) }
-        return entries
+        return output.toByteArray()
     }
 
     private fun u16(b: ByteArray, i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
@@ -49,18 +67,17 @@ actual object Zip {
     private fun u64(b: ByteArray, i: Int) = u32(b, i) or (u32(b, i + 4) shl 32)
 
     /**
-     * Reads the entries through the central directory. Unlike a stream reader this also takes entries stored with a data
+     * Lists the entries by the central directory. Unlike a stream reader this also takes entries stored with a data
      * descriptor (sizes after the data), which the slicers write: a stream reader drops or rejects them. ZIP64 fields are
      * read too, as the desktop slicers write them even in small projects. Null when the archive has no central directory
-     * this can follow (encrypted, inconsistent), so the stream reader can try. That is settled before [wanted] is asked
-     * for anything: a name taken from a directory that is then given up would be of no entry the stream reader finds.
+     * this can follow (encrypted, inconsistent), so the stream reader can try.
      */
-    private fun readCentral(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray>? = try { central(bytes, wanted) } catch (e: IndexOutOfBoundsException) { null }
+    private fun list(bytes: ByteArray): Map<String, Listed>? = try { central(bytes) } catch (e: IndexOutOfBoundsException) { null }
 
     /** An entry as the directory lists it; [start]: where its [packed] bytes are. */
     private data class Listed(val name: String, val method: Int, val crc: Long, val start: Long, val packed: Long, val length: Long)
 
-    private fun central(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray>? {
+    private fun central(bytes: ByteArray): Map<String, Listed>? {
         val size = bytes.size.toLong()
         // The end record is the last 22 bytes plus its comment, right after the central directory it describes: a
         // signature that doesn't fit both (one inside a comment) is skipped.
@@ -83,7 +100,7 @@ actual object Zip {
             i--
         }
         if (end < 0) return null
-        val names = HashSet<String>(); val listed = ArrayList<Listed>()
+        val listed = LinkedHashMap<String, Listed>()
         var p = dirOffset; var total = 0L
         repeat(count) {
             if (p + 46 > end || u32(bytes, p.toInt()) != 0x02014b50L) return null
@@ -107,7 +124,7 @@ actual object Zip {
             }
             if (local + 30 > size || u32(bytes, local.toInt()) != 0x04034b50L) return null
             val name = bytes.decodeToString(at + 46, at + 46 + nameLength)
-            require(names.add(name)) { "Malformed ZIP archive: $name appears twice" }
+            require(name !in listed) { "Malformed ZIP archive: $name appears twice" }
             val start = local + 30 + u16(bytes, local.toInt() + 26) + u16(bytes, local.toInt() + 28)
             if (start + packed > size) return null
             // Both headers name the entry; a difference means that one of them is damaged.
@@ -116,35 +133,35 @@ actual object Zip {
             require(length <= MAX_EXPANDED - total) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
             total += length
             p += 46 + nameLength + extra + comment
-            listed.add(Listed(name, method, crc, start, packed, length))
+            listed[name] = Listed(name, method, crc, start, packed, length)
         }
-        val entries = LinkedHashMap<String, ByteArray>()
-        for ((name, method, crc, start, packed, length) in listed) {
-            if (!wanted(name)) continue
-            val data = when (method) {
-                0 -> { require(packed == length) { "Malformed ZIP archive: $name is damaged" }; bytes.copyOfRange(start.toInt(), (start + length).toInt()) }
-                else -> {
-                    // Inflated into a growing buffer, never past the declared size: a false size can't make it allocate.
-                    val inflater = Inflater(true)
-                    try {
-                        inflater.setInput(bytes, start.toInt(), packed.toInt())
-                        val out = ByteArrayOutputStream(minOf(length, 1L shl 20).toInt()); val buf = ByteArray(1 shl 16)
-                        while (!inflater.finished()) {
-                            val r = inflater.inflate(buf)
-                            require(!(r == 0 && (inflater.needsInput() || inflater.needsDictionary())) && out.size() + r <= length) { "Malformed ZIP archive: $name is damaged" }
-                            out.write(buf, 0, r)
-                        }
-                        require(out.size().toLong() == length && inflater.remaining == 0) { "Malformed ZIP archive: $name is damaged" }
-                        out.toByteArray()
-                    } catch (e: DataFormatException) { throw IllegalArgumentException("Malformed ZIP archive: $name is damaged", e)
-                    } finally { inflater.end() }
-                }
+        return listed
+    }
+
+    private fun unpack(bytes: ByteArray, entry: Listed): ByteArray {
+        val (name, method, crc, start, packed, length) = entry
+        val data = when (method) {
+            0 -> { require(packed == length) { "Malformed ZIP archive: $name is damaged" }; bytes.copyOfRange(start.toInt(), (start + length).toInt()) }
+            else -> {
+                // Inflated into a growing buffer, never past the declared size: a false size can't make it allocate.
+                val inflater = Inflater(true)
+                try {
+                    inflater.setInput(bytes, start.toInt(), packed.toInt())
+                    val out = ByteArrayOutputStream(minOf(length, 1L shl 20).toInt()); val buf = ByteArray(1 shl 16)
+                    while (!inflater.finished()) {
+                        val r = inflater.inflate(buf)
+                        require(!(r == 0 && (inflater.needsInput() || inflater.needsDictionary())) && out.size() + r <= length) { "Malformed ZIP archive: $name is damaged" }
+                        out.write(buf, 0, r)
+                    }
+                    require(out.size().toLong() == length && inflater.remaining == 0) { "Malformed ZIP archive: $name is damaged" }
+                    out.toByteArray()
+                } catch (e: DataFormatException) { throw IllegalArgumentException("Malformed ZIP archive: $name is damaged", e)
+                } finally { inflater.end() }
             }
-            val check = CRC32(); check.update(data)
-            require(check.value == crc) { "Malformed ZIP archive: $name is damaged" }
-            entries[name] = data
         }
-        return entries
+        val check = CRC32(); check.update(data)
+        require(check.value == crc) { "Malformed ZIP archive: $name is damaged" }
+        return data
     }
 
     actual fun write(entries: List<Pair<String, ByteArray>>, deflate: Boolean): ByteArray {

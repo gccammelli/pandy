@@ -67,17 +67,17 @@ object ThreeMf {
     /** The build's objects, each with its (object id, instance number): a project's plates name them so. */
     fun readBuild(bytes: ByteArray, only: Set<Pair<String, Int>>? = null): List<Pair<Pair<String, Int>, SceneObject>> {
         fun <T> zip(read:()->T):T=try { read() } catch(e: Exception) { throw IllegalArgumentException("Invalid 3MF ZIP: ${e.message}",e) }
-        val names=zip { Zip.names(bytes) }
+        val archive=zip { Zip.open(bytes) };val names=archive.names
         val primary=ROOT.takeIf { it in names } ?: names.firstOrNull { it.endsWith(".model") }
             ?: throw IllegalArgumentException("3MF archive has no model document")
         // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
-        fun parse(entry:String):Model = parseModel(zip { Zip.read(bytes) { it==entry } }.getValue(entry).decodeToString())
+        fun parse(entry:String):Model = parseModel(zip { archive.read(entry)!! }.decodeToString())
         val rootModel=parse(primary)
         val docs=hashMapOf(primary to rootModel)
         fun document(path:String):Model? = docs[path] ?: if(path in names) parse(path).also { docs[path]=it } else null
         val result=ArrayList<Pair<Pair<String,Int>,SceneObject>>();val builds=rootModel.root.child("build")?.children.orEmpty().filter { it.name.local()=="item" }
         var number=1; val seen=HashMap<String,Int>()
-        val layers=LayerFiles.read(zip { Zip.read(bytes, LayerFiles::isLayerFile) }, rootModel.objects.keys.toList())
+        val layers=LayerFiles.read(zip { archive.read(LayerFiles::isLayerFile) }, rootModel.objects.keys.toList())
         for(item in builds) {
             val objectId=item.attrs["objectid"] ?: throw IllegalArgumentException("3MF build item has no objectid")
             val instance=seen.getOrElse(objectId) { 0 }; seen[objectId]=instance+1

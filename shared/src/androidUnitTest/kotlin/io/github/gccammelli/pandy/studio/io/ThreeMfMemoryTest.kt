@@ -109,4 +109,23 @@ class ThreeMfMemoryTest {
         for (n in whole.indices) runCatching { ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to whole.take(n).encodeToByteArray()))) }
             .onFailure { assertTrue(it is IllegalArgumentException, "cut at $n: $it") }
     }
+
+    /** [count] parts of one triangle each, and [extra]. */
+    private fun manyParts(count: Int, extra: List<Pair<String, ByteArray>> = emptyList()): ByteArray {
+        val part = """<model><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object></resources><build/></model>""".encodeToByteArray()
+        val objects = (0 until count).joinToString("") { """<object id="${it + 10}"><components><component p:path="/3D/Objects/o$it.model" objectid="1"/></components></object>""" }
+        val root = """<model xmlns:p="x"><resources>$objects</resources><build>${(0 until count).joinToString("") { """<item objectid="${it + 10}"/>""" }}</build></model>"""
+        return Zip.write(extra + ("3D/3dmodel.model" to root.encodeToByteArray()) + (0 until count).map { "3D/Objects/o$it.model" to part })
+    }
+
+    // Both take about a second when the archive is gone through once, and over a minute when it is for every part.
+
+    @Test(timeout = 30_000) fun theDirectoryIsGoneThroughOnceForAllParts() {
+        assertEquals(40_000, ThreeMf.read(manyParts(40_000)).size)
+    }
+
+    @Test(timeout = 30_000) fun anArchiveWithoutADirectoryIsUnpackedOnceForAllParts() {
+        val file = manyParts(800, listOf("filler.bin" to ByteArray(60 shl 20)))
+        assertEquals(800, ThreeMf.read(file.copyOf(file.size - 22)).size)
+    }
 }

@@ -5,15 +5,27 @@ package io.github.gccammelli.pandy.studio.io
 /** Whether [e] means that the app ran out of memory. */
 expect fun isOutOfMemory(e: Throwable): Boolean
 
+/**
+ * An archive whose directory has been gone through once. Its entries stay packed until they are asked for, so a big one
+ * can be read an entry at a time instead of holding all of it in memory.
+ */
+abstract class ZipArchive {
+    /** The entries' names, in the archive's order. */
+    abstract val names: Set<String>
+    /** Entry [name], unpacked; null when the archive has none. A damaged one throws. */
+    abstract fun read(name: String): ByteArray?
+    /** The entries whose name [wanted] takes, unpacked. */
+    fun read(wanted: (String) -> Boolean): Map<String, ByteArray> = names.filter(wanted).associateWith { read(it)!! }
+}
+
 /** Platform ZIP archive support. */
 expect object Zip {
-    /**
-     * The entries whose name [wanted] takes, unpacked. The others are left packed, so a big archive can be read one
-     * entry at a time instead of holding all of it in memory.
-     */
+    /** Opens an archive. To read more than once from the same one, keep what this returns. */
+    fun open(bytes: ByteArray): ZipArchive
+    /** The entries whose name [wanted] takes, unpacked. */
     fun read(bytes: ByteArray, wanted: (String) -> Boolean = { true }): Map<String, ByteArray>
     fun write(entries: List<Pair<String, ByteArray>>, deflate: Boolean = true): ByteArray
 }
 
 /** The names of an archive's entries, none of which is unpacked into memory. */
-fun Zip.names(bytes: ByteArray): Set<String> = LinkedHashSet<String>().also { names -> read(bytes) { names.add(it); false } }
+fun Zip.names(bytes: ByteArray): Set<String> = open(bytes).names

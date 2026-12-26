@@ -14,15 +14,33 @@ actual object Zip {
     private fun ByteArray.u16(i: Int) = (this[i].toInt() and 0xFF) or ((this[i + 1].toInt() and 0xFF) shl 8)
     private fun ByteArray.u32(i: Int) = u16(i).toLong() or (u16(i + 2).toLong() shl 16)
 
-    /** Reads through the central directory: stored and deflated entries, no ZIP64. */
-    actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> {
-        fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
+    private fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
+
+    actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
+
+    /** An entry as the directory lists it: its [packed] bytes from [start] on. */
+    private class Listed(val method: Int, val start: Int, val packed: Int, val size: Long)
+
+    private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
+        override val names get() = listed.keys
+        override fun read(name: String) = listed[name]?.let { e ->
+            val raw = bytes.copyOfRange(e.start, e.start + e.packed)
+            when (e.method) {
+                0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
+                8 -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
+                else -> bad("unsupported compression")
+            }
+        }
+    }
+
+    /** Goes through the central directory: stored and deflated entries, no ZIP64. */
+    actual fun open(bytes: ByteArray): ZipArchive {
         var e = bytes.size - 22
         while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
         if (e < 0) bad("missing ZIP signature")
         val count = bytes.u16(e + 10)
         var i = bytes.u32(e + 16).also { if (it > bytes.size) bad("directory out of range") }.toInt()
-        val entries = LinkedHashMap<String, ByteArray>()
+        val listed = LinkedHashMap<String, Listed>()
         var total = 0L
         repeat(count) {
             if (i + 46 > bytes.size || bytes.u32(i) != 0x02014b50L) bad("broken directory")
@@ -39,15 +57,9 @@ actual object Zip {
             // Both headers name the entry; a difference means that one of them is damaged.
             if (bytes.u16(l + 26) != n || (0 until n).any { bytes[l + 30 + it] != bytes[i + 46 + it] }) bad("$name is damaged")
             i += 46 + n + x + c
-            if (!wanted(name)) return@repeat
-            val raw = bytes.copyOfRange(start.toInt(), (start + comp).toInt())
-            entries[name] = when (method) {
-                0 -> raw.also { if (comp != size) bad("invalid stored entry") }
-                8 -> runCatching { inflateRaw(raw, size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
-                else -> bad("unsupported compression")
-            }
+            listed[name] = Listed(method, start.toInt(), comp.toInt(), size)
         }
-        return entries
+        return Archive(bytes, listed)
     }
 
     /** Always stored: nothing here needs the archives small. */
