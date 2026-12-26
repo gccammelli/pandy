@@ -188,6 +188,7 @@ class SequenceGcodeTest {
         assertTrue(laid(away + "G1 X30 Y20 Z61 E1\n")) // the height it starts from is not known
         assertTrue(laid(away + "G91\nG1 Z1\nG90\nG1 X30 Y20 E1\n")) // nor by how much it moved on
         assertTrue(laid(away + "M622 J1\nG1 Z61\nM623\nG1 X30 Y20 E1\n")) // that move may be skipped
+        for (z in listOf("Z", "Z1e999", "Z-1e999")) assertTrue(laid(away + "G1 $z\nG1 X30 Y20 E1\n"), z) // no height at all
         // Drawing filament back is no material, and once a move names the height it is known again.
         assertEquals(emptyList(), problems(print + away + "G1 E-0.8 F1800\n"))
         assertEquals(emptyList(), problems(print + away + "G1 X30 Y20 Z61\nG1 X31 Y20 E1\n"))
