@@ -48,4 +48,40 @@ class ZipEdgeTest {
         val data = ByteArray(300) { it.toByte() }
         assertContentEquals(data, Zip.read(Zip.write(listOf("d.bin" to data), deflate = false)).getValue("d.bin"))
     }
+
+    /**
+     * An archive whose every entry and directory use ZIP64 fields, as in a real OrcaSlicer project. The local
+     * headers name an unknown compression on purpose: only a reader that follows the directory can read the archive.
+     */
+    private fun zip64(vararg files: Pair<String, String>, length: Long? = null, extraId: Int = 1): ByteArray {
+        val out = java.io.ByteArrayOutputStream(); val dir = java.io.ByteArrayOutputStream()
+        fun java.io.ByteArrayOutputStream.le(bytes: Int, vararg values: Long) { for (v in values) for (k in 0 until bytes) write((v shr (8 * k)).toInt()) }
+        for ((name, text) in files) {
+            val data = text.encodeToByteArray(); val at = out.size().toLong(); val crc = java.util.zip.CRC32().apply { update(data) }.value
+            out.le(4, 0x04034b50); out.le(2, 45, 0, 99, 0, 0x21); out.le(4, crc, 0xffffffff, 0xffffffff); out.le(2, name.length.toLong(), 0)
+            out.write(name.encodeToByteArray()); out.write(data)
+            dir.le(4, 0x02014b50); dir.le(2, 45, 45, 0, 0, 0, 0x21); dir.le(4, crc, 0xffffffff, 0xffffffff); dir.le(2, name.length.toLong(), 33, 0, 0, 0); dir.le(4, 0, 0xffffffff)
+            // Another program's field comes first and must be passed over.
+            dir.write(name.encodeToByteArray()); dir.le(2, 0x7855, 1); dir.write(7)
+            dir.le(2, extraId.toLong(), 24); dir.le(8, length ?: data.size.toLong(), data.size.toLong(), at)
+        }
+        val offset = out.size().toLong(); out.write(dir.toByteArray()); val end = out.size().toLong(); val n = files.size.toLong()
+        out.le(4, 0x06064b50); out.le(8, 44); out.le(2, 45, 45); out.le(4, 0, 0); out.le(8, n, n, dir.size().toLong(), offset)
+        out.le(4, 0x07064b50, 0); out.le(8, end); out.le(4, 1)
+        out.le(4, 0x06054b50); out.le(2, 0, 0, n, n); out.le(4, dir.size().toLong(), 0xffffffff); out.le(2, 0)
+        return out.toByteArray()
+    }
+
+    @Test fun aZip64ArchiveIsReadThroughItsDirectory() {
+        val file = zip64("a.txt" to "one", "b.txt" to "three")
+        assertEquals(mapOf("a.txt" to "one", "b.txt" to "three"), Zip.read(file).mapValues { it.value.decodeToString() })
+        assertEquals(listOf("a.txt", "b.txt"), Zip.names(file).toList())
+        assertEquals(setOf("b.txt"), Zip.read(file) { it == "b.txt" }.keys)
+    }
+
+    @Test fun aFalseZip64SizeIsRefused() {
+        assertTrue("expands to more than" in msg { Zip.read(zip64("a.txt" to "one", length = 1L shl 40)) })
+        assertTrue("expands to more than" in msg { Zip.read(zip64("a.txt" to "one", "b.txt" to "two", length = Long.MAX_VALUE)) })
+        for (file in listOf(zip64("a.txt" to "one", length = -1), zip64("a.txt" to "one", extraId = 2))) assertTrue(msg { Zip.read(file) }.startsWith("Malformed ZIP archive"))
+    }
 }

@@ -45,11 +45,13 @@ actual object Zip {
 
     private fun u16(b: ByteArray, i: Int) = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
     private fun u32(b: ByteArray, i: Int) = u16(b, i).toLong() or (u16(b, i + 2).toLong() shl 16)
+    private fun u64(b: ByteArray, i: Int) = u32(b, i) or (u32(b, i + 4) shl 32)
 
     /**
      * Reads the entries through the central directory. Unlike a stream reader this also takes entries stored with a data
-     * descriptor (sizes after the data), which the slicers write: a stream reader drops or rejects them. Null when the
-     * archive has no plain central directory (ZIP64, encrypted, inconsistent), so the stream reader can try.
+     * descriptor (sizes after the data), which the slicers write: a stream reader drops or rejects them. ZIP64 fields are
+     * read too, as the desktop slicers write them even in small projects. Null when the archive has no central directory
+     * this can follow (encrypted, inconsistent), so the stream reader can try.
      */
     private fun readCentral(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray>? = try { central(bytes, wanted) } catch (e: IndexOutOfBoundsException) { null }
 
@@ -57,32 +59,55 @@ actual object Zip {
         val size = bytes.size.toLong()
         // The end record is the last 22 bytes plus its comment, right after the central directory it describes: a
         // signature that doesn't fit both (one inside a comment) is skipped.
-        var eocd = -1
+        var end = -1; var count = 0; var dirOffset = 0L
         var i = bytes.size - 22
         while (i >= maxOf(0, bytes.size - 22 - 0xffff)) {
-            if (u32(bytes, i) == 0x06054b50L && i + 22L + u16(bytes, i + 20) == size && u32(bytes, i + 16) + u32(bytes, i + 12) == i.toLong()) { eocd = i; break }
+            if (u32(bytes, i) == 0x06054b50L && i + 22L + u16(bytes, i + 20) == size) {
+                if (u32(bytes, i + 16) + u32(bytes, i + 12) == i.toLong()) {
+                    end = i; count = u16(bytes, i + 10); dirOffset = u32(bytes, i + 16)
+                    if (count == 0xffff) return null
+                    break
+                }
+                // ZIP64: a locator just before the end record points to a longer one, which the directory precedes instead.
+                val z = if (i >= 20 && u32(bytes, i - 20) == 0x07064b50L) u64(bytes, i - 12) else -1
+                if (z in 0..i - 76L && u32(bytes, z.toInt()) == 0x06064b50L) {
+                    val at = z.toInt(); val entries = u64(bytes, at + 32); val offset = u64(bytes, at + 48)
+                    if (offset in 0..z && u64(bytes, at + 40) == z - offset && entries in 0..(z - offset) / 46) { end = at; count = entries.toInt(); dirOffset = offset; break }
+                }
+            }
             i--
         }
-        if (eocd < 0) return null
-        val count = u16(bytes, eocd + 10); val dirOffset = u32(bytes, eocd + 16)
-        if (count == 0xffff) return null
+        if (end < 0) return null
         val entries = LinkedHashMap<String, ByteArray>(); val names = HashSet<String>()
         var p = dirOffset; var total = 0L
         repeat(count) {
-            if (p + 46 > eocd || u32(bytes, p.toInt()) != 0x02014b50L) return null
+            if (p + 46 > end || u32(bytes, p.toInt()) != 0x02014b50L) return null
             val at = p.toInt()
             val flags = u16(bytes, at + 8); val method = u16(bytes, at + 10); val crc = u32(bytes, at + 16)
-            val packed = u32(bytes, at + 20); val length = u32(bytes, at + 24)
-            val nameLength = u16(bytes, at + 28); val extra = u16(bytes, at + 30); val comment = u16(bytes, at + 32); val local = u32(bytes, at + 42)
-            if (flags and 1 != 0 || packed == 0xffffffffL || length == 0xffffffffL || local == 0xffffffffL) return null
-            if (p + 46 + nameLength > eocd || local + 30 > size || u32(bytes, local.toInt()) != 0x04034b50L) return null
+            var packed = u32(bytes, at + 20); var length = u32(bytes, at + 24)
+            val nameLength = u16(bytes, at + 28); val extra = u16(bytes, at + 30); val comment = u16(bytes, at + 32); var local = u32(bytes, at + 42)
+            if (flags and 1 != 0 || p + 46 + nameLength + extra > end) return null
+            if (packed == 0xffffffffL || length == 0xffffffffL || local == 0xffffffffL) {
+                // The numbers that don't fit are in the ZIP64 extra field, in this order.
+                var x = at + 46 + nameLength; val last = x + extra
+                while (x + 4 <= last && u16(bytes, x) != 1) x += 4 + u16(bytes, x + 2)
+                if (x + 4 > last) return null
+                val stop = x + 4 + u16(bytes, x + 2); x += 4
+                if (stop > last) return null
+                fun next(): Long? = if (x + 8 <= stop) u64(bytes, x).also { x += 8 }.takeIf { it >= 0 } else null
+                if (length == 0xffffffffL) length = next() ?: return null
+                if (packed == 0xffffffffL) packed = next() ?: return null
+                if (local == 0xffffffffL) local = next() ?: return null
+                if (packed > size || local > size) return null
+            }
+            if (local + 30 > size || u32(bytes, local.toInt()) != 0x04034b50L) return null
             val name = bytes.decodeToString(at + 46, at + 46 + nameLength)
             require(names.add(name)) { "Malformed ZIP archive: $name appears twice" }
             val start = local + 30 + u16(bytes, local.toInt() + 26) + u16(bytes, local.toInt() + 28)
             if (start + packed > size) return null
             // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
+            require(length <= MAX_EXPANDED - total) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
             total += length
-            require(total <= MAX_EXPANDED) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
             p += 46 + nameLength + extra + comment
             if (!wanted(name)) return@repeat
             val data = when (method) {
