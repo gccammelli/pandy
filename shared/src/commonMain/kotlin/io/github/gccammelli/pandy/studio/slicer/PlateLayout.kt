@@ -20,17 +20,19 @@ object PlateLayout {
 
     /** How far (mm) an edge may be off before it counts: the engine's box is of the lines it prints. */
     private const val TOLERANCE = 1.5
-    /** What touches the plate, as the height (mm) up to which an object counts: less than any first layer. */
-    private const val CONTACT = 0.05f
 
     private class Edges(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double)
 
-    /** Whether an object of [placed] prints somewhere else, or turned. False when the [sliced] 3MF's files don't tell. */
-    fun moved(placed: List<SceneObject>, sliced: Map<String, ByteArray>): Boolean {
+    /**
+     * Whether an object of [placed] prints somewhere else, or turned, given the height (mm) of its [firstLayer]. False
+     * when the [sliced] 3MF's files don't tell. Not noticed: a move within a brim, a half turn, a quarter turn of
+     * something square, and an object that lands where another one of the same name stood.
+     */
+    fun moved(placed: List<SceneObject>, sliced: Map<String, ByteArray>, firstLayer: Double): Boolean {
         val printed = sliced["Metadata/plate_1.json"]?.let(::boxes).orEmpty()
         return placed.any { o ->
             val same = printed.filter { it.first == o.name }.ifEmpty { return@any false }
-            val edges = contact(o) ?: return@any false
+            val edges = outline(o, (firstLayer / 2).toFloat()) ?: return@any false
             same.none { fits(edges, it.second) }
         }
     }
@@ -54,8 +56,11 @@ object PlateLayout {
     private fun fits(low: Double, high: Double) =
         !(low > TOLERANCE && high > TOLERANCE) && !(low < -TOLERANCE && high < -TOLERANCE) && !(low > TOLERANCE && high < -TOLERANCE)
 
-    /** The box round the part of [o] that touches the plate, or null when nothing does. */
-    private fun contact(o: SceneObject): Edges? {
+    /**
+     * The box round [o] cut at height [z], or null when nothing is there. The engines cut every layer at its middle, so
+     * a detail lower than half the first layer isn't printed.
+     */
+    private fun outline(o: SceneObject, z: Float): Edges? {
         val mesh = o.mesh.transformed(o.transform)
         val p = mesh.positions; val t = mesh.indices
         var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE
@@ -63,8 +68,7 @@ object PlateLayout {
         for (i in t.indices) {
             val a = t[i] * 3; val b = t[if (i % 3 == 2) i - 2 else i + 1] * 3
             val za = p[a + 2]; val zb = p[b + 2]
-            if (za <= CONTACT) add(p[a], p[a + 1])
-            if ((za <= CONTACT) != (zb <= CONTACT)) { val f = (CONTACT - za) / (zb - za); add(p[a] + (p[b] - p[a]) * f, p[a + 1] + (p[b + 1] - p[a + 1]) * f) }
+            if ((za <= z) != (zb <= z)) { val f = (z - za) / (zb - za); add(p[a] + (p[b] - p[a]) * f, p[a + 1] + (p[b + 1] - p[a + 1]) * f) }
         }
         return if (minX > maxX) null else Edges(minX, minY, maxX, maxY)
     }

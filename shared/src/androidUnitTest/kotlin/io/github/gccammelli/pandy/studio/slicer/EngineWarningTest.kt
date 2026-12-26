@@ -100,6 +100,14 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
         assertTrue("\"foot\"" in boxes && "\"cube\"" in boxes, "the engine lists the objects the check looks for")
     }
 
+    /** Ears lower than half the first layer aren't printed, which doesn't mean the object moved. */
+    @Test fun aDetailTooLowToPrintIsNoMove() {
+        for (height in listOf(0.06f, 0.09f, 0.15f)) {
+            val done = sliced("eared" to cube.moved(15f, 0f, 0f) + Shapes.box(50f, 10f, height)) { scene.objects.single().let { it.x = 60f; it.y = 70f }; scene.touch(); invalidate() }
+            assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED }, "ears of $height mm")
+        }
+    }
+
     @Test fun layersWithNothingToPrintAreRefused() {
         val state = slice("gap" to cube + cube.moved(0f, 0f, 14f))
         assertTrue(state is SliceState.Failed, state.toString())
