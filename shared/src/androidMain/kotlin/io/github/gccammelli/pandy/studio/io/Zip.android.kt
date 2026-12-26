@@ -5,6 +5,7 @@ package io.github.gccammelli.pandy.studio.io
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.zip.CRC32
+import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -133,6 +134,7 @@ actual object Zip {
                         }
                         require(out.size().toLong() == length && inflater.remaining == 0) { "Malformed ZIP archive: $name is damaged" }
                         out.toByteArray()
+                    } catch (e: DataFormatException) { throw IllegalArgumentException("Malformed ZIP archive: $name is damaged", e)
                     } finally { inflater.end() }
                 }
             }

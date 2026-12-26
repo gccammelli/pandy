@@ -84,4 +84,25 @@ class ZipEdgeTest {
         assertTrue("expands to more than" in msg { Zip.read(zip64("a.txt" to "one", "b.txt" to "two", length = Long.MAX_VALUE)) })
         for (file in listOf(zip64("a.txt" to "one", length = -1), zip64("a.txt" to "one", extraId = 2))) assertTrue(msg { Zip.read(file) }.startsWith("Malformed ZIP archive"))
     }
+
+    /**
+     * Whatever byte of an archive is damaged, or wherever it is cut off, the reader gives back an entry as it was
+     * written, leaves it out or says the archive is malformed: never other content, and no other kind of failure.
+     */
+    @Test fun noDamageGetsPastTheReader() {
+        val texts = setOf("one", "three")
+        val plain = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()))
+        val stored = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()), deflate = false)
+        for (good in listOf(plain, stored, zip64("a.txt" to "one", "b.txt" to "three"))) {
+            fun check(what: String, bad: ByteArray) {
+                val read = runCatching { Zip.read(bad) }
+                read.onSuccess { assertTrue(it.values.all { data -> data.decodeToString() in texts }, "$what: $it") }
+                read.onFailure { assertTrue(it is IllegalArgumentException, "$what: $it") }
+            }
+            for (n in good.indices) check("cut at $n", good.copyOf(n))
+            for (at in good.indices) for (v in listOf(0, 1, 0x7f, 0xff)) check("byte $at = $v", good.copyOf().also { it[at] = v.toByte() })
+            for (at in 0..good.size - 4) for (v in listOf(0, 0xff)) check("4 bytes at $at = $v", good.copyOf().also { it.fill(v.toByte(), at, at + 4) })
+            for (at in 0..good.size - 8) check("8 bytes at $at", good.copyOf().also { it.fill(-1, at, at + 7); it[at + 7] = 0x7f })
+        }
+    }
 }
