@@ -11,6 +11,7 @@ import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlin.coroutines.cancellation.CancellationException
 
 actual fun isOutOfMemory(e: Throwable) = e is OutOfMemoryError
 
@@ -20,13 +21,13 @@ actual object Zip {
 
     actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
 
-    actual fun open(bytes: ByteArray): ZipArchive {
+    actual fun open(bytes: ByteArray, onStep: () -> Unit): ZipArchive {
         val validSignature = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() &&
             ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) || (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()) || (bytes[2] == 0x07.toByte() && bytes[3] == 0x08.toByte()))
         require(validSignature) { "Malformed ZIP archive: missing ZIP signature" }
         list(bytes)?.let { return Archive(bytes, it) }
         // Without a directory every entry would mean going through the file from its start: once, for a copy that has one.
-        val copy = copied(bytes)
+        val copy = copied(bytes, onStep)
         return Archive(copy, requireNotNull(list(copy)) { "Malformed ZIP archive: no usable directory" })
     }
 
@@ -36,7 +37,7 @@ actual object Zip {
     }
 
     /** The entries a stream reader finds in [bytes], written to a new archive as they are read: never all of them unpacked. */
-    private fun copied(bytes: ByteArray): ByteArray {
+    private fun copied(bytes: ByteArray, onStep: () -> Unit): ByteArray {
         val output = ByteArrayOutputStream(); val names = HashSet<String>()
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { input ->
@@ -48,6 +49,7 @@ actual object Zip {
                         require(names.add(entry.name)) { "Malformed ZIP archive: ${entry.name} appears twice" }
                         copy.putNextEntry(ZipEntry(entry.name))
                         while (true) {
+                            onStep()
                             val n = input.read(buf); if (n < 0) break
                             // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
                             total += n
@@ -58,7 +60,7 @@ actual object Zip {
                     }
                 }
             }
-        } catch(e: IllegalArgumentException) { throw e } catch(e: Exception) { throw IllegalArgumentException("Malformed ZIP archive: ${e.message ?: "invalid data"}",e) }
+        } catch(e: CancellationException) { throw e } catch(e: IllegalArgumentException) { throw e } catch(e: Exception) { throw IllegalArgumentException("Malformed ZIP archive: ${e.message ?: "invalid data"}",e) }
         return output.toByteArray()
     }
 

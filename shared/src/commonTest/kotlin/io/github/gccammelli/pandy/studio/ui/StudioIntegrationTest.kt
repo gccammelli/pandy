@@ -24,6 +24,7 @@ import io.github.gccammelli.pandy.studio.slicer.EngineInfo
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.ui.Nav
 import io.github.gccammelli.pandy.ui.Screen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -85,7 +86,8 @@ class StudioIntegrationTest {
 
     private fun studio(host: StudioTestHost = StudioTestHost(), preferred: String? = null) = runBlocking { Studio(host, this).also { it.load(preferred).join() } }
 
-    @BeforeTest @AfterTest fun clean() { StudioSession.reset(); Nav.stack.clear(); Nav.tab = 1; debugDownload.value = null }
+    // These tests have no main thread to come back to: files are read, and in the editor, before the call returns.
+    @BeforeTest @AfterTest fun clean() { StudioSession.reset(); StudioSession.reading = Dispatchers.Unconfined; Nav.stack.clear(); Nav.tab = 1; debugDownload.value = null }
 
     @Test fun modelsOpenInStudioAndProjectsInThePrintSheet() {
         Nav.go(Screen.About)
@@ -129,7 +131,7 @@ class StudioIntegrationTest {
         val host = object : io.github.gccammelli.pandy.studio.Platform by StudioTestHost() {
             override suspend fun pickModels(): List<Pair<String, ByteArray>> = throw failure
             override fun saveFile(id: String, bytes: ByteArray) = true
-            override fun readFile(id: String): ByteArray? = throw failure
+            override fun readFile(id: String): ByteArray? = if (id == "index.json") null else throw failure
             override fun deleteFile(id: String) { error("$id was deleted") }
         }
         val s = Studio(host, this).also { it.load().join() }; val nav = StudioNav()
@@ -137,7 +139,7 @@ class StudioIntegrationTest {
         val picked = "Couldn't open the file: it needs more memory than this phone gives Pandy."
         assertFalse(pickModels(host, s)); assertEquals(picked, StudioSession.notice); StudioSession.notice = null
         openProject(host, s, nav); assertEquals(picked, StudioSession.notice)
-        val recents = Recents(host) { 5 }.also { StudioSession.recents = it }
+        val recents = Recents(host, Dispatchers.Unconfined) { 5 }.also { StudioSession.recents = it }
         recents.remember("big.3mf", byteArrayOf(1))
         openRecent(s, nav, recents.files.single())
         assertEquals("Couldn't open big.3mf: it needs more memory than this phone gives Pandy.", StudioSession.notice)
@@ -293,7 +295,7 @@ class StudioIntegrationTest {
         // Before Studio has a list (it starts with the session), opening a recent file says it is gone, and nothing breaks.
         openRecent(s, nav, RecentFile("1-a.stl", "a.stl", 1, 3))
         assertEquals("a.stl is no longer kept on this phone. Open it from its file again.", StudioSession.notice)
-        StudioSession.recents = Recents(host) { 1000 }
+        StudioSession.recents = Recents(host, Dispatchers.Unconfined) { 1000 }
         host.picked = listOf("first.stl" to stl, "broken.stl" to byteArrayOf(1, 2, 3))
         openProject(host, s, nav) // opened: remembered; unreadable: not
         host.picked = listOf("second.stl" to stl)

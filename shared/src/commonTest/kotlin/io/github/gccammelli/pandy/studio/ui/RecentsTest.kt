@@ -1,6 +1,7 @@
 package io.github.gccammelli.pandy.studio.ui
 
 import io.github.gccammelli.pandy.studio.Platform
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -16,7 +17,7 @@ class RecentsTest {
         override fun deleteFile(id: String) { files.remove(id) }
     }
 
-    @Test fun keepsTheLastFiveNewestFirstAndOneCopyPerName() {
+    @Test fun keepsTheLastFiveNewestFirstAndOneCopyPerName() = runBlocking<Unit> {
         val phone = Keeping(); var clock = 1000L
         val recents = Recents(phone) { clock }
         for (n in 1..6) { clock += 10; recents.remember("part$n.stl", byteArrayOf(n.toByte())) }
@@ -30,7 +31,7 @@ class RecentsTest {
         assertEquals(recents.files, Recents(phone) { clock }.files)
     }
 
-    @Test fun namesBecomeSafeFileNamesAndOddOnesStillWork() {
+    @Test fun namesBecomeSafeFileNamesAndOddOnesStillWork() = runBlocking<Unit> {
         val phone = Keeping()
         val recents = Recents(phone) { 5 }
         recents.remember("../my stand-2 (v2).3mf", byteArrayOf(1))
@@ -44,7 +45,7 @@ class RecentsTest {
         assertContentEquals(byteArrayOf(1), recents.read(file))
     }
 
-    @Test fun whatCannotBeKeptIsLeftOut() {
+    @Test fun whatCannotBeKeptIsLeftOut() = runBlocking<Unit> {
         val phone = Keeping()
         val recents = Recents(phone) { 5 }
         recents.remember("empty.stl", ByteArray(0))
@@ -64,6 +65,8 @@ class RecentsTest {
         r.remember("a.stl", byteArrayOf(1)); val first = r.files.single()
         tight.indexFails = true; clock = 1; r.remember("a.stl", byteArrayOf(2))
         assertContentEquals(byteArrayOf(1), tight.readFile(first.id))
+        // And it is the list as it was that counts: the copy it can't name is thrown away.
+        assertEquals(listOf(first), r.files); assertEquals(setOf(first.id, "index.json"), tight.files.keys)
         // A phone that keeps nothing (the default) has no list and nothing breaks.
         val plain = StudioTestHost()
         val none = Recents(plain) { 5 }
@@ -73,7 +76,7 @@ class RecentsTest {
         assertTrue(Recents(Keeping(mutableMapOf("index.json" to "not json".encodeToByteArray()))) { 5 }.files.isEmpty())
     }
 
-    @Test fun aCopyThatIsGoneLeavesTheList() {
+    @Test fun aCopyThatIsGoneLeavesTheList() = runBlocking<Unit> {
         val phone = Keeping(); var clock = 0L
         val recents = Recents(phone) { clock }
         recents.remember("a.stl", byteArrayOf(1)); clock = 1; recents.remember("b.stl", byteArrayOf(2))
@@ -82,7 +85,7 @@ class RecentsTest {
         assertEquals(listOf("b.stl"), recents.files.map { it.name })
     }
 
-    @Test fun aCopyThatCannotBeReadNowStaysInTheList() {
+    @Test fun aCopyThatCannotBeReadNowStaysInTheList() = runBlocking<Unit> {
         val phone = Keeping(); var fails = false
         val host = object : Platform by phone {
             override fun readFile(id: String) = if (fails) throw OutOfMemoryError("too big") else phone.readFile(id)
@@ -94,6 +97,21 @@ class RecentsTest {
         assertEquals(listOf("big.3mf"), recents.files.map { it.name })
         fails = false
         assertContentEquals(byteArrayOf(1), recents.read(recents.files.single()))
+    }
+
+    @Test fun aListThatCannotBeReadNowIsNotWrittenOver() = runBlocking<Unit> {
+        val phone = Keeping(); Recents(phone) { 5 }.remember("old.stl", byteArrayOf(1))
+        val before = phone.files.mapValues { it.value.toList() }; var fails = true
+        val host = object : Platform by phone { override fun readFile(id: String) = if (fails) throw IllegalStateException("EIO") else phone.readFile(id) }
+        val recents = Recents(host) { 6 }
+        assertTrue(recents.files.isEmpty())
+        recents.remember("new.stl", byteArrayOf(2)) // still unreadable: the list is as it was, and no copy is left behind
+        assertEquals(before, phone.files.mapValues { it.value.toList() }); assertTrue(recents.files.isEmpty())
+        // Once it can be read again, what was in it is back and the next file joins it.
+        fails = false
+        recents.remember("new.stl", byteArrayOf(2))
+        assertEquals(listOf("new.stl", "old.stl"), recents.files.map { it.name }); assertEquals(3, phone.files.size)
+        assertEquals(recents.files, Recents(phone) { 7 }.files)
     }
 
     @Test fun agesAndSizesReadPlainly() {

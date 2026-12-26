@@ -343,12 +343,12 @@ class StudioScreensTest {
         picked += "bad.stl" to byteArrayOf(1, 2, 3)
         show { Home(studio, n) }
         text("Open a file").performClick()
-        compose.waitUntil(5000) { StudioSession.notice != null }
+        compose.waitForMain { StudioSession.notice != null }
         compose.runOnIdle { assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl")); assertEquals(StudioScreen.Home, n.current) }
         text(StudioSession.notice!!).assertExists()
         picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         text("Open a file").performClick()
-        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.objects.map { it.name }); assertEquals(null, StudioSession.notice) }
     }
 
@@ -364,7 +364,7 @@ class StudioScreensTest {
         // Adding: the picked model and a sample join the project, with no question asked.
         picked += "cube.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         text("Add a model").performClick()
-        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("old", "cube"), studio.scene.objects.map { it.name }); n.back() }
         text("Gear").performClick()
         compose.runOnIdle { assertEquals(listOf("old", "cube", "Gear"), studio.scene.objects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); n.back() }
@@ -381,11 +381,11 @@ class StudioScreensTest {
         text("Open another project?").assertDoesNotExist()
         picked += "bad.stl" to byteArrayOf(1, 2, 3)
         text("Open another").performClick(); compose.onAllNodesWithText("Open another")[1].performClick()
-        compose.waitUntil(5000) { StudioSession.notice != null }
+        compose.waitForMain { StudioSession.notice != null }
         compose.runOnIdle { assertEquals(3, studio.scene.allObjects.size); assertEquals(StudioScreen.Home, n.current) } // unreadable: nothing lost
         picked += "new.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         text("Open another").performClick(); compose.onAllNodesWithText("Open another")[1].performClick()
-        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("new"), studio.scene.allObjects.map { it.name }); assertEquals(1, studio.scene.plates.size); assertEquals(null, StudioSession.notice) }
     }
 
@@ -404,23 +404,25 @@ class StudioScreensTest {
         text("Recently opened").assertDoesNotExist() // nothing opened yet
         picked += "stand.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         text("Open a file").performClick()
-        compose.waitUntil(5000) { n.current == StudioScreen.Plate }
-        compose.runOnIdle { n.back(); clock += 86_400_000; recents.remember("clip.stl", Stl.writeBinary(Shapes.box(5f, 5f, 5f))) }
+        compose.waitForMain { n.current == StudioScreen.Plate }
+        compose.runOnIdle { n.back(); clock += 86_400_000; runBlocking { recents.remember("clip.stl", Stl.writeBinary(Shapes.box(5f, 5f, 5f))) } }
         text("Recently opened").assertExists(); text("stand.stl").assertExists(); text("clip.stl").assertExists()
         // A project is open: a recent file takes its place only after the user agrees.
         text("clip.stl").performClick()
         text("Open another project?").assertExists()
         compose.runOnIdle { assertEquals(listOf("stand"), studio.scene.allObjects.map { it.name }) }
         compose.onAllNodesWithText("Open another")[1].performClick()
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("clip"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); n.back() }
         // A copy that is gone is said so and leaves the list.
         compose.runOnIdle { studio.scene.replacePlates(listOf(io.github.gccammelli.pandy.studio.studio.ScenePlate())); recents.files.filter { it.name == "stand.stl" }.forEach { kept.remove(it.id) } }
         text("stand.stl").performClick()
-        compose.waitForIdle()
+        compose.waitForMain { StudioSession.notice != null }
         text("stand.stl is no longer kept on this phone. Open it from its file again.").assertExists()
         compose.runOnIdle { assertEquals(listOf("clip.stl"), recents.files.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
         // With nothing open a recent file opens straight away.
         text("clip.stl").performClick()
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("clip"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
         text("Open another project?").assertDoesNotExist()
     }
@@ -493,9 +495,11 @@ class StudioScreensTest {
         text("It has 2 models on 2 plates. Replacing removes them: projects can't be saved yet.").assertExists()
         compose.runOnIdle { assertEquals(listOf("old", "other"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Home, n.current) }
         text("Add to the project").performClick()
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("old", "other", "cube"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current); assertEquals(null, StudioSession.asking); n.back() }
         compose.runOnIdle { StudioSession.offer(studio, n, file) }
         text("Replace the project").performClick()
+        compose.waitForMain { n.current == StudioScreen.Plate }
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Plate, n.current) }
         text("A project is already open").assertDoesNotExist()
         // One model reads as one, and closing the sheet changes nothing.

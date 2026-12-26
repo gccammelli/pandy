@@ -1,6 +1,7 @@
 package io.github.gccammelli.pandy.studio.ui
 
 import android.os.Looper
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.studio.Studio
 import kotlinx.coroutines.CoroutineScope
@@ -32,3 +33,9 @@ internal fun loadedStudio(host: Platform, printer: String? = null): Studio {
         throw e
     }
 }
+
+/**
+ * Waits for [condition] while work that comes back to the main thread from another one gets to run there: Compose's own
+ * wait only moves its clock.
+ */
+internal fun ComposeTestRule.waitForMain(condition: () -> Boolean) = waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); condition() }

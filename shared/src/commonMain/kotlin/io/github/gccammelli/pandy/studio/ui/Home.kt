@@ -80,7 +80,10 @@ fun Home(studio: Studio, nav: StudioNav, printer: io.github.gccammelli.pandy.Pri
                 val now = remember(recent) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
                 recent.forEachIndexed { i, file ->
                     if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(C.Line))
-                    Row(Modifier.fillMaxWidth().clickable { if (open) replaceWith = { openRecent(studio, nav, file) } else openRecent(studio, nav, file) }
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val again = { scope.launch { openRecent(studio, nav, file) }; Unit }
+                        if (open) replaceWith = again else again()
+                    }
                         .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(C.Fill), contentAlignment = Alignment.Center) { SampleIcon("Cube", Modifier.size(22.dp)) }
                         Spacer(Modifier.width(12.dp))
