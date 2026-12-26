@@ -123,4 +123,10 @@ class ZipEdgeTest {
         val many = Zip.write((0..0xffff).map { "$it" to byteArrayOf(it.toByte()) })
         for (file in listOf(many, cut(many))) { val open = Zip.open(file); assertEquals(0x10000, open.names.size); assertContentEquals(byteArrayOf(-1), open.read("65535")); assertEquals(null, open.read("65536")) }
     }
+
+    /** A compressed entry with nothing in it ends without giving a byte: that is not a damaged one. */
+    @Test fun anEmptyCompressedEntryIsReadAsEmpty() {
+        val file = Zip.write(listOf("empty.txt" to ByteArray(0), "a.txt" to "one".encodeToByteArray()))
+        for (archive in listOf(file, file.copyOf(file.size - 22))) assertEquals(mapOf("empty.txt" to "", "a.txt" to "one"), Zip.read(archive).mapValues { it.value.decodeToString() })
+    }
 }

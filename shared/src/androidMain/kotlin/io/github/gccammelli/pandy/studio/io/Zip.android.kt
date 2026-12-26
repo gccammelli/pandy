@@ -150,7 +150,7 @@ actual object Zip {
                     val out = ByteArrayOutputStream(minOf(length, 1L shl 20).toInt()); val buf = ByteArray(1 shl 16)
                     while (!inflater.finished()) {
                         val r = inflater.inflate(buf)
-                        require(!(r == 0 && (inflater.needsInput() || inflater.needsDictionary())) && out.size() + r <= length) { "Malformed ZIP archive: $name is damaged" }
+                        require(!(r == 0 && !inflater.finished() && (inflater.needsInput() || inflater.needsDictionary())) && out.size() + r <= length) { "Malformed ZIP archive: $name is damaged" }
                         out.write(buf, 0, r)
                     }
                     require(out.size().toLong() == length && inflater.remaining == 0) { "Malformed ZIP archive: $name is damaged" }
