@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.io
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /** Big projects open within what a phone gives an app, and only what is needed of an archive is unpacked. */
@@ -74,5 +75,27 @@ class ThreeMfMemoryTest {
             assertEquals(listOf("one.txt", "two.txt"), Zip.names(bad).toList())
             assertEquals(Zip.names(bad), Zip.read(bad).keys)
         }
+    }
+
+    private fun mesh(content: String) = ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to
+        """<model><resources><object id="1"><mesh>$content</mesh></object></resources><build><item objectid="1"/></build></model>""".encodeToByteArray()))).single().mesh
+
+    /** A mesh's numbers are packed as they are read, so what is wrong with them has to be noticed there. */
+    @Test fun aMeshWithWrongOrMissingNumbersIsRefusedAndAnEmptyOneIsEmpty() {
+        val points = """<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"></vertex><vertex z="0" note="kept by nobody" y="1" x='0'/></vertices>"""
+        assertEquals(1, mesh("""$points<triangles><triangle v1="0" v2="1" v3="2"/></triangles>""").triangleCount)
+        assertEquals(3, mesh(points).vertexCount)
+        assertEquals(0, mesh("").vertexCount)
+        assertEquals(0, mesh("<note>neither</note>").vertexCount)
+        fun refused(content: String) = assertFailsWith<IllegalArgumentException>(content) { mesh(content) }.message.orEmpty()
+        for (x in listOf("", "one", "NaN", "Infinity")) assertTrue("vertex x coordinate" in refused(points.replace("""x="1"""", """x="$x"""")), x)
+        assertTrue("vertex y coordinate" in refused(points.replace("""y="1"""", "")))
+        for (v in listOf("", "1.5", "99999999999")) assertTrue("Invalid 3MF triangle index" in refused("""$points<triangles><triangle v1="0" v2="$v" v3="2"/></triangles>"""), v)
+        for (v in listOf("3", "-1")) assertTrue("out of range" in refused("""$points<triangles><triangle v1="0" v2="1" v3="$v"/></triangles>"""), v)
+        assertTrue("out of range" in refused("""<triangles><triangle v1="0" v2="0" v3="0"/></triangles>"""))
+        // A file that stops half way says so too, wherever it stops.
+        val whole = """<model><resources><object id="1"><mesh>$points</mesh></object></resources><build><item objectid="1"/></build></model>"""
+        for (n in whole.indices) runCatching { ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to whole.take(n).encodeToByteArray()))) }
+            .onFailure { assertTrue(it is IllegalArgumentException, "cut at $n: $it") }
     }
 }
