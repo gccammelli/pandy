@@ -4,8 +4,10 @@ import io.github.gccammelli.pandy.studio.Platform
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 
 class RecentsTest {
     private class Keeping(val files: MutableMap<String, ByteArray> = mutableMapOf(), var full: Boolean = false) : Platform by StudioTestHost() {
@@ -78,6 +80,20 @@ class RecentsTest {
         phone.files.remove(recents.files.first { it.name == "a.stl" }.id)
         assertNull(recents.read(recents.files.first { it.name == "a.stl" }))
         assertEquals(listOf("b.stl"), recents.files.map { it.name })
+    }
+
+    @Test fun aCopyThatCannotBeReadNowStaysInTheList() {
+        val phone = Keeping(); var fails = false
+        val host = object : Platform by phone {
+            override fun readFile(id: String) = if (fails) throw OutOfMemoryError("too big") else phone.readFile(id)
+            override fun deleteFile(id: String) = fail("$id was deleted")
+        }
+        val recents = Recents(host) { 5 }
+        recents.remember("big.3mf", byteArrayOf(1)); fails = true
+        assertFailsWith<OutOfMemoryError> { recents.read(recents.files.single()) }
+        assertEquals(listOf("big.3mf"), recents.files.map { it.name })
+        fails = false
+        assertContentEquals(byteArrayOf(1), recents.read(recents.files.single()))
     }
 
     @Test fun agesAndSizesReadPlainly() {

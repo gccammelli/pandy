@@ -30,6 +30,8 @@ object LayerFiles {
     const val PROFILE = "Metadata/layer_heights_profile.txt"
     const val RANGES = "Metadata/layer_config_ranges.xml"
     const val PANDY = "Metadata/pandy_layer_heights.json"
+    /** Whether an entry is one of the files [read] takes layer heights from. */
+    fun isLayerFile(name: String) = listOf(PROFILE, RANGES, PANDY).any { it.equals(name, ignoreCase = true) }
     private val json = Json { ignoreUnknownKeys = true }
 
     fun write(objects: List<SceneObject>, profiles: List<List<Double>?>): List<Pair<String, ByteArray>> {
