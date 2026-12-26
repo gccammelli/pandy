@@ -156,14 +156,18 @@ class SequenceGcodeTest {
     @Test fun anyOtherG380IsRefusedOnTheP3CToo() {
         val print = finished("Bambu Lab P3C")
         for (g in listOf(
-            "G380 S2 Z19 F900", "G380 S2 Z0", "G380 S2 Z-5", // down
-            "G380 S2 Z20.4", // nowhere
-            "G91\nG380 S2 Z30 F1200", "G91\nG380 S2 Z-12 F1200", // relative
-            "G380 S3 Z30 F900", "G380 Z30 F900", // not S2
-            "G380 S2 F900", "G380 S2 Z F900", "G380 S2 Zx", "G380", // no height
-            "G380 S2 X10 Z30", "G380 S2 Y10 Z30", "G380 S2 Z30 E1", // more than Z
-            "M622 J1\nG380 S2 Z30\nM623", // may be skipped
+            "G380 S2 Z19 F900 P15000", "G380 S2 Z0 F900 P15000", "G380 S2 Z-5 F900 P15000", // down
+            "G380 S2 Z20.4 F900 P15000", // nowhere
+            "G91\nG380 S2 Z30 F900 P15000", "G91\nG380 S2 Z-12 F1200", // relative
+            "M622 J1\nG380 S2 Z30 F900 P15000\nM623", // may be skipped
+            // Not in Bambu Studio's exact form.
+            "G380", "G380 S3 Z30 F900 P15000", "G380 Z30 F900 P15000", "G380 S2 F900 P15000", "G380 S2 Z F900 P15000",
+            "G380 S2 Z30", "G380 S2 Z30 F1200 P15000", "G380 S2 Z30 F900 P1", "G380 S2 X10 Z30 F900 P15000", "G380 S2 Z30 F900 P15000 E1",
+            "G380 S2 Z5 Z30 F900 P15000", "G380 S2 Z3e1 F900 P15000", "G380 S2 Z0x1Ep0 F900 P15000", "G380 S2 Z+30 F900 P15000",
+            "G380 S2 Z30 F900 P15000*71", "G380 S2 Z30 F900 P15000*71 Z0", "N5 G380 S2 Z30 F900 P15000",
         )) assertTrue(problems(print + g + "\n").any { "G380 drives the nozzle down to the bed" in it }, g)
+        // A comment after it, or a line end from Windows, changes nothing.
+        for (g in listOf("  G380 S2 Z30.25 F900 P15000 ; away", "G380 S2 Z30 F900 P15000\r")) assertEquals(emptyList(), problems(print + g + "\n"), g)
         // With the nozzle below the top of the print, even upwards.
         val base = Plates.slice(listOf(Plates.box("a", 20.0, 20.0, 10.0, 10.0, 20.0), Plates.box("b", 30.0 + 120, 20.0, 10.0, 10.0, 10.0))).replace("Bambu Lab X1 Carbon", "Bambu Lab P3C")
         val at = base.indexOf("E0.5\n", base.indexOf("unique label id: 11")) + 5
@@ -172,6 +176,23 @@ class SequenceGcodeTest {
         assertTrue(problems(print + "G380 S2 Z155 F900 P15000\nG91\nG1 Z-10\n").single().contains("the head's position is not known"))
         assertTrue(problems(print + "G380 S2 Z155 F900 P15000\nG1 X100 Z5\n").single().contains("the head's position is not known"))
         assertTrue(problems(print + "G380 S2 Z155 F900 P15000\nG28\n").single().contains("G28 drives the nozzle down"))
+    }
+
+    @Test fun nothingIsLaidAfterTheP3CsG380UntilAMoveNamesTheHeight() {
+        val print = finished("Bambu Lab P3C"); val away = "G380 S2 Z60 F900 P15000\n"
+        fun laid(g: String) = problems(print + g).any { "material is laid after a G380" in it }
+        // A column grown on by G380 steps, recorded no taller than it was, and then a pass across it.
+        val grown = (21..40).joinToString("") { "G380 S2 Z$it F900 P15000\nG1 X20.5 Y20 E0.1\nG1 X20 Y20 E0.1\n" }
+        assertTrue(laid(grown + "G1 X100 Y20 Z20.6\nG1 X10 Y20\n"))
+        assertTrue(laid(away + "G1 X30 Y20 E1\n"))
+        assertTrue(laid(away + "G1 X30 Y20 Z61 E1\n")) // the height it starts from is not known
+        assertTrue(laid(away + "G91\nG1 Z1\nG90\nG1 X30 Y20 E1\n")) // nor by how much it moved on
+        assertTrue(laid(away + "M622 J1\nG1 Z61\nM623\nG1 X30 Y20 E1\n")) // that move may be skipped
+        // Drawing filament back is no material, and once a move names the height it is known again.
+        assertEquals(emptyList(), problems(print + away + "G1 E-0.8 F1800\n"))
+        assertEquals(emptyList(), problems(print + away + "G1 X30 Y20 Z61\nG1 X31 Y20 E1\n"))
+        // What is laid then counts at its own height.
+        assertTrue(problems(print + away + "G1 X30 Y20 Z61\nG1 X31 Y20 E1\nG1 X100 Y20\nG1 Z20.6\nG1 X10 Y20\n").isNotEmpty())
     }
 
     @Test fun whatPandyCannotFollowIsRefused() {

@@ -76,6 +76,8 @@ object SequenceGcode {
      * stops when it meets something; everywhere else it is part of the start sequence, where it also goes down.
      */
     private const val G380_AWAY = "Bambu Lab P3C"
+    /** That move exactly as Bambu Studio writes it; the group is the height. */
+    private val AWAY = Regex("""\s*G380 S2 Z(\d+(?:\.\d+)?) F900 P15000\s*""")
 
     private class Bucket(val label: String) {
         private val layers = HashMap<Long, MutableList<P2>>()
@@ -190,6 +192,10 @@ object SequenceGcode {
         /** Whether a marker of the print's start was seen. */
         var started = false; private set
         private var lineNo = 0
+        /** The height in this line, if it is a G380 in the P3C's own form ([AWAY]). */
+        private var awayTo: Double? = null
+        /** After such a G380, which may stop early, until a move names a height: material laid there has no known top. */
+        private var heightLost = false
 
         fun bucket(l: String) = buckets.getOrPut(l) { if (l != START) order.add(l); Bucket(l) }
 
@@ -259,6 +265,7 @@ object SequenceGcode {
                 while (i < code && !t[i].isWhitespace()) i++
                 if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
             }
+            awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
         }
 
@@ -313,7 +320,7 @@ object SequenceGcode {
                     anywhere(cmd); if (a.containsKey('X')) kx = false; if (a.containsKey('Y')) ky = false
                 }
                 // It may stop anywhere on its way, so the head counts as no higher than before, and as lost.
-                cmd == "G380" && printing && awayFromPrint(a) -> { kx = false; ky = false; kz = false }
+                cmd == "G380" && printing && awayFromPrint() -> { kx = false; ky = false; kz = false; heightLost = true }
                 cmd in TO_BED -> {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
@@ -331,14 +338,13 @@ object SequenceGcode {
         }
 
         /**
-         * Whether a G380 is the P3C's own "G380 S2 Z… F… P…" at the end of a print, which takes the plate further from
-         * the nozzle: in absolute coordinates, to a height above where the nozzle is, which is already above all that
-         * is printed. Anything else about it (another printer, S, axis or mode, a block that may be skipped) is refused.
+         * Whether a G380 is the P3C's own at the end of a print, which takes the plate further from the nozzle: written
+         * as Bambu Studio writes it, in absolute coordinates, to a height above where the nozzle is, which is already
+         * above all that is printed. Any other (another printer or form, a block that may be skipped) is refused.
          */
-        fun awayFromPrint(a: Map<Char, Double>): Boolean {
-            val target = a['Z'] ?: return false
-            return s.model == G380_AWAY && absolute && depth == 0 && a['S'] == 2.0 && a.keys.all { it in "SZFP" } &&
-                target.isFinite() && target > z && top <= z + LEVEL
+        fun awayFromPrint(): Boolean {
+            val target = awayTo ?: return false
+            return s.model == G380_AWAY && absolute && depth == 0 && target > z && top <= z + LEVEL
         }
 
         /** A move from a position Pandy lost track of (after homing or an unknown command), at height [zLow] or above. */
@@ -367,6 +373,11 @@ object SequenceGcode {
                 else if (arc != 0 && a.containsKey('R')) radiusArc(nx, ny, a['R'] ?: Double.NaN, arc)
                 else listOf(P2(x, y), P2(nx, ny))
             if (depth > 0) { if (nx != x || ny != y) blockXY = true; if (nz != z) blockZ = true; if (ev != null) blockE = true }
+            if (heightLost) {
+                if (extruding) report("height", "", "material is laid after a G380, from a height Pandy does not know.")
+                // Not by a move in a block that may be skipped.
+                if (absolute && depth == 0 && a['Z']?.isFinite() == true) heightLost = false
+            }
             val known = kx && ky && kz
             if (!known) {
                 // Where the head is not known, the move's path is not either: it may cross the plate anywhere, so
