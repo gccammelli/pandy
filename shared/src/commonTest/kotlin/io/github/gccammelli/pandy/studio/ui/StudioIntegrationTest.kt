@@ -117,6 +117,39 @@ class StudioIntegrationTest {
         assertEquals("model.stl", sharedModelName("model", byteArrayOf()))
     }
 
+    @Test fun aFileTooBigForThePhoneSaysSoInPlainWords() {
+        assertEquals("Couldn't open big.3mf: it needs more memory than this phone gives Pandy.", openFailure("big.3mf", OutOfMemoryError("thrown while trying to throw an exception")))
+        assertEquals("Couldn't open big.3mf: no such file", openFailure("big.3mf", IllegalArgumentException("no such file")))
+        assertEquals("Couldn't open the file: it needs more memory than this phone gives Pandy.", openFailure(null, OutOfMemoryError()))
+    }
+
+    /** Reading a file can run out of memory before Studio sees any of it: in the picker, or with a kept copy. */
+    @Test fun aFileTooBigToReadChangesNothingAndSaysSo() = runBlocking {
+        var failure: Throwable = OutOfMemoryError("too big")
+        val host = object : io.github.gccammelli.pandy.studio.Platform by StudioTestHost() {
+            override suspend fun pickModels(): List<Pair<String, ByteArray>> = throw failure
+            override fun saveFile(id: String, bytes: ByteArray) = true
+            override fun readFile(id: String): ByteArray? = throw failure
+            override fun deleteFile(id: String) { error("$id was deleted") }
+        }
+        val s = Studio(host, this).also { it.load().join() }; val nav = StudioNav()
+        s.addFile("cube.stl", stl)
+        val picked = "Couldn't open the file: it needs more memory than this phone gives Pandy."
+        assertFalse(pickModels(host, s)); assertEquals(picked, StudioSession.notice); StudioSession.notice = null
+        openProject(host, s, nav); assertEquals(picked, StudioSession.notice)
+        val recents = Recents(host) { 5 }.also { StudioSession.recents = it }
+        recents.remember("big.3mf", byteArrayOf(1))
+        openRecent(s, nav, recents.files.single())
+        assertEquals("Couldn't open big.3mf: it needs more memory than this phone gives Pandy.", StudioSession.notice)
+        assertEquals(listOf("big.3mf"), recents.files.map { it.name })
+        assertEquals(listOf("cube"), s.scene.allObjects.map { it.name }); assertEquals(StudioScreen.Home, nav.current)
+        // Any other failure keeps its own words.
+        failure = ApiException("Couldn't read big.3mf.")
+        openProject(host, s, nav); assertEquals("Couldn't read big.3mf.", StudioSession.notice)
+        openRecent(s, nav, recents.files.single()); assertEquals("Couldn't open big.3mf: Couldn't read big.3mf.", StudioSession.notice)
+        StudioSession.reset()
+    }
+
     @Test fun waitingFilesGoOnThePlateOnceTheProfilesAreLoaded() {
         StudioSession.open("cube.stl", stl)
         StudioSession.open("broken.stl", byteArrayOf(1, 2, 3))

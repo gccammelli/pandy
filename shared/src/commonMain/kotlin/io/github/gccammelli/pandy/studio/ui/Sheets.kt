@@ -226,7 +226,7 @@ fun SearchField(value: String, hint: String, onChange: (String) -> Unit) =
 @Composable
 fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) {
     val def = studio.schema?.get(key)
-    val current = studio.value(key)
+    val current = studio.value(key) ?: studio.unchanged(key)
     val title = def?.label ?: key
     when {
         def?.isEnum == true -> Sheet(onDismiss, title, confirm = null) {
@@ -240,13 +240,16 @@ fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) {
         }
         def?.isBool == true -> Sheet(onDismiss, title, confirm = null) {
             def.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(8.dp) }
-            ToggleRow(title, current?.first == "1") { studio.set(key, withValue(current, if (it) "1" else "0")) }
+            // Without the engine's default there is no state a switch could show.
+            if (current == null) listOf("1" to "On", "0" to "Off").forEach { (v, label) -> Radio(false, label) { studio.set(key, Setting.One(v)); onDismiss() } }
+            else ToggleRow(title, current.first == "1") { studio.set(key, withValue(current, if (it) "1" else "0")) }
             ResetRow(studio, key, onDismiss)
         }
         else -> {
             var text by remember { mutableStateOf(current?.first ?: "") }
             val error = validate(def, text)
-            Sheet(onDismiss, title, confirm = "Apply", confirmEnabled = error == null, onConfirm = { studio.set(key, withValue(current, text.trim())); onDismiss() }) {
+            val untouched = text.isEmpty() && current == null // the engine's default, which isn't known
+            Sheet(onDismiss, title, confirm = "Apply", confirmEnabled = error == null && !untouched, onConfirm = { studio.set(key, withValue(current, text.trim())); onDismiss() }) {
                 def?.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(10.dp) }
                 Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp)).background(C.Fill).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(text, { text = it }, singleLine = true, textStyle = TextStyle(fontSize = 18.sp, color = C.Text), cursorBrush = SolidColor(C.Accent),
@@ -254,8 +257,9 @@ fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) {
                     def?.sidetext?.let { T(it, 15.sp, C.Sub) }
                 }
                 Gap(6.dp)
-                T(error ?: listOfNotNull(def?.min?.let { "Min ${it.trimNum()}" }, def?.max?.takeIf { it < 1e5 }?.let { "Max ${it.trimNum()}" },
-                    studio.process?.get(key)?.first?.let { "Preset: $it" }).joinToString(" · "), 12.sp, if (error != null) C.Red else C.Sub)
+                T(error?.takeIf { !untouched } ?: listOfNotNull(def?.min?.let { "Min ${it.trimNum()}" }, def?.max?.takeIf { it < 1e5 }?.let { "Max ${it.trimNum()}" },
+                    studio.process?.get(key)?.first?.let { "Preset: $it" } ?: "Default: ${studio.unchanged(key)?.first ?: "the slicer's own"}")
+                    .joinToString(" · "), 12.sp, if (error != null && !untouched) C.Red else C.Sub)
                 ResetRow(studio, key, onDismiss)
             }
         }
@@ -284,7 +288,7 @@ fun validate(def: io.github.gccammelli.pandy.studio.slicer.OptionDef?, text: Str
 private fun ResetRow(studio: Studio, key: String, onDismiss: () -> Unit) {
     if (key in studio.overrides) {
         Gap(8.dp)
-        T("Reset to the preset's value", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { studio.reset(key); onDismiss() }.padding(vertical = 10.dp))
+        T(if (studio.process?.get(key) != null) "Reset to the preset's value" else "Reset to the default", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { studio.reset(key); onDismiss() }.padding(vertical = 10.dp))
     }
     Gap(12.dp)
 }

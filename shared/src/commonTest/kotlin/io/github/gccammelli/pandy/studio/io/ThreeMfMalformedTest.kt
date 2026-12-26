@@ -76,6 +76,20 @@ class ThreeMfMalformedTest {
         assertTrue("Invalid 3MF vertex z" in withMesh("""<mesh><vertices><vertex x="0" y="0"/></vertices></mesh>"""))
     }
 
+    @Test fun theFirstBadNumberOfAMeshIsReportedAndOnlyWhenItsObjectIsUsed() {
+        val bad = """<object id="2"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="oops" z="?"/></vertices></mesh></object>"""
+        assertEquals(1, ThreeMf.read(archive(model("""<object id="1">$tri</object>$bad"""))).single().mesh.triangleCount)
+        assertTrue("Invalid 3MF vertex y" in fails(model(bad, """<build><item objectid="2"/></build>""")))
+    }
+
+    @Test fun verticesAndTrianglesMayBePrefixedClosedSeparatelyAndHoldOtherElements() {
+        val mesh = """<m:mesh><m:vertices><m:vertex y='0' x='0' z='0' extra="7"></m:vertex><note/><m:vertex x="&#49;" y="0" z="0"><note><vertex x="9" y="9" z="9"/></note></m:vertex><m:vertex x="0" y="1" z="0" /></m:vertices>""" +
+            """<m:triangles><m:triangle v1="0" v2="1" v3="2" pid="4"><note/></m:triangle><m:triangle v1="2" v2="1" v3="0"/></m:triangles></m:mesh>"""
+        val loaded = ThreeMf.read(archive(model("""<object id="1">$mesh</object>"""))).single().mesh
+        assertEquals(listOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f), loaded.positions.toList())
+        assertEquals(listOf(0, 1, 2, 2, 1, 0), loaded.indices.toList())
+    }
+
     @Test fun anObjectWithoutAMeshIsEmpty() {
         assertEquals(0, ThreeMf.read(archive(model("""<object id="1" name="Mochi"/>"""))).single().mesh.triangleCount)
     }
