@@ -227,7 +227,7 @@ object StudioSession {
 
 /** Lets the user pick models and adds them to the plate being edited; a file that can't be opened is reported, the rest still open. */
 suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
-    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return false }
+    val files = picked(platform) ?: return false
     if (files.isEmpty()) return false
     StudioSession.notice = null
     return StudioSession.open { StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = false) }
@@ -238,7 +238,7 @@ suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
  * has opened (a closed picker or an unreadable file leaves it as it was). The plate is shown.
  */
 suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
-    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return }
+    val files = picked(platform) ?: return
     if (files.isEmpty()) return
     StudioSession.notice = null
     StudioSession.open { replaceProject(studio, nav, files) }
@@ -251,13 +251,31 @@ private suspend fun replaceProject(studio: Studio, nav: StudioNav, files: List<P
     StudioSession.showPlate(nav)
 }
 
-/** What the user is told about a file that didn't open. */
-internal fun openFailure(name: String, e: Throwable) =
-    "Couldn't open $name: " + if (isOutOfMemory(e)) "it needs more memory than this phone gives Pandy." else e.message ?: e.toString()
+/** What the user is told about a file that didn't open; [name]: null when it isn't known. */
+fun openFailure(name: String?, e: Throwable) =
+    "Couldn't open ${name ?: "the file"}: " + if (isOutOfMemory(e)) "it needs more memory than this phone gives Pandy." else e.message ?: e.toString()
 
-/** Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves the list. */
+/** The files the user picks; null when the picker fails, which is reported. */
+private suspend fun picked(platform: Platform): List<Pair<String, ByteArray>>? = try {
+    platform.pickModels()
+} catch (e: CancellationException) {
+    throw e // the screen that asked is gone: nothing failed
+} catch (e: Throwable) { // its own words, unless a file was too big to read
+    StudioSession.notice = if (isOutOfMemory(e)) openFailure(null, e) else e.message ?: e.toString(); null
+}
+
+/**
+ * Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves
+ * the list; one that can't be read now stays in it.
+ */
 suspend fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) = StudioSession.open {
-    val bytes = StudioSession.recents?.read(file)
+    val bytes = try {
+        StudioSession.recents?.read(file)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        StudioSession.notice = openFailure(file.name, e); return@open
+    }
     if (bytes == null) StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."
     else { StudioSession.notice = null; replaceProject(studio, nav, listOf(file.name to bytes)) }
 }

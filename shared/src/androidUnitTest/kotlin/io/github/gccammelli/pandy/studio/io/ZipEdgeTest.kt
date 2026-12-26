@@ -90,13 +90,13 @@ class ZipEdgeTest {
      * written, leaves it out or says the archive is malformed: never other content, and no other kind of failure.
      */
     @Test fun noDamageGetsPastTheReader() {
-        val texts = setOf("one", "three")
+        val written = mapOf("a.txt" to "one", "b.txt" to "three")
         val plain = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()))
         val stored = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()), deflate = false)
         for (good in listOf(plain, stored, zip64("a.txt" to "one", "b.txt" to "three"))) {
             fun check(what: String, bad: ByteArray) {
                 val read = runCatching { Zip.read(bad) }
-                read.onSuccess { assertTrue(it.values.all { data -> data.decodeToString() in texts }, "$what: $it") }
+                read.onSuccess { assertTrue(it.all { (name, data) -> written[name] == data.decodeToString() }, "$what: $it") }
                 read.onFailure { assertTrue(it is IllegalArgumentException, "$what: $it") }
             }
             for (n in good.indices) check("cut at $n", good.copyOf(n))
@@ -104,5 +104,29 @@ class ZipEdgeTest {
             for (at in 0..good.size - 4) for (v in listOf(0, 0xff)) check("4 bytes at $at = $v", good.copyOf().also { it.fill(v.toByte(), at, at + 4) })
             for (at in 0..good.size - 8) check("8 bytes at $at", good.copyOf().also { it.fill(-1, at, at + 7); it[at + 7] = 0x7f })
         }
+    }
+
+    /** Without a usable directory the entries are found one after the other; what is refused with one is refused then too. */
+    @Test fun anArchiveWithoutADirectoryKeepsTheRules() {
+        fun cut(file: ByteArray) = file.copyOf(file.size - 22)
+        val twice = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "two".encodeToByteArray()))
+        for (at in twice.indices) if (twice[at] == 'b'.code.toByte() && twice[at + 1] == '.'.code.toByte()) twice[at] = 'a'.code.toByte()
+        assertTrue("a.txt appears twice" in msg { Zip.read(twice) }); assertTrue("a.txt appears twice" in msg { Zip.read(cut(twice)) })
+        // 410 MB of zeros, written a megabyte at a time: the test must not need the room itself.
+        val bomb = java.io.ByteArrayOutputStream().also { out ->
+            java.util.zip.ZipOutputStream(out).use { zip -> val mb = ByteArray(1 shl 20); for (name in listOf("a", "b")) { zip.putNextEntry(java.util.zip.ZipEntry(name)); repeat(205) { zip.write(mb) } } }
+        }.toByteArray()
+        assertTrue("expands to more than" in msg { Zip.open(cut(bomb)) })
+        // Nothing in it, folders, and more entries than the plain end record can count.
+        assertEquals(0, Zip.read(byteArrayOf(0x50, 0x4b, 0x03, 0x04)).size)
+        assertEquals(setOf("folder/", "folder/a.txt"), Zip.names(cut(Zip.write(listOf("folder/" to ByteArray(0), "folder/a.txt" to byteArrayOf(1))))))
+        val many = Zip.write((0..0xffff).map { "$it" to byteArrayOf(it.toByte()) })
+        for (file in listOf(many, cut(many))) { val open = Zip.open(file); assertEquals(0x10000, open.names.size); assertContentEquals(byteArrayOf(-1), open.read("65535")); assertEquals(null, open.read("65536")) }
+    }
+
+    /** A compressed entry with nothing in it ends without giving a byte: that is not a damaged one. */
+    @Test fun anEmptyCompressedEntryIsReadAsEmpty() {
+        val file = Zip.write(listOf("empty.txt" to ByteArray(0), "a.txt" to "one".encodeToByteArray()))
+        for (archive in listOf(file, file.copyOf(file.size - 22))) assertEquals(mapOf("empty.txt" to "", "a.txt" to "one"), Zip.read(archive).mapValues { it.value.decodeToString() })
     }
 }

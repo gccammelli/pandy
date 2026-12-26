@@ -48,7 +48,7 @@ class Recents(private val platform: Platform, private val io: CoroutineContext =
         if (store(kept.take(MAX_FILES))) (same + kept.drop(MAX_FILES)).filter { it.id != id }.forEach { platform.deleteFile(it.id) }
     }
 
-    /** The kept copy, or null when it is gone (storage cleared): the entry then leaves the list. */
+    /** The kept copy, or null when it is gone (storage cleared): the entry then leaves the list. One that can't be read throws and stays. */
     suspend fun read(file: RecentFile): ByteArray? = withContext(io) { platform.readFile(file.id) } ?: null.also { platform.deleteFile(file.id); store(files - file) }
 
     companion object {

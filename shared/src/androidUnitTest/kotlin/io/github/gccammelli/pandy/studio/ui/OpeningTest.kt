@@ -201,4 +201,54 @@ class OpeningTest {
         val project = Zip.write(Zip.read(file).toList() + ("Metadata/project_settings.config" to "{}".encodeToByteArray()))
         assertFailsWith<CancellationException> { ModelFile.read("part.3mf", project) { throw CancellationException() } }
     }
+
+    /** An archive without a directory has to be gone through from its start, which takes long: that can be stopped too, and happens once. */
+    @Test fun goingThroughAnArchiveWithoutADirectoryCanBeStopped() {
+        val part = ThreeMf.writePlain(listOf(SceneObject("part", Shapes.box(10f, 10f, 10f), Mat4.identity())))
+        val file = Zip.write(Zip.read(part).toList() + listOf("filler.bin" to ByteArray(20 shl 20), "Metadata/project_settings.config" to "{}".encodeToByteArray())).let { it.copyOf(it.size - 22) }
+        var steps = 0
+        assertIs<ModelFile.Project>(ModelFile.read("part.3mf", file) { steps++ })
+        assertTrue(steps in 320..600, "$steps steps") // 20 MB, 64 KB at a time
+        for (stopAt in listOf(1, 200)) {
+            steps = 0
+            assertFailsWith<CancellationException> { ModelFile.read("part.3mf", file) { if (++steps == stopAt) throw CancellationException() } }
+            assertEquals(stopAt, steps)
+            steps = 0
+            assertFailsWith<CancellationException> { ThreeMf.read(file, onStep = { if (++steps == stopAt) throw CancellationException() }) }
+        }
+    }
+
+    @Test fun readingStopsBetweenTheObjectsOfAProject() {
+        val file = ThreeMf.writePlain(List(5) { SceneObject("part$it", Shapes.box(10f, 10f, 10f), Mat4.identity()) })
+        var steps = 0; ModelFile.read("part.3mf", file) { steps++ }
+        assertTrue(steps >= 6, "$steps steps") // the document, then each object
+        for (stopAt in 1..steps) { var n = 0; assertFailsWith<CancellationException> { ModelFile.read("part.3mf", file) { if (++n == stopAt) throw CancellationException() } } }
+    }
+
+    @Test fun cancelWhileARecentCopyIsReadIsNoFailure() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        var asked = 0
+        val phone = object : Platform by host { override fun readFile(id: String): ByteArray? { asked++; return if (id == "index.json") null else cube }; override fun deleteFile(id: String) = error("$id was deleted") }
+        val screen = mainScope()
+        compose.runOnIdle { StudioSession.recents = Recents(phone, gate); asked = 0; screen.launch { openRecent(studio, nav, RecentFile("1-a", "a.stl", 1, 3)) } }
+        compose.runOnIdle { StudioSession.cancelOpening() }
+        gate.step()
+        compose.waitForIdle(); org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+        compose.runOnIdle { assertNull(StudioSession.notice); assertNull(StudioSession.opening); assertEquals(listOf("old"), names()); assertEquals(StudioScreen.Home, nav.current) }
+        // The next one opens as usual.
+        compose.runOnIdle { mainScope().launch { openRecent(studio, nav, RecentFile("1-a", "a.stl", 1, 3)) } }
+        gate.step(); compose.waitForMain { StudioSession.opening == "a.stl" }
+        gate.step(); compose.waitForMain { names() == listOf("a") }
+        assertEquals(1, asked)
+    }
+
+    @Test fun leavingWhileThePickerIsOpenIsNoFailure() {
+        val phone = object : Platform by host { override suspend fun pickModels(): List<Pair<String, ByteArray>> = kotlinx.coroutines.awaitCancellation() }
+        for (pick in listOf<suspend () -> Unit>({ openProject(phone, studio, nav) }, { addToProject(phone, studio, nav) })) {
+            val screen = mainScope()
+            compose.runOnIdle { screen.launch { pick() } }
+            compose.runOnIdle { screen.cancel() }
+            compose.runOnIdle { assertNull(StudioSession.notice) }
+        }
+    }
 }
