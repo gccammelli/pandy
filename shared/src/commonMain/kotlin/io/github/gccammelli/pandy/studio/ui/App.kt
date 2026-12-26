@@ -184,8 +184,11 @@ object StudioSession {
     /** Runs [work], which gets hold of file [name] and opens it: the screen is locked from the start, not only once there is something to read. */
     internal suspend fun <T> opening(name: String, work: suspend () -> T): T { opening = name; return try { work() } finally { opening = null } }
 
-    /** Stops opening files: the one being read and those after it change nothing. */
-    fun cancelOpening() = openings.coroutineContext.cancelChildren()
+    /**
+     * Stops opening files: the one being read and those after it change nothing, and those from other apps that wait for
+     * it ([pending]) are dropped, so none opens by itself afterwards. A file that arrives later opens as usual.
+     */
+    fun cancelOpening() { pending.clear(); pendingPlates.clear(); openings.coroutineContext.cancelChildren() }
 
     /** The plate, with the tab's first screen behind it, wherever in the tab the user was. */
     fun showPlate(nav: StudioNav) {
@@ -195,28 +198,35 @@ object StudioSession {
     /**
      * Puts files (name, content, the plate to edit of a project) in the editor: as a new project with [replace], where
      * the first file that opens takes the place of what was there and the others join it, else added to the project
-     * that is open. Each is read off the main thread ([opening] meanwhile). One that can't be opened is reported and
-     * changes nothing; true when any opened. Call it through [open] or [offer], so files open one at a time.
+     * that is open. All are read first, off the main thread ([opening] says which), and then go in the editor together:
+     * cancelled before that, nothing has changed. One that can't be opened is reported and left out; true when any
+     * opened. Call it through [open] or [offer], so files open one at a time.
      */
     internal suspend fun put(s: Studio, files: List<Triple<String, ByteArray, Int>>, replace: Boolean): Boolean {
-        var opened = false
+        val read = ArrayDeque<Pair<Triple<String, ByteArray, Int>, ModelFile>>()
+        val opened = mutableListOf<Triple<String, ByteArray, Int>>()
         try {
-            files.forEach { (name, bytes, plate) ->
+            files.forEach { file ->
+                val (name, bytes) = file
                 opening = name
                 try {
-                    val file = withContext(reading) { ModelFile.read(name, bytes) { ensureActive() } }
-                    s.addFile(file, plate, replace && !opened); opened = true
+                    read += file to withContext(reading) { ModelFile.read(name, bytes) { ensureActive() } }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) { // also running out of memory, which only says that this file is too big
-                    notice = openFailure(name, e); return@forEach
+                    notice = openFailure(name, e)
                 }
-                keep(name, bytes)
+            }
+            // From here to the end nothing waits, so no Cancel comes in between. What is in the editor is let go of here.
+            while (read.isNotEmpty()) {
+                val (file, content) = read.removeFirst()
+                try { s.addFile(content, file.third, replace && opened.isEmpty()); opened += file } catch (e: Throwable) { notice = openFailure(file.first, e) }
             }
         } finally {
             opening = null
         }
-        return opened
+        opened.forEach { (name, bytes) -> keep(name, bytes) }
+        return opened.isNotEmpty()
     }
 
     /**

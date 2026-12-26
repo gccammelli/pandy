@@ -28,6 +28,7 @@ import io.github.gccammelli.pandy.studio.slicer.EngineInfo
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.ui.AppTheme
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Before
@@ -405,7 +406,9 @@ class StudioScreensTest {
         picked += "stand.stl" to Stl.writeBinary(Shapes.box(10f, 10f, 10f))
         text("Open a file").performClick()
         compose.waitForMain { n.current == StudioScreen.Plate }
-        compose.runOnIdle { n.back(); clock += 86_400_000; runBlocking { recents.remember("clip.stl", Stl.writeBinary(Shapes.box(5f, 5f, 5f))) } }
+        // Not blocking the main thread: the copy of the first file may need it to finish, and goes first.
+        val copied = compose.runOnIdle { n.back(); clock += 86_400_000; mainScope().launch { recents.remember("clip.stl", Stl.writeBinary(Shapes.box(5f, 5f, 5f))) } }
+        compose.waitForMain { copied.isCompleted }
         text("Recently opened").assertExists(); text("stand.stl").assertExists(); text("clip.stl").assertExists()
         // A project is open: a recent file takes its place only after the user agrees.
         text("clip.stl").performClick()

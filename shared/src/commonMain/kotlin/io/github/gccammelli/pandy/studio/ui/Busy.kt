@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,13 +41,13 @@ internal fun BusyCard(title: String, detail: String, modifier: Modifier = Modifi
 /** How long a file may take to open before the screen says so: most open sooner, and a card that only flashes is noise. */
 private const val OPENING_SHOWS_AFTER = 300L
 
-/** [content], locked while the file [name] is being opened (null: none is), with a card over it when that takes a moment. */
+/** [content], locked and its sheets closed while the file [name] is being opened (null: none is), with a card over it when that takes a moment. */
 @Composable
 internal fun OpeningOverlay(name: String?, onCancel: () -> Unit, content: @Composable () -> Unit) {
     var slow by remember { mutableStateOf(false) }
     LaunchedEffect(name != null) { slow = false; if (name != null) { delay(OPENING_SHOWS_AFTER); slow = true } }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().locked(name != null, dimmed = slow)) { content() }
+        Box(Modifier.fillMaxSize().locked(name != null, dimmed = slow)) { CompositionLocalProvider(LocalScreenLocked provides (name != null), content = content) }
         if (name != null && slow) Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
             BusyCard("Opening", name, onCancel = onCancel) { CircularProgressIndicator(Modifier.size(28.dp), color = C.Accent, strokeWidth = 3.dp) }
         }

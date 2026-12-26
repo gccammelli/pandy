@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import io.github.gccammelli.pandy.MainThreadStateRule
 import io.github.gccammelli.pandy.PlatformUi
 import io.github.gccammelli.pandy.studio.LocalPlatform
@@ -368,5 +369,75 @@ class OpeningTest {
             gate.step(); compose.waitForMain { StudioSession.notice != null }
             compose.runOnIdle { assertTrue(notice in StudioSession.notice!!); assertNull(StudioSession.opening) }
         }
+    }
+
+    @Test fun cancelAlsoDropsTheFilesThatWait() {
+        compose.runOnIdle { StudioSession.start(host, null, mainScope()) }
+        compose.waitForMain { StudioSession.studio!!.library != null }
+        compose.runOnIdle { StudioSession.open("first.stl", cube); StudioSession.takePending(); StudioSession.open("waits.stl", cube, plate = 2); StudioSession.takePending(); StudioSession.cancelOpening() }
+        gate.step(); compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { StudioSession.takePending(); assertNull(StudioSession.opening); assertNull(StudioSession.asking); assertTrue(names(StudioSession.studio!!).isEmpty()) }
+        // One that arrives after that opens as usual.
+        compose.runOnIdle { StudioSession.open("later.stl", cube); StudioSession.takePending(); assertEquals("later.stl", StudioSession.opening) }
+        gate.step(); compose.waitForMain { names(StudioSession.studio!!) == listOf("later") }
+    }
+
+    /** Several files go in the editor together: cancelled while a later one is read, the ones before it haven't changed anything. */
+    @Test fun cancelDuringALaterFileLeavesEverythingAsItWas() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        val copying = Gate(); val recents = compose.runOnIdle { Recents(host, copying).also { StudioSession.recents = it } }
+        compose.runOnIdle { offer("asked.stl") }
+        val question = StudioSession.asking; assertTrue(question != null)
+        picked = listOf("one.stl" to cube, "two.stl" to cube)
+        for (pick in listOf<suspend () -> Unit>({ openProject(host, studio, nav) }, { addToProject(host, studio, nav) })) {
+            compose.runOnIdle { mainScope().launch { pick() } }
+            gate.step(); compose.waitForMain { StudioSession.opening == "two.stl" }
+            compose.runOnIdle { assertEquals(listOf("old"), names()); StudioSession.cancelOpening() }
+            gate.step(); compose.waitForMain { StudioSession.opening == null }
+            compose.runOnIdle {
+                assertEquals(listOf("old"), names()); assertEquals(StudioScreen.Home, nav.current); assertNull(StudioSession.notice)
+                assertTrue(StudioSession.asking === question); assertTrue(recents.files.isEmpty()); assertTrue(!copying.waits())
+            }
+        }
+        // Not cancelled, the first replaces the project, the second joins it, and both are kept.
+        compose.runOnIdle { mainScope().launch { openProject(host, studio, nav) } }
+        gate.step(); compose.waitForMain { StudioSession.opening == "two.stl" }
+        gate.step(); compose.waitForMain { names() == listOf("one", "two") }
+        compose.runOnIdle { assertNull(StudioSession.asking); assertEquals(StudioScreen.Plate, nav.current) }
+        copying.step(); compose.waitForMain { recents.files.size == 1 }; copying.step(); compose.waitForMain { recents.files.size == 2 }
+    }
+
+    /** A sheet is a window above the whole screen, the card with Cancel included. */
+    @Test fun anOpenSheetMakesRoomForTheCard() {
+        show { Home(studio, nav) }
+        text("Slicing engine").performScrollTo().performClick(); text("About this engine").assertExists()
+        compose.runOnIdle { offer("big.stl") }
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(1000)
+        text("About this engine").assertDoesNotExist(); text("Opening").assertExists()
+        text("Cancel").performClick(); gate.step()
+        compose.waitForMain { StudioSession.opening == null }
+        compose.waitForIdle(); assertTrue(names().isEmpty())
+        // It doesn't come back by itself, and opens again as usual.
+        text("About this engine").assertDoesNotExist()
+        text("Slicing engine").performScrollTo().performClick(); text("About this engine").assertExists()
+    }
+
+    /** The question what a file does to the project is outside the locked screens: opening another file doesn't answer it. */
+    @Test fun anOpeningDoesNotAnswerTheQuestion() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        compose.setContent {
+            CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme {
+                OpeningOverlay(StudioSession.opening, StudioSession::cancelOpening) { Home(studio, nav) }
+                OpenChoiceSheet(studio)
+            } }
+        }
+        compose.runOnIdle { offer("asked.stl") }
+        compose.waitForIdle(); text("Replace the project").assertExists()
+        picked = listOf("other.stl" to cube)
+        compose.runOnIdle { mainScope().launch { addToProject(host, studio, nav) } }
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(1000)
+        text("Replace the project").assertExists()
+        gate.step(); compose.waitForMain { names() == listOf("old", "other") }
+        compose.runOnIdle { assertTrue(StudioSession.asking != null) }
     }
 }
