@@ -73,7 +73,7 @@ object ThreeMf {
         // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
         fun parse(entry:String):Model = parseModel(zip { Zip.read(bytes) { it==entry } }.getValue(entry).decodeToString())
         val rootModel=parse(primary)
-        val docs=hashMapOf(ROOT to rootModel)
+        val docs=hashMapOf(primary to rootModel)
         fun document(path:String):Model? = docs[path] ?: if(path in names) parse(path).also { docs[path]=it } else null
         val result=ArrayList<Pair<Pair<String,Int>,SceneObject>>();val builds=rootModel.root.child("build")?.children.orEmpty().filter { it.name.local()=="item" }
         var number=1; val seen=HashMap<String,Int>()

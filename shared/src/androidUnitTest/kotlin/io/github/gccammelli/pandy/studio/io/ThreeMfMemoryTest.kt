@@ -69,12 +69,23 @@ class ThreeMfMemoryTest {
         val file = Zip.write(listOf("one.txt" to "one".encodeToByteArray(), "two.txt" to "two".encodeToByteArray()))
         val directory = file.indices.first { file.copyOfRange(it, it + 4).contentEquals(byteArrayOf(0x50, 0x4b, 1, 2)) }
         val second = directory + 46 + 7
-        file[directory + 46] = 'X'.code.toByte() // the directory's first name isn't the entry's own
         for (spoil in listOf(second + 8 to 1, second + 10 to 99)) { // encrypted; an unknown compression
             val bad = file.copyOf().also { it[spoil.first] = spoil.second.toByte() }
             assertEquals(listOf("one.txt", "two.txt"), Zip.names(bad).toList())
             assertEquals(Zip.names(bad), Zip.read(bad).keys)
+            // Each entry is asked for once, by the reader that finds it.
+            val asked = ArrayList<String>(); Zip.read(bad) { asked += it; true }
+            assertEquals(listOf("one.txt", "two.txt"), asked)
         }
+        val renamed = file.copyOf().also { it[directory + 46] = 'X'.code.toByte() } // not the name the entry itself has
+        assertTrue("Xne.txt is damaged" in assertFailsWith<IllegalArgumentException> { Zip.names(renamed) }.message!!)
+    }
+
+    @Test fun aMissingPartIsNotFilledFromTheOnlyModelThereIs() {
+        val model = """<model xmlns:p="x"><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices></mesh></object>
+            <object id="2"><components><component p:path="/3D/3dmodel.model" objectid="1"/></components></object></resources><build><item objectid="2"/></build></model>""".encodeToByteArray()
+        assertTrue("component model not found" in assertFailsWith<IllegalArgumentException> { ThreeMf.read(Zip.write(listOf("other/part.model" to model))) }.message!!)
+        assertEquals(1, ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to model))).single().mesh.vertexCount)
     }
 
     private fun mesh(content: String) = ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to

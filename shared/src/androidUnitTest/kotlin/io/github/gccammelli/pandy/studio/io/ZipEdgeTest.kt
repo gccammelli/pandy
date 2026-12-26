@@ -90,13 +90,13 @@ class ZipEdgeTest {
      * written, leaves it out or says the archive is malformed: never other content, and no other kind of failure.
      */
     @Test fun noDamageGetsPastTheReader() {
-        val texts = setOf("one", "three")
+        val written = mapOf("a.txt" to "one", "b.txt" to "three")
         val plain = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()))
         val stored = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "three".encodeToByteArray()), deflate = false)
         for (good in listOf(plain, stored, zip64("a.txt" to "one", "b.txt" to "three"))) {
             fun check(what: String, bad: ByteArray) {
                 val read = runCatching { Zip.read(bad) }
-                read.onSuccess { assertTrue(it.values.all { data -> data.decodeToString() in texts }, "$what: $it") }
+                read.onSuccess { assertTrue(it.all { (name, data) -> written[name] == data.decodeToString() }, "$what: $it") }
                 read.onFailure { assertTrue(it is IllegalArgumentException, "$what: $it") }
             }
             for (n in good.indices) check("cut at $n", good.copyOf(n))

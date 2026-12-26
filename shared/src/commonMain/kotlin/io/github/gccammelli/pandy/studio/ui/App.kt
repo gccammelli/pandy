@@ -181,7 +181,7 @@ object StudioSession {
 
 /** Lets the user pick models and adds them to the plate being edited; a file that can't be opened is reported, the rest still open. */
 suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
-    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return false }
+    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = pickFailure(it); return false }
     if (files.isNotEmpty()) StudioSession.notice = null
     var added = false
     files.forEach { (name, bytes) ->
@@ -197,7 +197,7 @@ suspend fun pickModels(platform: Platform, studio: Studio): Boolean {
  * has opened (a closed picker or an unreadable file leaves it as it was). The plate is shown.
  */
 suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
-    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = it.message ?: it.toString(); return }
+    val files = runCatching { platform.pickModels() }.getOrElse { StudioSession.notice = pickFailure(it); return }
     if (files.isEmpty()) return
     StudioSession.notice = null
     if (StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = true)) {
@@ -206,13 +206,19 @@ suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
     }
 }
 
-/** What the user is told about a file that didn't open. */
-internal fun openFailure(name: String, e: Throwable) =
-    "Couldn't open $name: " + if (isOutOfMemory(e)) "it needs more memory than this phone gives Pandy." else e.message ?: e.toString()
+/** What the user is told about a file that didn't open; [name]: null when it isn't known. */
+fun openFailure(name: String?, e: Throwable) =
+    "Couldn't open ${name ?: "the file"}: " + if (isOutOfMemory(e)) "it needs more memory than this phone gives Pandy." else e.message ?: e.toString()
 
-/** Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves the list. */
+/** What the user is told when the picker hands over no file: its own words, unless a file was too big to read. */
+private fun pickFailure(e: Throwable) = if (isOutOfMemory(e)) openFailure(null, e) else e.message ?: e.toString()
+
+/**
+ * Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves
+ * the list; one that can't be read now stays in it.
+ */
 fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) {
-    val bytes = StudioSession.recents?.read(file)
+    val bytes = runCatching { StudioSession.recents?.read(file) }.getOrElse { StudioSession.notice = openFailure(file.name, it); return }
     if (bytes == null) { StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."; return }
     StudioSession.notice = null
     if (StudioSession.put(studio, listOf(Triple(file.name, bytes, 1)), replace = true)) { StudioSession.answer(null); StudioSession.showPlate(nav) }

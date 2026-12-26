@@ -110,6 +110,8 @@ actual object Zip {
             require(names.add(name)) { "Malformed ZIP archive: $name appears twice" }
             val start = local + 30 + u16(bytes, local.toInt() + 26) + u16(bytes, local.toInt() + 28)
             if (start + packed > size) return null
+            // Both headers name the entry; a difference means that one of them is damaged.
+            require(u16(bytes, local.toInt() + 26) == nameLength && (0 until nameLength).all { bytes[local.toInt() + 30 + it] == bytes[at + 46 + it] }) { "Malformed ZIP archive: $name is damaged" }
             // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
             require(length <= MAX_EXPANDED - total) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
             total += length

@@ -36,12 +36,14 @@ actual object Zip {
             val l = local.toInt()
             val start = l + 30L + bytes.u16(l + 26) + bytes.u16(l + 28)
             if (start + comp > bytes.size) bad("entry out of range")
+            // Both headers name the entry; a difference means that one of them is damaged.
+            if (bytes.u16(l + 26) != n || (0 until n).any { bytes[l + 30 + it] != bytes[i + 46 + it] }) bad("$name is damaged")
             i += 46 + n + x + c
             if (!wanted(name)) return@repeat
             val raw = bytes.copyOfRange(start.toInt(), (start + comp).toInt())
             entries[name] = when (method) {
                 0 -> raw.also { if (comp != size) bad("invalid stored entry") }
-                8 -> runCatching { inflateRaw(raw, size.toInt()) }.getOrElse { bad("invalid data") }
+                8 -> runCatching { inflateRaw(raw, size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
                 else -> bad("unsupported compression")
             }
         }
