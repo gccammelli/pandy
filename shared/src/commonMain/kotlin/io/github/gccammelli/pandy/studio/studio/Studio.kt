@@ -410,13 +410,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     /** Puts a sample model on the plate being edited, or, with [replace], in place of everything in the editor. */
     fun addSample(name: String, mesh: io.github.gccammelli.pandy.studio.model.Mesh, replace: Boolean = false) {
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
-        val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
-        po.x = scene.bed.centerX; po.y = scene.bed.centerY
-        scene.add(po)
-        if (scene.objects.size > 1) arrangePlate()
+        allOrNothing {
+            val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
+            po.x = scene.bed.centerX; po.y = scene.bed.centerY
+            if (replace) scene.replacePlates(listOf(ScenePlate()))
+            scene.add(po)
+            if (scene.objects.size > 1) arrangePlate()
+        }
         invalidate()
     }
+
+    /**
+     * Makes a [change] to the scene all at once. When it fails on the way (out of memory), the plates, where everything
+     * stands on them, the plate being edited and the selection are as they were: a project can't be got back.
+     */
+    private fun allOrNothing(change: () -> Unit) = androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot(change)
 
     fun duplicate(id: Long) {
         val o = scene.objects.firstOrNull { it.id == id } ?: return
@@ -427,41 +435,55 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
      * Puts a file's models on the plate being edited. A 3MF project (its own plates and print settings, as MakerWorld's)
      * adds its plates after the others, geometry and placement only: Studio slices them with its own settings; its
      * plate [plate] (plater id) becomes the one being edited. With [replace] the file takes the place of everything in
-     * the editor instead. A file that can't be read throws before anything changes.
+     * the editor instead. A file that can't be read throws before anything changes. Reading a big file takes long: on
+     * the main thread, read it elsewhere with [ModelFile.read] and only add it here.
      */
-    fun addFile(name: String, bytes: ByteArray, plate: Int = 1, replace: Boolean = false) {
-        if (isProject(name, bytes)) {
-            val project = projectPlates(bytes)
-            val plates = projectScenePlates(bytes, project)
-            val edit = project.orEmpty().indexOfFirst { it.id == plate }.coerceAtLeast(0)
-            if (replace) { scene.replacePlates(plates, edit); invalidate(); return }
-            // The project's first plate fills the plate being edited when that one is empty and last, so the plates stay in order.
+    fun addFile(name: String, bytes: ByteArray, plate: Int = 1, replace: Boolean = false) = addFile(ModelFile.read(name, bytes), plate, replace)
+
+    /** Puts a file that has been read in the editor. */
+    fun addFile(file: ModelFile, plate: Int, replace: Boolean) = when (file) {
+        is ModelFile.Project -> addProject(file, plate, replace)
+        is ModelFile.Models -> addModels(file, replace)
+    }
+
+    private fun addProject(file: ModelFile.Project, plate: Int, replace: Boolean) {
+        // Each plate keeps its own layout, centred on this bed.
+        val plates = file.plates.map { p ->
+            ScenePlate(p.name).also { sp ->
+                p.models.map { it.bounds }.reduceOrNull { a, b -> a.union(b) }?.center?.let { middle ->
+                    sp.objects.addAll(p.models.map { PlateObject.of(scene.newId(), it, scene.bed.centerX - middle.x, scene.bed.centerY - middle.y) })
+                }
+            }
+        }
+        val edit = file.plates.indexOfFirst { it.id == plate }.coerceAtLeast(0)
+        if (replace) { allOrNothing { scene.replacePlates(plates, edit) }; invalidate(); return }
+        // The project's first plate fills the plate being edited when that one is empty and last, so the plates stay in order.
+        allOrNothing {
             val first = if (scene.objects.isEmpty() && scene.current == scene.plates.lastIndex) scene.current else scene.addPlate()
             scene.plates[first].name = plates[0].name; scene.plates[first].objects.addAll(plates[0].objects)
             plates.drop(1).forEach { scene.plates.add(it) }
-            scene.selectPlate(first + edit); scene.touch(); invalidate()
-            return
+            scene.selectPlate(first + edit); scene.touch()
         }
-        val objects = if (name.lowercase().endsWith(".3mf")) ThreeMf.read(bytes).also { require(it.isNotEmpty()) { "This file has no objects." } }
-        else listOf(SceneObject(name.substringBeforeLast('.'), Stl.read(bytes), Mat4.identity()))
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
-        objects.forEach { o ->
-            PlateObject.of(scene.newId(), o).also { po ->
-                // Drop new models in the middle of the bed when they come from a file with no placement of their own.
-                if (!name.lowercase().endsWith(".3mf") || objects.size == 1) { po.x = scene.bed.centerX; po.y = scene.bed.centerY }
-                scene.add(po)
+        invalidate()
+    }
+
+    private fun addModels(file: ModelFile.Models, replace: Boolean) {
+        allOrNothing {
+            if (replace) scene.replacePlates(listOf(ScenePlate()))
+            file.models.forEach { model ->
+                PlateObject.of(scene.newId(), model).also { po ->
+                    // Drop new models in the middle of the bed when they come from a file with no placement of their own.
+                    if (!file.placed || file.models.size == 1) { po.x = scene.bed.centerX; po.y = scene.bed.centerY }
+                    scene.add(po)
+                }
             }
+            if (scene.objects.size > 1 && !file.placed) arrangePlate()
         }
-        if (scene.objects.size > 1 && !name.lowercase().endsWith(".3mf")) arrangePlate()
         invalidate()
     }
 
     /** Opens a 3MF project in place of what is in the editor: all its plates, editing its plate [plate] (plater id). */
-    fun openProject(bytes: ByteArray, plate: Int = 1) {
-        val project = projectPlates(bytes)
-        scene.replacePlates(projectScenePlates(bytes, project), project.orEmpty().indexOfFirst { it.id == plate }.coerceAtLeast(0))
-        invalidate()
-    }
+    fun openProject(bytes: ByteArray, plate: Int = 1) = addProject(ModelFile.readProject(bytes), plate, replace = true)
 
     /** Edits plate [index] (0-based): a slice is of one plate, so the last one no longer shows. */
     fun selectPlate(index: Int) { if (index != scene.current) { scene.selectPlate(index); invalidate() } }
@@ -476,26 +498,6 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         if (scene.objects.none { it.id == id }) return
         scene.moveToPlate(id, if (target in scene.plates.indices) target else scene.addPlate())
         invalidate()
-    }
-
-    /**
-     * A project's plates as Studio edits them. Each keeps its own layout, centred on this bed: in the build, Bambu Studio
-     * puts plates side by side, so their positions are far off the first plate.
-     */
-    private fun projectScenePlates(bytes: ByteArray, project: List<ProjectPlate>?): List<ScenePlate> {
-        val items = ThreeMf.readBuild(bytes)
-        val plates = project?.takeIf { it.isNotEmpty() } ?: listOf(ProjectPlate(1, "", items.map { it.first }.toSet()))
-        require(plates.any { p -> items.any { it.first in p.instances } }) { "This project has no objects." }
-        return plates.map { p ->
-            ScenePlate(p.name).also { sp ->
-                val added = items.filter { it.first in p.instances }.map { PlateObject.of(scene.newId(), it.second) }
-                added.map { it.worldBounds() }.reduceOrNull { a, b -> a.union(b) }?.let { all ->
-                    val dx = scene.bed.centerX - all.center.x; val dy = scene.bed.centerY - all.center.y
-                    added.forEach { it.x += dx; it.y += dy }
-                }
-                sp.objects.addAll(added)
-            }
-        }
     }
 
     /** [layers]: the plate's layer plan, whose height profiles go into the 3MF (layerPlan() when not given). */

@@ -43,10 +43,23 @@ class GeometryMeshTest {
         val tetra=Mesh(floatArrayOf(0f,0f,0f, 1f,0f,0f, 0f,1f,0f, 0f,0f,1f),intArrayOf(0,2,1, 0,1,3, 0,3,2, 1,2,3))
         val bounds=tetra.bounds();assertEquals(Vec3(0f,0f,0f),bounds.min);assertEquals(Vec3(1f,1f,1f),bounds.max);assertEquals(Vec3(0.5f,0.5f,0.5f),bounds.center)
         close(tetra.volume(),1f/6f);assertTrue(tetra.surfaceArea()>2f)
-        val flat=tetra.toFlatShadedBuffers();assertEquals(36,flat.first.size);assertEquals(36,flat.second.size);assertEquals(12,tetra.flatNormals().size)
+        assertEquals(12,tetra.flatNormals().size)
         val translated=tetra.transformed(Mat4.translation(2f,0f,0f));assertEquals(Vec3(2f,0f,0f),translated.bounds().min)
         assertEquals(8,tetra.merged(tetra).vertexCount);assertEquals(8,tetra.merged(tetra).triangleCount)
         assertTrue(Mesh.empty.bounds().isEmpty);assertEquals(Vec3(0f,0f,0f),Mesh.empty.bounds().size)
         assertEquals(tetra.bounds(),tetra.bounds().union(Mesh.empty.bounds()))
+    }
+
+    /** A mesh is drawn from pieces: put together they are every triangle's corners in order, each with its triangle's normal. */
+    @Test fun aMeshInPiecesIsTheWholeMesh() {
+        val tetra=Mesh(floatArrayOf(0f,0f,0f, 1f,0f,0f, 0f,1f,0f, 0f,0f,1f),intArrayOf(0,2,1, 0,1,3, 0,3,2, 1,2,3))
+        val normals=tetra.flatNormals()
+        val whole=tetra.indices.toList().flatMapIndexed { k, i -> List(3) { tetra.positions[i*3+it] } + List(3) { normals[k/3*3+it] } }
+        for (piece in 1..5) {
+            val out=FloatArray(piece*18) { -9f };val all=ArrayList<Float>()
+            for (first in 0 until 4 step piece) { val n=minOf(piece,4-first);tetra.flatShaded(first,n,out);all+=out.take(n*18) }
+            assertEquals(whole,all)
+        }
+        assertEquals(72,whole.size);assertEquals(listOf(0f,0f,0f,0f,0f,-1f),whole.take(6).map { it+0f })
     }
 }

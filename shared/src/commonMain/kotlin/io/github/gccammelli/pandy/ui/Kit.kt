@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import io.github.gccammelli.pandy.LocalPlatform
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -196,10 +197,15 @@ fun readableOn(background: Color) = if (background.luminance() > .179f) Color.Bl
 fun SpoolDot(color: Color, size: Dp = 18.dp, bordered: Boolean = true) =
     Box(Modifier.size(size).clip(CircleShape).then(if (bordered) Modifier.border(1.dp, C.Line, CircleShape) else Modifier).background(color))
 
+/** Whether the screen is locked while something with a card of its own goes on: a [Sheet] is a window above it all, and closes to let that be seen. */
+val LocalScreenLocked = compositionLocalOf { false }
+
 /** Handy's bottom sheet: centred title, close X top right, content, then an optional green button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    val screenLocked = LocalScreenLocked.current
+    LaunchedEffect(screenLocked) { if (screenLocked) onDismiss() }
     ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = C.Card,
         dragHandle = null, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp)) {

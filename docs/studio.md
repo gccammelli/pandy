@@ -48,7 +48,8 @@ slicer** again.
   on the plate, or a sample) adds to it, and **Open another** or a recent file replaces it, after saying so: projects
   can't be saved yet, and the open one stays until the new file has opened. **Open with › Pandy Studio** (or Share) on
   an STL or 3MF file in any other app asks whether to **Replace the project** or **Add to the project** when one is
-  open. Files up to 100 MB (400 MB unpacked). The **Printer** row also shows the connected printer's state.
+  open. A big file can take a while to open: Studio says which one it is opening, and **Cancel** leaves the project
+  as it was. Files up to 100 MB (400 MB unpacked). The **Printer** row also shows the connected printer's state.
 * **Slicing engine**: choose an installed engine on Studio's home screen. Switching keeps model geometry and
   placement, reloads profiles, and resets print settings, filaments, assignments and the preview. **Reload profiles**
   refreshes the current engine after a plugin update and performs the same reset. The choice is remembered; if that engine is no longer

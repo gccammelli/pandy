@@ -300,6 +300,80 @@ class StudioLogicTest {
         assertFailsWith<IllegalArgumentException> { s.addFile("project.3mf", Zip.write(listOf("3D/3dmodel.model" to "<model/>".encodeToByteArray(), "Metadata/project_settings.config" to "{}".encodeToByteArray()))) }
     }
 
+    /** Projects can't be saved, so what is in the editor goes only once all of what takes its place is there. */
+    @Test fun aModelThatCannotBeMadeLeavesTheOldProject() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("old", cube)
+        val model = PlacedModel.of(SceneObject("new", cube, Mat4.identity()))
+        for (replace in listOf(true, false)) for (bad in 0..1) for (placed in listOf(true, false)) {
+            val models = object : AbstractList<PlacedModel>() { override val size = 2; override fun get(index: Int) = if (index == bad) throw OutOfMemoryError() else model }
+            assertFailsWith<OutOfMemoryError> { s.addFile(ModelFile.Models(models, placed), 1, replace) }
+            assertFailsWith<OutOfMemoryError> { s.addFile(ModelFile.Project(listOf(ModelFile.Plate(1, "", listOf(model)), ModelFile.Plate(2, "", models))), 1, replace) }
+            assertEquals(listOf(listOf("old")), s.scene.plates.map { p -> p.objects.map { it.name } })
+        }
+        val broken = Shapes.box(10f, 10f, 10f).also { it.indices[0] = 99 }
+        assertFailsWith<IllegalArgumentException> { s.addSample("broken", broken, replace = true) }
+        assertEquals(listOf("old"), s.scene.allObjects.map { it.name })
+    }
+
+    /** Arranging comes last and looks at every mesh, so it can still fail when the new models stand on the plate already. */
+    @Test fun aFailureWhileArrangingLeavesEverythingWhereItWas() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("one", cube); s.addPlate(); s.addSample("two", cube); s.addSample("three", cube)
+        s.scene.objects[0].let { it.x = 33f; it.y = 44f }; s.scene.selected = s.scene.objects[0].id
+        fun state() = listOf(s.scene.plates.map { p -> p.name to p.objects.map { listOf(it.id, it.name, it.x, it.y) } }, s.scene.current, s.scene.selected)
+        val before = state(); val plates = s.scene.plates.toList()
+        val good = PlacedModel.of(SceneObject("good", cube, Mat4.identity()))
+        val bad = PlacedModel.of(SceneObject("bad", Shapes.box(10f, 10f, 10f), Mat4.identity())).also { it.mesh.indices[0] = 99 }
+        for (replace in listOf(true, false)) {
+            assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.Models(listOf(good, bad), placed = false), 1, replace) }
+            assertEquals(before, state()); assertEquals(plates, s.scene.plates.toList())
+        }
+        // A sample joins what is there, and arranges it: here it is an old model that can't be looked at any more.
+        s.scene.objects[1].mesh.indices[0] = 99
+        assertFailsWith<IllegalArgumentException> { s.addSample("four", Shapes.box(5f, 5f, 5f)) }
+        assertEquals(before, state())
+        s.addSample("five", cube, replace = true); assertEquals(listOf("five"), s.scene.allObjects.map { it.name })
+    }
+
+    /** A change that failed changed nothing, so a plate that is sliced stays sliced; one that worked drops the slice. */
+    @Test fun aSliceOutlivesAChangeThatFailed() = runBlocking<Unit> {
+        val host = object : Platform by StudioTestHost() {
+            override suspend fun slice(job: SliceJob, onLog: (String) -> Unit) = SliceRun(SliceOutcome(0, "Success."), 0, Zip.write(listOf("Metadata/plate_1.gcode" to "G1 X1".encodeToByteArray())), 1, emptyList(), null)
+        }
+        val s = Studio(host, this); s.load().join(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("old", cube); s.slice(); while (s.state is SliceState.Running) kotlinx.coroutines.yield()
+        val sliced = assertIs<SliceState.Done>(s.state); val shown = listOf(s.scene.preview, s.scene.mode, s.scene.layerLow, s.scene.layerHigh)
+        val bad = PlacedModel.of(SceneObject("bad", Shapes.box(10f, 10f, 10f), Mat4.identity())).also { it.mesh.indices[0] = 99 }
+        for (replace in listOf(true, false)) {
+            assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.Models(listOf(bad, bad), placed = false), 1, replace) }
+            assertSame(sliced, s.state); assertEquals(shown, listOf(s.scene.preview, s.scene.mode, s.scene.layerLow, s.scene.layerHigh)); assertEquals(listOf("old"), s.scene.allObjects.map { it.name })
+        }
+        s.addSample("new", cube); assertEquals(SliceState.Idle, s.state); assertNull(s.scene.preview)
+    }
+
+    @Test fun aPlainFilesOwnLayoutIsKeptAndOneWithoutObjectsIsRefused() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        val pair = listOf(SceneObject("one", cube, Mat4.translation(30f, 40f, 0f)), SceneObject("two", cube, Mat4.translation(70f, 40f, 0f)))
+        s.addFile("pair.3mf", ThreeMf.writePlain(pair))
+        assertEquals(40f, s.scene.objects[1].x - s.scene.objects[0].x, 0.01f); assertEquals(s.scene.objects[0].y, s.scene.objects[1].y, 0.01f)
+        assertTrue("no objects" in assertFailsWith<IllegalArgumentException> { s.addFile("empty.3mf", ThreeMf.writePlain(emptyList()), replace = true) }.message!!)
+        assertEquals(2, s.scene.objects.size)
+    }
+
+    @Test fun aProjectThatNamesNoPlatesIsOnePlateAndAnEmptyPlateStaysEmpty() {
+        val s = loaded(); val model = ThreeMf.writePlain(listOf(SceneObject("one", Shapes.box(10f, 10f, 10f), Mat4.translation(400f, 40f, 0f))))
+        fun project(settings: String) = Zip.write(Zip.read(model).toList() + ("Metadata/model_settings.config" to settings.encodeToByteArray()))
+        for (none in listOf("<config/>", "<config><plate></plate></config>")) {
+            s.addFile("project.3mf", project(none), replace = true)
+            assertEquals(listOf(listOf("one")), s.scene.plates.map { p -> p.objects.map { it.name } })
+            assertEquals(s.scene.bed.centerX, s.scene.objects.single().x, 0.01f)
+        }
+        s.addFile("project.3mf", project("""<config><plate><metadata key="plater_id" value="1"/></plate><plate><metadata key="plater_id" value="2"/>
+            <model_instance><metadata key="object_id" value="1"/></model_instance></plate></config>"""), replace = true)
+        assertEquals(listOf(0, 1), s.scene.plates.map { it.objects.size })
+    }
+
     @Test fun theJobAndTheUsedFilamentsDescribeThePlate() {
         val s = loaded()
         assertNull(s.job()); assertFalse(s.canSlice)

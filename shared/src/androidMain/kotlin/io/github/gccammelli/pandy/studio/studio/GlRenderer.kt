@@ -109,6 +109,9 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
     }
 
     private fun drawObjects(f: Frame, vp: Mat4) {
+        // Drop meshes no longer on the plate, before new ones need the room.
+        val live = f.objects.map { it.first }.toSet()
+        meshCache.keys.filter { it !in live }.forEach { m -> glDeleteBuffers(1, intArrayOf(meshCache.remove(m)!!.first), 0) }
         glUseProgram(meshProgram)
         val eye = camera.eye()
         f.objects.forEachIndexed { i, (mesh, model) ->
@@ -124,16 +127,22 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
             glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
-        // Drop meshes no longer on the plate.
-        val live = f.objects.map { it.first }.toSet()
-        meshCache.keys.filter { it !in live }.forEach { m -> glDeleteBuffers(1, intArrayOf(meshCache.remove(m)!!.first), 0) }
     }
 
+    /** Hands the mesh to the graphics chip a piece at a time: a big one that just fits in memory must not need it three times over. */
     private fun upload(mesh: Mesh): Pair<Int, Int> {
-        val (p, n) = mesh.toFlatShadedBuffers()
-        val inter = FloatArray(p.size * 2)
-        for (v in 0 until p.size / 3) { for (k in 0..2) { inter[v * 6 + k] = p[v * 3 + k]; inter[v * 6 + 3 + k] = n[v * 3 + k] } }
-        return buffer(inter) to p.size / 3
+        val ids = IntArray(1); glGenBuffers(1, ids, 0)
+        glBindBuffer(GL_ARRAY_BUFFER, ids[0])
+        glBufferData(GL_ARRAY_BUFFER, mesh.triangleCount * TRIANGLE_BYTES, null, GL_STATIC_DRAW)
+        val floats = FloatArray(minOf(mesh.triangleCount, PIECE) * TRIANGLE_BYTES / 4)
+        val piece = ByteBuffer.allocateDirect(floats.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (first in 0 until mesh.triangleCount step PIECE) {
+            val count = minOf(PIECE, mesh.triangleCount - first)
+            mesh.flatShaded(first, count, floats)
+            piece.clear(); piece.put(floats, 0, count * TRIANGLE_BYTES / 4); piece.position(0)
+            glBufferSubData(GL_ARRAY_BUFFER, first * TRIANGLE_BYTES, count * TRIANGLE_BYTES, piece)
+        }
+        return ids[0] to mesh.triangleCount * 3
     }
 
     private fun drawBed(f: Frame, vp: Mat4) {
@@ -248,6 +257,10 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
     }
 
     companion object {
+        /** A triangle's three corners, each a position and a normal. */
+        private const val TRIANGLE_BYTES = 3 * 6 * 4
+        /** Triangles in one piece of a mesh on its way to the graphics chip. */
+        private const val PIECE = 8192
         /** Bytes per extrusion instance: start xyz, end xyz, width and height (floats), then RGBA as bytes. */
         const val INSTANCE_BYTES = 36
         /**

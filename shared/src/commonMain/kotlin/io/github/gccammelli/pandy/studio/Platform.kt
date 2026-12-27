@@ -19,7 +19,7 @@ interface Platform : StudioEngine {
     fun forEngine(id: String): Platform = error("Engine selection is unavailable.")
     fun loadSetting(key: String): String?
     fun saveSetting(key: String, value: String)
-    /** Keeps [bytes] under [id] in Studio's own folder on the phone, for the recently opened list; false where nothing is kept. */
+    /** Keeps [bytes] under [id] in Studio's own folder on the phone, for the recently opened list; false where nothing is kept, and what was there under [id] then stays. */
     fun saveFile(id: String, bytes: ByteArray): Boolean = false
     /** What [saveFile] kept under [id]; null only when there is nothing. A read that fails (storage, memory) throws, so what is kept isn't taken for gone. */
     fun readFile(id: String): ByteArray? = null

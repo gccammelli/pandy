@@ -7,6 +7,7 @@ import io.github.gccammelli.pandy.studio.layers.LayerPlanner
 import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Vec3
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
 
 /** A named mesh placement in a 3MF scene, with its layer heights (uniform unless the file or the editor set them). */
@@ -62,16 +63,24 @@ object ThreeMf {
      * The build's objects; [only]: just these (object id, instance number) build items, one plate of a project. An
      * object's instances are its build items in order.
      */
-    fun read(bytes: ByteArray, only: Set<Pair<String, Int>>? = null): List<SceneObject> = readBuild(bytes, only).map { it.second }
+    fun read(bytes: ByteArray, only: Set<Pair<String, Int>>? = null, onStep: () -> Unit = {}): List<SceneObject> = readBuild(bytes, only, onStep).map { it.second }
 
-    /** The build's objects, each with its (object id, instance number): a project's plates name them so. */
-    fun readBuild(bytes: ByteArray, only: Set<Pair<String, Int>>? = null): List<Pair<Pair<String, Int>, SceneObject>> {
-        fun <T> zip(read:()->T):T=try { read() } catch(e: Exception) { throw IllegalArgumentException("Invalid 3MF ZIP: ${e.message}",e) }
-        val archive=zip { Zip.open(bytes) };val names=archive.names
+    /**
+     * The build's objects, each with its (object id, instance number): a project's plates name them so. [onStep] is
+     * called every few thousand XML tags: a big file takes long, and throwing from there stops the reading.
+     */
+    fun readBuild(bytes: ByteArray, only: Set<Pair<String, Int>>? = null, onStep: () -> Unit = {}): List<Pair<Pair<String, Int>, SceneObject>> =
+        readBuild(zip { Zip.open(bytes, onStep) }, only, onStep)
+
+    private fun <T> zip(read:()->T):T=try { read() } catch(e: CancellationException) { throw e } catch(e: Exception) { throw IllegalArgumentException("Invalid 3MF ZIP: ${e.message}",e) }
+
+    /** As above, from an archive that is open already. */
+    fun readBuild(archive: ZipArchive, only: Set<Pair<String, Int>>? = null, onStep: () -> Unit = {}): List<Pair<Pair<String, Int>, SceneObject>> {
+        val names=archive.names
         val primary=ROOT.takeIf { it in names } ?: names.firstOrNull { it.endsWith(".model") }
             ?: throw IllegalArgumentException("3MF archive has no model document")
         // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
-        fun parse(entry:String):Model = parseModel(zip { archive.read(entry)!! }.decodeToString())
+        fun parse(entry:String):Model = parseModel(zip { archive.read(entry)!! }.decodeToString(), onStep)
         val rootModel=parse(primary)
         val docs=hashMapOf(primary to rootModel)
         fun document(path:String):Model? = docs[path] ?: if(path in names) parse(path).also { docs[path]=it } else null
@@ -118,8 +127,8 @@ object ThreeMf {
         return Mesh(positions,indices)
     }
 
-    private fun parseModel(xml:String):Model {
-        val root=parseXml(xml);require(root.name.local()=="model") { "3MF model document has no model element" }
+    private fun parseModel(xml:String, onStep:()->Unit):Model {
+        val root=parseXml(xml,onStep);require(root.name.local()=="model") { "3MF model document has no model element" }
         val unit=when(root.attrs["unit"]?.lowercase() ?: "millimeter") { "millimeter"->1f;"inch"->25.4f;"micron"->0.001f;"centimeter"->10f;"meter"->1000f;"foot"->304.8f;else->throw IllegalArgumentException("Unsupported 3MF unit: ${root.attrs["unit"]}") }
         val objects=root.child("resources")?.children.orEmpty().filter { it.name.local()=="object" }
         val byId=LinkedHashMap<String,Node>()
@@ -133,10 +142,11 @@ object ThreeMf {
     private fun String.local()=substringAfterLast(':')
     private fun normalizePath(path:String):String { val parts=ArrayList<String>();for(p in path.replace('\\','/').split('/')) when(p){"","."->Unit;".."->{if(parts.isNotEmpty())parts.removeAt(parts.lastIndex)};else->parts.add(p)};return parts.joinToString("/") }
 
-    private fun parseXml(xml:String):Node {
-        val root=Node("#root",emptyMap());val stack=ArrayList<Node>();stack.add(root);var i=0
+    private fun parseXml(xml:String, onStep:()->Unit):Node {
+        val root=Node("#root",emptyMap());val stack=ArrayList<Node>();stack.add(root);var i=0;var tags=0
         while(i<xml.length) {
             if(xml[i]!='<') { i++;continue }
+            if(tags++%4096==0)onStep()
             if(xml.startsWith("<!--",i)) { val end=xml.indexOf("-->",i+4);require(end>=0) { "Malformed XML comment" };i=end+3;continue }
             if(xml.startsWith("<![CDATA[",i)) { val end=xml.indexOf("]]>",i+9);require(end>=0) { "Malformed XML CDATA" };i=end+3;continue }
             if(xml.startsWith("<?",i) || xml.startsWith("<!",i)) { i=skipTagDeclaration(xml,i);continue }
