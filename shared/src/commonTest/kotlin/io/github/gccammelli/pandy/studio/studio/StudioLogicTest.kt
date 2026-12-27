@@ -300,6 +300,22 @@ class StudioLogicTest {
         assertFailsWith<IllegalArgumentException> { s.addFile("project.3mf", Zip.write(listOf("3D/3dmodel.model" to "<model/>".encodeToByteArray(), "Metadata/project_settings.config" to "{}".encodeToByteArray()))) }
     }
 
+    /** Projects can't be saved, so what is in the editor goes only once all of what takes its place is there. */
+    @Test fun aModelThatCannotBeMadeLeavesTheOldProject() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("old", cube)
+        val model = PlacedModel.of(SceneObject("new", cube, Mat4.identity()))
+        for (replace in listOf(true, false)) for (bad in 0..1) for (placed in listOf(true, false)) {
+            val models = object : AbstractList<PlacedModel>() { override val size = 2; override fun get(index: Int) = if (index == bad) throw OutOfMemoryError() else model }
+            assertFailsWith<OutOfMemoryError> { s.addFile(ModelFile.Models(models, placed), 1, replace) }
+            assertFailsWith<OutOfMemoryError> { s.addFile(ModelFile.Project(listOf(ModelFile.Plate(1, "", listOf(model)), ModelFile.Plate(2, "", models))), 1, replace) }
+            assertEquals(listOf(listOf("old")), s.scene.plates.map { p -> p.objects.map { it.name } })
+        }
+        val broken = Shapes.box(10f, 10f, 10f).also { it.indices[0] = 99 }
+        assertFailsWith<IllegalArgumentException> { s.addSample("broken", broken, replace = true) }
+        assertEquals(listOf("old"), s.scene.allObjects.map { it.name })
+    }
+
     @Test fun aPlainFilesOwnLayoutIsKeptAndOneWithoutObjectsIsRefused() {
         val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
         val pair = listOf(SceneObject("one", cube, Mat4.translation(30f, 40f, 0f)), SceneObject("two", cube, Mat4.translation(70f, 40f, 0f)))

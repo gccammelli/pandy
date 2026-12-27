@@ -410,9 +410,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     /** Puts a sample model on the plate being edited, or, with [replace], in place of everything in the editor. */
     fun addSample(name: String, mesh: io.github.gccammelli.pandy.studio.model.Mesh, replace: Boolean = false) {
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
         val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
         po.x = scene.bed.centerX; po.y = scene.bed.centerY
+        if (replace) scene.replacePlates(listOf(ScenePlate()))
         scene.add(po)
         if (scene.objects.size > 1) arrangePlate()
         invalidate()
@@ -457,14 +457,15 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     }
 
     private fun addModels(file: ModelFile.Models, replace: Boolean) {
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
-        file.models.forEach { model ->
+        // All of them first: when one can't be made (out of memory), what is in the editor stays.
+        val objects = file.models.map { model ->
             PlateObject.of(scene.newId(), model).also { po ->
                 // Drop new models in the middle of the bed when they come from a file with no placement of their own.
                 if (!file.placed || file.models.size == 1) { po.x = scene.bed.centerX; po.y = scene.bed.centerY }
-                scene.add(po)
             }
         }
+        if (replace) scene.replacePlates(listOf(ScenePlate()))
+        objects.forEach { scene.add(it) }
         if (scene.objects.size > 1 && !file.placed) arrangePlate()
         invalidate()
     }

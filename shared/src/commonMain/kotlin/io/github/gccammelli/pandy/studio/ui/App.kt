@@ -32,6 +32,7 @@ import io.github.gccammelli.pandy.studio.studio.Studio
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -46,6 +47,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
 
 /** Studio's screens, as a back stack inside the Studio tab. */
@@ -101,6 +103,13 @@ object StudioSession {
 
     /** The name of the file being opened, while it is read: the tab waits for it ([OpeningOverlay]). */
     var opening by mutableStateOf<String?>(null); private set
+    /** The files are read and about to go in the editor, which can take seconds and can't be stopped: the card says so, without Cancel. */
+    var adding by mutableStateOf(false); private set
+    /** The card with Cancel is on the screen ([OpeningOverlay]). Not when Studio isn't shown, or a file opens before the card would show. */
+    internal var cardShows = false
+    /** Completed once the card without Cancel has been drawn. */
+    internal var cardDrawn: CompletableDeferred<Unit>? = null
+
     /** Where files are read: never on the main thread, as a big one takes long. */
     internal var reading: CoroutineContext = Dispatchers.Default
     /** Files open here rather than in a screen's own scope: leaving the screen or the tab doesn't lose one half way. */
@@ -187,6 +196,22 @@ object StudioSession {
      */
     fun cancelOpening() { pending.clear(); openings.coroutineContext.cancelChildren() }
 
+    /**
+     * Takes Cancel off the card before the files go in: the screen stands still from then on, and a button on it that does
+     * nothing any more would look like a Cancel that was ignored. Waits until that has been drawn, but not for long: an
+     * app in the background draws nothing. Up to the end of this, Cancel still counts.
+     */
+    private suspend fun lastCall() {
+        if (cardShows) {
+            val drawn = CompletableDeferred<Unit>().also { cardDrawn = it }
+            adding = true
+            withTimeoutOrNull(CARD_DRAWN_WITHIN) { drawn.await() }
+        }
+        // Also a file that fails after Cancel says so with its own error: without this, those before it would still go in.
+        currentCoroutineContext().ensureActive()
+    }
+    private const val CARD_DRAWN_WITHIN = 500L
+
     /** The plate, with the tab's first screen behind it, wherever in the tab the user was. */
     fun showPlate(nav: StudioNav) {
         if (nav.current != StudioScreen.Plate) { nav.stack.clear(); nav.stack += listOf(StudioScreen.Home, StudioScreen.Plate) }
@@ -208,7 +233,7 @@ object StudioSession {
     internal suspend fun put(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, giveUp: Set<Long>?): Boolean {
         val read = ArrayDeque<Pair<Triple<String, ByteArray, Int>, ModelFile>>()
         val opened = mutableListOf<Triple<String, ByteArray, Int>>()
-        var failed: String? = null
+        val failed = mutableListOf<String>()
         try {
             files.forEach { file ->
                 val (name, bytes) = file
@@ -218,20 +243,19 @@ object StudioSession {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) { // also running out of memory, which only says that this file is too big
-                    failed = openFailure(name, e)
+                    failed += openFailure(name, e)
                 }
             }
-            // A file that fails after Cancel says so with its own error: without this, those before it would still go in.
-            currentCoroutineContext().ensureActive()
+            lastCall()
             // From here to the end nothing waits, so no Cancel comes in between. What is in the editor is let go of here.
             if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }); read.clear() }
             while (read.isNotEmpty()) {
                 val (file, content) = read.removeFirst()
-                try { s.addFile(content, file.third, giveUp != null && opened.isEmpty()); opened += file } catch (e: Throwable) { failed = openFailure(file.first, e) }
+                try { s.addFile(content, file.third, giveUp != null && opened.isEmpty()); opened += file } catch (e: Throwable) { failed += openFailure(file.first, e) }
             }
-            failed?.let { notice = it }
+            if (failed.isNotEmpty()) notice = failed.joinToString("\n")
         } finally {
-            opening = null
+            opening = null; adding = false; cardDrawn = null
         }
         opened.forEach { (name, bytes) -> keep(name, bytes) }
         return opened.isNotEmpty()
@@ -258,7 +282,7 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = false; cardShows = false; cardDrawn = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**
@@ -284,10 +308,12 @@ suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
     StudioSession.open { replaceProject(studio, nav, files, giveUp) }
 }
 
-/** Puts [files] in place of the project (its models: [giveUp]) and shows the plate, once one has opened. */
+/**
+ * Puts [files] in place of the project (its models: [giveUp]) and shows the plate, once one has opened. A question that
+ * waits stays: from now on it is about this project.
+ */
 private suspend fun replaceProject(studio: Studio, nav: StudioNav, files: List<Pair<String, ByteArray>>, giveUp: Set<Long>) {
     if (!StudioSession.put(studio, nav, files.map { (name, bytes) -> Triple(name, bytes, 1) }, giveUp)) return
-    StudioSession.answer(null) // a question still waiting was about the project this one replaced
     StudioSession.showPlate(nav)
 }
 

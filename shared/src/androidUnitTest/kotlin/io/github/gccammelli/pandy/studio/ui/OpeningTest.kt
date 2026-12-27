@@ -403,8 +403,16 @@ class OpeningTest {
         compose.runOnIdle { mainScope().launch { openProject(host, studio, nav) } }
         gate.step(); compose.waitForMain { StudioSession.opening == "two.stl" }
         gate.step(); compose.waitForMain { names() == listOf("one", "two") }
-        compose.runOnIdle { assertNull(StudioSession.asking); assertEquals(StudioScreen.Plate, nav.current) }
+        compose.runOnIdle { assertEquals(StudioScreen.Plate, nav.current) }
         copying.step(); compose.waitForMain { recents.files.size == 1 }; copying.step(); compose.waitForMain { recents.files.size == 2 }
+        // The file another app shared isn't lost with the old project: the question stays, and is about the new one now.
+        compose.runOnIdle { assertTrue(StudioSession.asking === question); StudioSession.answer(false) }
+        gate.step(); compose.waitForMain { names() == listOf("one", "two", "asked") }
+        compose.runOnIdle { mainScope().launch { openProject(host, studio, nav) }; offer("again.stl") } // shared while the picker was open
+        gate.step(); compose.waitForMain { StudioSession.opening == "two.stl" }
+        gate.step(); compose.waitForMain { names() == listOf("one", "two") }
+        compose.runOnIdle { assertEquals(listOf("again.stl"), StudioSession.asking!!.files.map { it.first }); StudioSession.answer(true) }
+        gate.step(); compose.waitForMain { names() == listOf("again") }
     }
 
     /** A sheet is a window above the whole screen, the card with Cancel included. */
@@ -503,5 +511,75 @@ class OpeningTest {
             gate.step(); compose.waitForMain { names() == listOf("big") }
             gate.step(); compose.waitForIdle() // its copy
         }
+    }
+
+    @Test fun everyFileThatFailsIsReported() {
+        compose.runOnIdle { offer("bad1.stl", "good.stl", "bad2.stl") }
+        gate.step(); compose.waitForMain { StudioSession.opening == "good.stl" }
+        gate.step(); compose.waitForMain { StudioSession.opening == "bad2.stl" }
+        gate.step(); compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle {
+            assertEquals(listOf("good"), names())
+            assertEquals(listOf("Couldn't open bad1.stl", "Couldn't open bad2.stl"), StudioSession.notice!!.lines().map { it.substringBefore(":") })
+        }
+    }
+
+    private fun idleMain() = org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+    /** An opening that takes long enough for the card, read to the end; the clock then stands still. */
+    private fun readWithTheCard(): Unit = with(compose) {
+        runOnIdle { offer("big.stl") }
+        waitForIdle(); mainClock.advanceTimeBy(400); text("Cancel").assertExists()
+        mainClock.autoAdvance = false
+        gate.step(); idleMain()
+        assertTrue(StudioSession.adding); assertTrue(names().isEmpty())
+    }
+
+    /** Putting a big file in the editor stops the screen for seconds: by then it must not show a Cancel that does nothing. */
+    @Test fun cancelIsGoneFromTheScreenBeforeTheFilesGoIn() {
+        show { Home(studio, nav) }
+        readWithTheCard()
+        var frames = 0
+        while (names().isEmpty()) {
+            assertTrue(frames++ < 20); compose.mainClock.advanceTimeByFrame(); idleMain()
+            if (names().isEmpty() && frames >= 2) { text("Cancel").assertDoesNotExist(); text("Adding to the plate").assertExists(); text("big.stl").assertExists() }
+        }
+        assertTrue(frames >= 3, "$frames frames")
+        compose.mainClock.autoAdvance = true; compose.waitForIdle()
+        compose.runOnIdle { assertEquals(listOf("big"), names()); assertTrue(!StudioSession.adding); assertEquals(StudioScreen.Plate, nav.current) }
+    }
+
+    @Test fun cancelAtTheLastMomentStillCounts() {
+        show { Home(studio, nav) }
+        readWithTheCard()
+        StudioSession.cancelOpening()
+        compose.mainClock.autoAdvance = true
+        compose.waitForMain { StudioSession.opening == null }
+        compose.runOnIdle { assertTrue(names().isEmpty()); assertTrue(!StudioSession.adding); assertEquals(StudioScreen.Home, nav.current); assertNull(StudioSession.notice) }
+    }
+
+    /** An app in the background draws no frames: the files go in without. */
+    @Test fun filesGoInAlsoWhenNothingIsDrawn() {
+        show { Home(studio, nav) }
+        readWithTheCard()
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+        assertEquals(listOf("big"), names()); assertNull(StudioSession.opening)
+        compose.mainClock.autoAdvance = true
+    }
+
+    /** With no card on the screen, because the file was quick or another tab is shown, there is nothing to wait for. */
+    @Test fun withoutTheCardFilesGoInAtOnce() {
+        val away = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent { CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui, LocalPlatform provides host) { AppTheme { if (!away.value) OpeningOverlay(StudioSession.opening, StudioSession::cancelOpening) { Home(studio, nav) } } } }
+        compose.runOnIdle { offer("quick.stl") }
+        compose.waitForIdle(); compose.mainClock.autoAdvance = false
+        gate.step(); idleMain(); assertEquals(listOf("quick"), names())
+        compose.mainClock.autoAdvance = true; compose.waitForIdle()
+        // The card was there, then the user went to another tab.
+        compose.runOnIdle { mainScope().launch { addToProject(object : Platform by host { override suspend fun pickModels() = listOf("slow.stl" to cube) }, studio, StudioNav()) } }
+        compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); text("Cancel").assertExists()
+        compose.runOnIdle { away.value = true }; compose.waitForIdle(); compose.mainClock.autoAdvance = false
+        gate.step(); idleMain(); assertEquals(listOf("quick", "slow"), names())
+        compose.mainClock.autoAdvance = true
     }
 }

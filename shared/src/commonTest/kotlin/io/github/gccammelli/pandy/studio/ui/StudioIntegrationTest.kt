@@ -276,12 +276,13 @@ class StudioIntegrationTest {
         openProject(host, s, nav)
         assertEquals(listOf("third", "fourth"), s.scene.allObjects.map { it.name }); assertEquals(1, s.scene.plates.size)
         assertNull(StudioSession.asking)
-        // A question still waiting for an answer was about the project that is replaced: it goes with it.
+        // A question still waiting for an answer stays, and is about the new project then.
         StudioSession.offer(s, nav, listOf(Triple("late.stl", stl, 1)))
         assertNotNull(StudioSession.asking)
         host.picked = listOf("fifth.stl" to stl)
         openProject(host, s, nav)
-        assertNull(StudioSession.asking); assertEquals(listOf("fifth"), s.scene.allObjects.map { it.name })
+        assertEquals(listOf("fifth"), s.scene.allObjects.map { it.name })
+        StudioSession.answer(false); assertNull(StudioSession.asking); assertEquals(listOf("fifth", "late"), s.scene.allObjects.map { it.name })
         StudioSession.notice = null
     }
 
