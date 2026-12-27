@@ -161,6 +161,15 @@ class SlicerInstallerTest {
         assertFalse(part.exists()); assertEquals(listOf(0), asked.toList())
     }
 
+    @Test fun aCacheClearedDuringTheDownloadStartsItAfresh() {
+        archiveIs(plugin, "pandy developer")
+        breaksAfter = 200_000
+        SlicerInstaller.freeSpace = { breaksAfter = null; it.deleteRecursively(); Long.MAX_VALUE } // asked once the connection broke
+        install()
+        assertEquals(listOf(0, 0), asked.toList()); assertTrue(file.readBytes().contentEquals(apk))
+        assertEquals(Intent.ACTION_VIEW, started()!!.action)
+    }
+
     @Test fun awayFromPandyTheDownloadWaitsAndAndroidIsAskedOnceItIsBack() = runBlocking {
         archiveIs(plugin, "pandy developer")
         SlicerInstaller.started.value = 0; breaksAfter = 0

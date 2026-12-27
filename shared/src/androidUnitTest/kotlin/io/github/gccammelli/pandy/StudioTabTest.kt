@@ -237,6 +237,19 @@ class StudioTabTest {
         assertEquals(2, installs)
     }
 
+    @Test fun aCancelledDownloadCantChangeTheNextOne() {
+        val download = io.github.gccammelli.pandy.studio.ui.SlicerDownload
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var old: (Float) -> Unit = {}
+        download.start { progress -> old = progress; progress(.9f); try { gate.await() } finally { progress(.95f) } }
+        assertEquals(.9f, download.progress)
+        download.cancel()
+        download.start { progress -> progress(.1f); gate.await() }
+        io.github.gccammelli.pandy.studio.ui.idleMain() // the first one ends only now
+        old(.99f)
+        assertTrue(download.busy); assertEquals(.1f, download.progress); assertNull(download.error)
+    }
+
     @Test fun notNowStopsTheUpdateBeingDownloaded() {
         pluginVersion = "0.1.4"; StudioSession.pluginUpdate = v015; latestPlugin = Result.success(v015)
         downloadGate = kotlinx.coroutines.CompletableDeferred()

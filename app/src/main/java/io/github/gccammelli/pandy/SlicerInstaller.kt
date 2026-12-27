@@ -86,7 +86,6 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         val release = release ?: latest()
         // One attempt at a time owns the file, from the download to the check (a second update waits for the first).
         val file = writing.withLock { withContext(Dispatchers.IO) {
-            folder.mkdirs()
             apk.also { if (!matches(it, release)) { it.delete(); download(release, it, progress) }; verify(it) }
         } }
         // Android drops an activity started from the background without a word: ask once Pandy is on the screen again.
@@ -134,6 +133,7 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         parts().filter { it != part }.forEach { it.delete() }
         var failures = 0
         while (true) {
+            folder.mkdirs() // each time: Android may clear the cache meanwhile
             val had = part.length()
             try { downloadRest(d, part, progress); break } catch (e: IOException) {
                 coroutineContext.ensureActive()
