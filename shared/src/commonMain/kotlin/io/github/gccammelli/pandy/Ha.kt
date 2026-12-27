@@ -80,6 +80,15 @@ interface HaBackend {
      * asked; Home Assistant has nothing to ask, as every new [stream] starts with its current states.
      */
     suspend fun freshStatus() {}
+    /**
+     * The G-code of [plate] in a print file, or null when it can't be had: the file has none, or is too large. Home Assistant
+     * hands out whole files only.
+     */
+    suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? {
+        if (f.size !in 1..MAX_WHOLE_FILE) return null
+        val file = bytes(f.url)
+        return plateGcode(file.size.toLong(), plate) { o, l -> file.copyOfRange(o.toInt(), o.toInt() + l) }
+    }
 }
 
 class HaHttp(url: String, private val token: String) : HaBackend {
@@ -196,6 +205,7 @@ internal class PreferPrimaryBackend(
     override suspend fun get(path: String) = read { get(path) }
     override suspend fun bytes(path: String) = read { bytes(path) }
     override suspend fun freshStatus() = read { freshStatus() }
+    override suspend fun plateGcode(f: CachedFile, plate: Int) = read { plateGcode(f, plate) }
     override suspend fun ws(commands: List<JsonObject>): List<JsonElement?> {
         // Reading the entity registry starts a new session (Repo then streams and acts with these IDs): the one place
         // the primary gets its next try. The switch happens only once the primary has answered, so commands sent while

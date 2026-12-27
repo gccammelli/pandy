@@ -31,14 +31,19 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
         mapOf("id" to id.toString(), "type" to type, "color" to color)
     } ?: throw ApiException("The slicer plugin returned no filament information.")
     if (filaments.isEmpty() || filaments.map { it["id"] }.distinct().size != filaments.size) throw ApiException("The slicer plugin returned invalid filament information.")
+    if (!checkSliced(file, plate)) throw ApiException("The slicer plugin returned a file without the selected sliced plate.")
+    return Triple(file, SlicedPlate(plate, 0, 0.0, filaments), slicerWarnings(o))
+}
+
+/** Refuses a file just sliced whose [plate] could harm the printer. False when the plate isn't in it. */
+internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
     val gcode = zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_${plate}\\.gcode")), 100_000_000) { offset, length ->
         file.copyOfRange(offset.toInt(), offset.toInt() + length)
-    }?.second
-    if (gcode == null || gcode.isEmpty()) throw ApiException("The slicer plugin returned a file without the selected sliced plate.")
-    io.github.gccammelli.pandy.studio.slicer.Safety.problems(gcode.decodeToString()).firstOrNull()?.let {
+    }?.second?.takeIf { it.isNotEmpty() } ?: return false
+    io.github.gccammelli.pandy.studio.slicer.Safety.problems(io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode)).firstOrNull()?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
-    return Triple(file, SlicedPlate(plate, 0, 0.0, filaments), slicerWarnings(o))
+    return true
 }
 
 private fun phoneObject(text: String): JsonObject = runCatching { require(text.length <= 128_000); json.parseToJsonElement(text) as JsonObject }

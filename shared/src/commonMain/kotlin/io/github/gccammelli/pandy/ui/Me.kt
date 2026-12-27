@@ -3,6 +3,8 @@ package io.github.gccammelli.pandy.ui
 import io.github.gccammelli.pandy.externalSpool
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
+import io.github.gccammelli.pandy.PrintFileCheck
+import io.github.gccammelli.pandy.checkPrintFile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,7 +39,10 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -189,6 +194,9 @@ private fun HistoryRow(f: CachedFile, onShare: () -> Unit, onClick: () -> Unit) 
 
 fun sizeText(b: Long) = when { b >= 1_048_576 -> "${(b / 104_857.6).toInt() / 10.0} MB"; b >= 1024 -> "${b / 1024} KB"; else -> "$b B" }
 
+/** How long Send waits for the check of the file before it says so and offers to go on without. */
+private const val CHECK_PATIENCE_MS = 4_000L
+
 /** Print again: plate, filament mapping to the AMS, and Handy's print options. */
 @Composable
 fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
@@ -206,14 +214,55 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val mapping = info?.let { autoMapping(p, it.filaments) }
     val missingMapping = filaments.isNotEmpty() && mapping == null
     val canSend = p.model != "H3C" && infoLoaded && info != null && !busy && !p.printing && !missingMapping
-    Sheet(close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else "Send", confirmEnabled = canSend, onConfirm = {
-        if (busy || !canSend) return@Sheet // a second tap can arrive before the button redraws as disabled
+    // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it.
+    val check by produceState<PrintFileCheck?>(null, f.path, info) {
+        value = null
+        if (info != null && p.model != "H3C") value = Repo.extras?.checkPrintFile(f, info.plate) ?: PrintFileCheck.Unknown
+    }
+    val problems = (check as? PrintFileCheck.Problems)?.reasons
+    val accepted = problems != null && Repo.acceptedPrint(f, problems)
+    var waiting by remember { mutableStateOf(false) } // Send was tapped before the check was done
+    var slow by remember { mutableStateOf(false) }
+    var asking by remember { mutableStateOf(false) }
+    fun send() {
+        if (busy || !canSend || info == null) return // a second tap can arrive before the button redraws as disabled
         busy = true
         Repo.act({ err(it); busy = false }) {
             val path = needHa().ensureOnPrinter(p.serial, f)
             startPrint(p, path, info.plate, mapping, timelapse, leveling, flow)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; close(); Nav.stack.clear(); Nav.tab = 1 }
         }
+    }
+    fun decide() { if (check == null) waiting = true else if (problems != null && !accepted) asking = true else send() }
+    LaunchedEffect(waiting, check) {
+        slow = false
+        if (waiting && check != null) { waiting = false; decide() } else if (waiting) { kotlinx.coroutines.delay(CHECK_PATIENCE_MS); slow = true }
+    }
+    if (asking && problems != null) AlertDialog(
+        onDismissRequest = { asking = false },
+        containerColor = C.Card,
+        title = { T("Print this file anyway?", weight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                T("Pandy found something in this file that could damage the print or the printer:", 14.sp, C.Sub, lh = 20.sp)
+                problems.forEach { Gap(8.dp); T(it, 14.sp, lh = 20.sp) }
+                Gap(8.dp)
+                T("If this file has printed well on this printer before, it may be fine.", 14.sp, C.Sub, lh = 20.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = { asking = false; Repo.acceptPrint(f, problems); send() }) { T("Print anyway", color = C.Accent, weight = FontWeight.Medium) } },
+        dismissButton = { TextButton(onClick = { asking = false }) { T("Cancel", color = C.Sub) } },
+    )
+    if (waiting && slow) AlertDialog(
+        onDismissRequest = { waiting = false },
+        containerColor = C.Card,
+        title = { T("Still checking the file", weight = FontWeight.Bold) },
+        text = { T("Pandy is reading the file to look for collisions, which takes a while for a large one. The print goes on by itself when nothing is found.", 14.sp, C.Sub, lh = 20.sp) },
+        confirmButton = { TextButton(onClick = { waiting = false; send() }) { T("Print without waiting", color = C.Accent, weight = FontWeight.Medium) } },
+        dismissButton = { TextButton(onClick = { waiting = false }) { T("Cancel", color = C.Sub) } },
+    )
+    Sheet(close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
+        if (canSend && !waiting) decide()
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(C.Fill)) { HaImage(f.thumbUrl, Modifier.fillMaxSize().padding(4.dp)) }
@@ -232,6 +281,12 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         else if (!infoLoaded) T("Reading print settings…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
         else if (info == null) T("Print settings could not be read, so this print is disabled.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         else if (missingMapping) T("Load matching filament before sending this print.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
+        if (p.model != "H3C" && info != null) when (check) {
+            null -> T("Checking this file for collisions…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
+            PrintFileCheck.Unknown -> T("Pandy couldn't check this file for collisions.", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
+            is PrintFileCheck.Problems -> T(if (accepted) "Pandy found a possible problem in this file. You chose to print it anyway before." else "Pandy found a possible problem in this file.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
+            PrintFileCheck.Fine -> {}
+        }
         val fil = filaments
         if (fil.isNotEmpty()) {
             Gap(16.dp)

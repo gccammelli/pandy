@@ -201,7 +201,7 @@ object SequenceGcode {
 
     /** "; key = value" lines: the config block when there is one, otherwise the whole file. */
     fun config(gcode: CharSequence): Map<String, String> {
-        val text = gcode.toString()
+        val text = gcode
         val start = text.indexOf("; CONFIG_BLOCK_START").takeIf { it >= 0 } ?: 0
         val end = text.indexOf("; CONFIG_BLOCK_END", start).takeIf { it >= 0 } ?: text.length
         val out = HashMap<String, String>()

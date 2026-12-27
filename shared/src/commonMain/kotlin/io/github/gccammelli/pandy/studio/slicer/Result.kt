@@ -34,14 +34,15 @@ object Safety {
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
     private val temperature = Regex("\\bS(-?[0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
 
-    fun problems(gcode: String): List<String> {
+    /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
+    fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
         val out = mutableListOf<String>()
         val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
         val head = gcode.substring(0, firstLayer)
         val commands = head.lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toList()
         val homes = "G28" in commands
         val levels = "G29" in commands || "M1002" in commands
-        if (!homes || !levels) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
+        if (ownSlice && (!homes || !levels)) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
         for (line in gcode.lineSequence()) {
             // Only these set a temperature ("M104" to "M191"). Patterns are slow on a phone, and a file has a million lines.
             val first = line.indexOfFirst { !it.isWhitespace() }

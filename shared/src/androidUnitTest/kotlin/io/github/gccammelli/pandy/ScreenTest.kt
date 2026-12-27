@@ -2187,6 +2187,73 @@ class ScreenTest {
         } finally { gate.complete(Unit) }
     }
 
+    /** Opens the sheet to print a file again whose check gives [found], once [gate] opens. */
+    private fun reprint(file: CachedFile, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null, found: () -> ByteArray?): () -> Int {
+        val demo = FakeHomeAssistant()
+        val backend = object : HaBackend by demo {
+            override suspend fun get(path: String): String = if (path.endsWith(".slice_info.config")) "<config/>" else demo.get(path)
+            override suspend fun post(path: String, body: String): String { commands += path to body; return if (path.endsWith("ensure_cache_file")) "{}" else demo.post(path, body) }
+            override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? { gate?.await(); return found() }
+        }
+        for (field in listOf("ha", "extras")) Repo::class.java.getDeclaredField(field).apply { isAccessible = true }.set(Repo, backend)
+        var closed = 0
+        show("Print") { ReprintSheet(changed("sensor.print_status" to "idle"), file, { closed++ }) }
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Send").fetchSemanticsNodes().any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) } }
+        return { closed }
+    }
+    private fun shown(text: String) = compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    private fun starts() = commands.count { it.first.endsWith("/print_project_file") }
+
+    @Test fun aFileThatCouldDamageThePrinterIsPrintedAgainOnlyIfThePersonSaysSo() {
+        val file = CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "2026-10-01T08:00", null)
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("Pandy found a possible problem in this file.")
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithText("Print this file anyway?").assertExists(); compose.onNodeWithText("M104 S400", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+        compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Print anyway").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        // Remembered for this file and reason only.
+        val reasons = listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")
+        assertTrue(Repo.acceptedPrint(file, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint(file, reasons + "Another."))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(file.copy(modified = "2026-10-02T08:00"), reasons))
+    }
+
+    @Test fun anAnswerGivenBeforeIsNotAskedForAgain() {
+        val file = CachedFile("Again.3mf", "TEST/prints/cache/Again.3mf", 10, "2026-10-01T08:00", null)
+        Repo.acceptPrint(file, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C."))
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("You chose to print it anyway before.")
+        compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    @Test fun aFileThatCantBeCheckedPrintsWithANote() {
+        val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null)) { null }
+        shown("Pandy couldn't check this file for collisions.")
+        compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    @Test fun sendWaitsForTheCheckAndOffersToGoOnWithoutIt() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), gate) { null }
+            shown("Checking this file for collisions…")
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); assertEquals(0, starts())
+            shown("Still checking the file"); compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+            compose.onNodeWithText("Send").performClick(); shown("Still checking the file"); compose.onNodeWithText("Print without waiting").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun sendGoesOnByItselfWhenTheCheckFindsNothing() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); gate.complete(Unit)
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
     private fun cachedPrintWithLoadedFilament(ht: Boolean) {
         val ready=changed("sensor.print_status" to "idle")
         val ams=ready.info.ams.first()

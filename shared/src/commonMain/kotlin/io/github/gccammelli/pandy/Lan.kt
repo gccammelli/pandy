@@ -986,6 +986,21 @@ class DirectPrinter(
         return out
     }
 
+    /** Read from the printer's storage in parts, so that a check nobody waits for any more stops soon. No answer is no failure of the connection. */
+    override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? = try {
+        val path = printerPath(f.path)
+        plateGcode(sizeOf(path), plate) { offset, length ->
+            if (length <= READ_PART) storage.read(path, offset, length) else ByteArray(length).also { all ->
+                for (at in 0 until length step READ_PART) {
+                    currentCoroutineContext().ensureActive()
+                    val part = storage.read(path, offset + at, minOf(READ_PART, length - at))
+                    if (part.size != minOf(READ_PART, length - at)) throw ApiException("The printer sent less of the file than it has")
+                    part.copyInto(all, at)
+                }
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+
     /** A timelapse copied to the phone, for the player. */
     suspend fun localVideo(cachePath: String): String = cacheFile(cachePath.substringAfterLast('/'), storage.read(printerPath(cachePath)))
 
