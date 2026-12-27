@@ -55,7 +55,7 @@ class ModelSitesTest {
         assertTrue(SITE_DOWNLOAD_JS.contains("pandy-print-btn")) // the magenta Print button with the bear, beside the site's own buttons
         assertTrue(SITE_DOWNLOAD_JS.contains("window.__pandyPrintUntil = Date.now()")) // it presses the site's Download and says so
         assertTrue(SITE_DOWNLOAD_JS.contains("window.__pandyPrintUntil = Date.now() + 600000")) // long enough to log in, or to choose to download as a guest
-        assertTrue(SITE_DOWNLOAD_JS.contains("if (control.__pandyModel || !answer) window.__pandyPrintUntil = 0")) // but another control the user presses ends it
+        assertTrue(SITE_DOWNLOAD_JS.contains("""if (control.__pandyModel || !answer && (!name || /\bdownload/i.test(name) || MODEL.test(name))) window.__pandyPrintUntil = 0""")) // but another download the user presses ends it, and an icon that doesn't say what it does
         assertTrue(SITE_DOWNLOAD_JS.contains("e.isTrusted")) // only the user: the site presses its own download links, and Print presses Download
         assertTrue(PRINT_INTENT_JS.contains("window.__pandyPrintPage === window.__pandyPage()")) // and so does another model's page
         assertFalse(SITE_DOWNLOAD_JS.contains("nodeValue = want")) // the site's own Download is no longer relabelled to Print

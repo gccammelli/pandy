@@ -101,7 +101,7 @@ fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it &
  * see [canPrintJs]) every STL or 3MF file row gets Pandy's own magenta "Print" button (with the Pandy bear) beside the site's
  * buttons. It presses the site's Download button and notes that ([PRINT_INTENT_JS]), so that download opens Pandy's print sheet;
  * the site's own Download button stays a plain download that is saved. The note lasts ten minutes, as the site may first ask to log
- * in or to download as a guest. Pressing another control or opening another model ends it, so closing that question and then
+ * in or to download as a guest. Pressing another download or opening another model ends it, so closing that question and then
  * downloading only saves the file.
  */
 const val SITE_DOWNLOAD_JS = """
@@ -111,13 +111,15 @@ const val SITE_DOWNLOAD_JS = """
   document.addEventListener('click', e => remember(e.target && e.target.closest && e.target.closest('a[download]')), true);
   // The model a page is about, by its number: its tabs have addresses of their own.
   window.__pandyPage = () => (location.pathname.match(/\d+/) || [location.pathname])[0];
-  // A plain Download is not the Print before it, whatever its button looks like: any control the user presses ends that Print. Not
-  // one in a dialog (the site's question about logging in), unless it is a file's own button, and not the guest download.
+  // A plain Download is not the Print before it: a control the user presses ends that Print when it says "download", names a model file
+  // or says nothing (an icon). Others (Like, a tab) leave it: the file may still be on its way. So does the site's question about
+  // logging in, a dialog with the guest download, unless a file's own button is in it.
   document.addEventListener('click', e => {
     const control = e.isTrusted && e.target && e.target.closest && e.target.closest('button,a,[role="button"]');
     if (!control || control.classList.contains('pandy-print-btn')) return;
     const answer = control.closest('dialog,[role="dialog"],[aria-modal="true"]') || /\bguest\b/i.test(control.innerText || '');
-    if (control.__pandyModel || !answer) window.__pandyPrintUntil = 0;
+    const name = (control.innerText || '').trim() || control.getAttribute('aria-label') || control.title || '';
+    if (control.__pandyModel || !answer && (!name || /\bdownload/i.test(name) || MODEL.test(name))) window.__pandyPrintUntil = 0;
   }, true);
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function(){ remember(this); return click.apply(this, arguments); };
