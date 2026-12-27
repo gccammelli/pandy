@@ -312,8 +312,8 @@ object SequenceGcode {
                 cmd == "M622" -> { if (depth++ == 0) { blockXY = false; blockZ = false; blockE = false; preZ = z; preModes = Triple(absolute, eAbsolute, xyPlane) } }
                 cmd == "M623" -> if (depth > 0 && --depth == 0) {
                     if (blockE) eKnown = false
-                    // G90 or G91 counts from the first layer on: a height read in the wrong one stays wrong.
-                    if (printing && (absolute != preModes.first || top > LEVEL && Triple(absolute, eAbsolute, xyPlane) != preModes))
+                    // From the first layer on: a height, extrusion or arc read in the wrong mode goes unnoticed later.
+                    if (printing && Triple(absolute, eAbsolute, xyPlane) != preModes)
                         report("modes", "", "a block the printer may skip changes the coordinate modes, which Pandy then does not know.")
                     if (blockXY) { kx = false; ky = false }
                     if (blockZ) { z = min(z, preZ); kz = false }

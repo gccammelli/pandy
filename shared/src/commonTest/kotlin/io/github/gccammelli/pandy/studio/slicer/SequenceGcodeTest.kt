@@ -211,12 +211,13 @@ class SequenceGcodeTest {
         assertTrue(refused("G92 Z100\nM622 J1\nG1 Z0.6\nM623\n" + away(50)))
         assertTrue(refused("M622 J1\nG92 Z20\nM623\n" + away(50)))
         assertEquals(emptyList(), problems(low + "G92 Z40\n" + away(50)))
-        // Whether heights are absolute has to be known from the first layer on.
+        // The modes have to be known from the first layer on: whether heights and E are absolute, and an arc's plane.
         fun modes(g: String) = problems(begun + g).any { "changes the coordinate modes" in it }
-        assertTrue(modes("G91\nM622 J1\nG90\nM623\n")); assertTrue(modes("M622 J1\nG91\nM623\n"))
-        assertEquals(emptyList(), problems(begun + "M622 J1\nG91\nG1 Z1\nG90\nM82\nM623\n"))
-        // Whether E is absolute, and an arc's plane, once something is printed.
-        for (g in listOf("M82", "G18")) assertTrue(problems(finished("Bambu Lab P3C") + "M83\nM622 J1\n$g\nM623\n").any { "changes the coordinate modes" in it }, g)
+        for (g in listOf("G91", "M82", "G18")) assertTrue(modes("M622 J1\n$g\nM623\n"), g)
+        assertTrue(modes("G91\nM622 J1\nG90\nM623\n"))
+        // If the printer skips this M82, the column is laid with E1, which would otherwise count as a retraction.
+        assertTrue(modes("M622 J1\nM82\nM623\nG1 X60 Y60 Z20\nG1 X61 Y60 E1\nG1 X150 Y150\nG1 Z5\nG1 X60 Y60\n"))
+        assertEquals(emptyList(), problems(begun + "M622 J1\nG91\nG1 Z1\nG90\nM82\nM83\nG18\nG17\nM623\n"))
     }
 
     @Test fun aP3CNamedOnlyByItsPresetIsKnown() {
