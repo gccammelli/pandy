@@ -49,11 +49,8 @@ object SequenceGcode {
     const val NOZZLE_SLACK = 0.5
     /** Homing and probing touch the bed; before the print they meet nothing higher than a purge line. */
     const val PURGE_HEIGHT = 1.0
-    /**
-     * The highest Z hop either slicer allows. OrcaSlicer's smooth time-lapse block ends a hop, and the prime tower goes on
-     * without naming the height: if the printer skips the block, one short pass is laid that far up, and nothing taller.
-     */
-    private const val HOP = 5.0
+    /** The highest Z hop either slicer allows. */
+    private const val MAX_HOP = 5.0
     /** The bucket for what the start sequence lays down. */
     private const val START = "start"
     /** Problems reported, at most; a file with one is refused anyway. */
@@ -85,9 +82,21 @@ object SequenceGcode {
     private val COMMAND = Regex("""[GMT]\d+(?:\.\d+)?""")
     private val WORD = Regex("""[A-Z](?:[+-]?(?:\d+\.?\d*|\.\d+))?""")
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
-    private val OFFSET = setOf("G10", "G29.1", "M206", "M290")
+    private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
+    /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
+    private val NUMBERED = setOf("G0", "G1", "G2", "G3", "G92")
+    /** The M commands Pandy reads coordinates from; their words are checked like a G command's. */
+    private val M_WITH_AXES = setOf("M206", "M290", "M620.1")
     /** That move exactly as Bambu Studio writes it; the group is the height. */
     private val AWAY = Regex("""\s*G380 S2 Z(\d{1,3}(?:\.\d+)?) F900 P15000\s*""")
+
+    /** Why the height isn't known, as said where material is laid from it. */
+    private enum class Lost(val text: String) {
+        MOVED("material is laid from a height Pandy does not know (after homing, a G380, or a move that may be a relative one)."),
+        SKIPPABLE("the height is named only in a part of the file the printer may skip. If it is skipped, the nozzle prints at the wrong height."),
+        SMOOTH("the height is named only in a part of the file the printer may skip, such as the smooth time-lapse. If it is skipped, the nozzle prints too low. " +
+            "Slice again with the traditional time-lapse, or with a Z hop on every layer."),
+    }
 
     private class Bucket(val label: String) {
         private val layers = HashMap<Long, MutableList<P2>>()
@@ -131,8 +140,8 @@ object SequenceGcode {
         }
     }
 
-    /** The printer and plate settings the check needs, from the file's config block. */
-    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null)
+    /** The printer and plate settings the check needs, from the file's config block. [hop]: see the function of that name. [smooth]: whether it has a smooth time-lapse. */
+    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null, val hop: Double = 0.0, val smooth: Boolean = false)
 
     fun settings(gcode: CharSequence): Settings {
         val values = config(gcode)
@@ -142,8 +151,20 @@ object SequenceGcode {
         val parts = values["printable_area"]?.split(',').orEmpty()
         val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
             .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
-        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model)
-        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model)
+        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model, hop(values), values["timelapse_type"] == "1")
+        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model, hop(values), values["timelapse_type"] == "1")
+    }
+
+    /**
+     * How far down a block that the printer may skip may move the nozzle without the height being lost: the file's highest
+     * Z hop, and nothing if it names none. OrcaSlicer's smooth time-lapse block ends a hop, and the prime tower goes on
+     * without naming the height: if the printer skips the block, one short pass is laid that far up.
+     */
+    fun hop(values: Map<String, String>): Double {
+        fun numbers(key: String) = values[key]?.split(',').orEmpty().map { v -> v.trim().trim('"').toDoubleOrNull()?.takeIf { it.isFinite() } }
+        val printer = numbers("z_hop").filterNotNull().maxOrNull() ?: 0.0
+        // A filament's own hop replaces the printer's; "nil" is a filament without its own.
+        return (numbers("filament_z_hop").map { it ?: printer }.maxOrNull() ?: printer).coerceIn(0.0, MAX_HOP)
     }
 
     /**
@@ -205,7 +226,7 @@ object SequenceGcode {
         /** The height in this line, if it is a G380 in the P3C's own form ([AWAY]). */
         private var awayTo: Double? = null
         /** After homing, a G380 (which may stop early) or a skippable block that moved further than a hop in Z, until a move names a height: material laid there has no known top. */
-        private var heightLost = false
+        private var heightLost: Lost? = null
         /** The highest the nozzle can be: [z] is the lowest. They differ after a G380 and after blocks that may be skipped. */
         private var zHigh = Double.POSITIVE_INFINITY
 
@@ -269,7 +290,8 @@ object SequenceGcode {
             }
             val written = word.toString().uppercase()
             // "G1Z0" or "G1 X10Z0", without the spaces, or "Z3e1": printers may follow what Pandy would read as nothing.
-            var odd = written.length > 1 && written[0] in "GMT" && written[1].isDigit() && !COMMAND.matches(written)
+            // So may "N5G1", whose line number isn't apart from its command.
+            var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && !COMMAND.matches(written))
             val cmd = canonical(written)
             args.clear()
             while (i < code) {
@@ -278,7 +300,8 @@ object SequenceGcode {
                 val letter = t[i].uppercaseChar(); val w0 = i; i++
                 val s0 = i
                 while (i < code && !t[i].isWhitespace()) i++
-                if (cmd[0] == 'G' && !WORD.matches(t.subSequence(w0, i).toString().uppercase())) odd = true
+                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && !WORD.matches(t.subSequence(w0, i).toString().uppercase())) odd = true
+                if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
                 if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
             }
             if (odd && printing) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
@@ -308,19 +331,24 @@ object SequenceGcode {
                 cmd == "G2" || cmd == "G3" -> if (xyPlane) move(a, arc = if (cmd == "G2") -1 else 1) else {
                     // An arc in XZ or YZ: not followed. Refused once something is printed; its path is not known.
                     if (printing && top > LEVEL) report("plane", "", "$cmd turns an arc outside the XY plane, which Pandy does not follow.")
-                    anywhere(cmd); kx = false; ky = false; kz = false
+                    anywhere(cmd); kx = false; ky = false; kz = false; heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY
+                    if (a.containsKey('E')) {
+                        eKnown = false
+                        if (printing) report("plane", "", "$cmd lays material along an arc outside the XY plane, which Pandy does not follow.")
+                    }
                 }
                 cmd == "G17" -> { xyPlane = true; if (blocks.isEmpty()) planeUnsure = false }
                 cmd == "G18" || cmd == "G19" -> { xyPlane = false; if (blocks.isEmpty()) planeUnsure = false }
                 cmd == "G20" -> report("inch", "", "G20 switches to inches; Pandy checks files in millimetres only.")
                 cmd == "G90" || cmd == "G91" -> { absolute = cmd == "G90"; if (blocks.isEmpty()) absUnsure = false }
                 cmd == "M82" || cmd == "M83" -> { eAbsolute = cmd == "M82"; if (blocks.isEmpty()) eUnsure = false }
-                // G92 says where the head is, without moving it; once something is printed, the printed material stays
-                // where it was in the old coordinates, which Pandy does not follow.
+                // G92 says where the head is, without moving it; from the first layer on, what is printed stays where it
+                // was in the old coordinates, which Pandy does not follow. A file without markers begins with a start
+                // sequence Pandy can't tell apart: there, once something is printed.
                 cmd == "G92" -> {
                     val block = blocks.lastOrNull()
-                    if (a.keys.any { it in "XYZ" } && printing && buckets.values.any(::counts))
-                        report("g92", "", "G92 moves the coordinates after ${mm(top)} of print is on it; Pandy cannot follow the print there.")
+                    if (a.keys.any { it in "XYZ" } && printing && (started || buckets.values.any(::counts)))
+                        report("g92", "", "G92 moves the coordinates once the print has begun; Pandy cannot follow the print there.")
                     a['E']?.let { e = it; if (block == null) eKnown = true else block.e = true }
                     a['X']?.let { x = it; kx = true; block?.xy = true }; a['Y']?.let { y = it; ky = true; block?.xy = true }
                     a['Z']?.let { z = it; kz = true; block?.height = true; zHigh = if (block == null) it else Double.POSITIVE_INFINITY }
@@ -336,13 +364,13 @@ object SequenceGcode {
                     anywhere(cmd); if (a.containsKey('X')) kx = false; if (a.containsKey('Y')) ky = false
                 }
                 // It may stop anywhere on its way, so the head counts as no higher than before, and as lost.
-                cmd == "G380" && printing && awayFromPrint() -> { kx = false; ky = false; kz = false; heightLost = true; zHigh = awayTo ?: zHigh }
+                cmd == "G380" && printing && awayFromPrint() -> { kx = false; ky = false; kz = false; heightLost = Lost.MOVED; zHigh = awayTo ?: zHigh }
                 cmd in TO_BED -> {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
                     kx = false; ky = false; kz = false
                     // Reported only where something is printed; also before that, the height it leaves the head at isn't known.
-                    heightLost = true; zHigh = Double.POSITIVE_INFINITY
+                    heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY
                 }
                 // A tool change, the AMS's travel points and the first-layer scan move the head themselves: afterwards
                 // it is not known in X and Y until a move names them.
@@ -359,7 +387,13 @@ object SequenceGcode {
         fun skipped(b: Block) {
             blocks.lastOrNull()?.let { it.xy = it.xy || b.xy; it.height = it.height || b.height; it.e = it.e || b.e }
             if (b.xy) { kx = false; ky = false }
-            if (b.height) { z = min(z, b.z0); kz = false; if (zHigh - z > HOP + LEVEL) heightLost = true }
+            if (b.height) {
+                // A block that ends higher than it began leaves the nozzle too low if it is skipped: in OrcaSlicer's
+                // files for the P1 and X1 printers, only the smooth time-lapse climbs to a layer that begins without a Z hop.
+                val climbs = z > b.z0 + LEVEL
+                z = min(z, b.z0); kz = false
+                if (climbs || zHigh - z > s.hop + LEVEL) heightLost = heightLost ?: if (climbs && s.smooth) Lost.SMOOTH else Lost.SKIPPABLE
+            }
             absUnsure = absUnsure || absolute != b.abs0; planeUnsure = planeUnsure || xyPlane != b.xy0
             if (eAbsolute != b.eAbs0) eUnsure = true
             if (b.e || eUnsure) eKnown = false
@@ -416,14 +450,18 @@ object SequenceGcode {
             a['Z']?.takeIf { it.isFinite() }?.let {
                 val there = if (absolute) it else zHigh + it
                 zHigh = if (absUnsure) Double.POSITIVE_INFINITY else if (blocks.isEmpty()) there else max(zHigh, there)
-                if (absUnsure) heightLost = true
+                if (absUnsure) heightLost = Lost.MOVED
             }
-            if (heightLost) {
-                if (extruding && printing) report("height", "", "material is laid from a height Pandy does not know (after homing, a G380, or a block the printer may skip).")
+            heightLost?.let { lost ->
+                if (extruding && printing) report("height", "", lost.text)
                 // Not by a move in a block that may be skipped.
-                if (absolute && !absUnsure && blocks.isEmpty() && a['Z']?.isFinite() == true) heightLost = false
+                if (absolute && !absUnsure && blocks.isEmpty() && a['Z']?.isFinite() == true) heightLost = null
             }
             if (absUnsure) { kx = false; ky = false; kz = false }
+            // Where the move starts, before it names anything.
+            val fromX = kx; val fromY = ky
+            if (extruding && printing && !absolute && (!fromX && a.containsKey('X') || !fromY && a.containsKey('Y')))
+                report("place", "", "material is laid at a place Pandy does not know.")
             val known = kx && ky && kz
             if (!known) {
                 // Where the head is not known, the move's path is not either: it may cross the plate anywhere, so
@@ -438,7 +476,8 @@ object SequenceGcode {
                 // Only what lands on the plate: purge lines in front of it and the chute behind it are not.
                 fun onPlate(p: P2) = p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY
                 // The outline of a straight extrusion is its ends; only one crossing the plate's edge needs the part on it.
-                val points = if (!known) listOf(P2(nx, ny)) else if (path.all(::onPlate)) path else densify(path)
+                // The path counts also from a height that isn't known; only without a start there is but its end.
+                val points = if (!fromX || !fromY) listOf(P2(nx, ny)) else if (path.all(::onPlate)) path else densify(path)
                 // The start sequence's low purge lines are left out altogether: only its tall deposits count.
                 if (printing || topZ > PURGE_HEIGHT) for (p in points) if (p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY) {
                     b.add(topZ, p); if (topZ > top) top = topZ

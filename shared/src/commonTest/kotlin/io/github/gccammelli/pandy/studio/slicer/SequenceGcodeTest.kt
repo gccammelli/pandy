@@ -216,7 +216,7 @@ class SequenceGcodeTest {
         // G92 names another height for the one the head is at: refused as soon as anything is printed.
         val low = begun + "G1 X80 Y20 Z0.2\nG1 X90 Y20 E2\n"
         for (g in listOf("G92 Z40", "G92 X0", "M622 J1\nG92 Z20\nM623"))
-            assertTrue(problems(low + g + "\n").any { "G92 moves the coordinates after 0.2 mm" in it }, g)
+            assertTrue(problems(low + g + "\n").any { "G92 moves the coordinates once the print has begun" in it }, g)
         assertEquals(emptyList(), problems(low + "G92 E0\n"))
         // The modes have to be known from the first layer on: whether heights and E are absolute, and an arc's plane.
         fun modes(g: String) = problems(begun + g).any { "changes the coordinate modes" in it }
@@ -231,7 +231,7 @@ class SequenceGcodeTest {
         // If the block runs, the material is laid 60 mm up and the last move, at 31 mm, hits it.
         for (model in listOf("Bambu Lab P3C", "Bambu Lab X1 Carbon")) {
             val g = finished(model) + "M622 J1\nG1 Z60\nM623\n"
-            assertTrue(problems(g + "G1 X140 Y20 E2\nG1 X150 Y150\nG1 Z31\nG1 X140 Y20\n").any { "from a height Pandy does not know" in it }, model)
+            assertTrue(problems(g + "G1 X140 Y20 E2\nG1 X150 Y150\nG1 Z31\nG1 X140 Y20\n").any { "named only in a part of the file the printer may skip" in it }, model)
             assertEquals(emptyList(), problems(g + "G1 Z30\nG1 X140 Y20 E2\n"), model)
         }
     }
@@ -241,12 +241,46 @@ class SequenceGcodeTest {
         fun lapse(hop: String) = "G1 Z$hop F30000\nM622 J1\nG92 E0\nG1 X65 Y245 F20000\nG17\nG2 Z20 I0.86 J0.86 P1\nG1 Y265 F3000\nM971 S11 C11 O0\nG92 E0\n" +
             "G1 X100 F5000\nG1 Y255 F20000\nM623\nG1 X121 Y224.5 F30000\nG1 E.8 F1800\nG1 X122 Y224.5 E0.1\n"
         val print = finished("Bambu Lab P1S") + "G1 X150 Y150\n"
-        fun unknown(g: String) = problems(print + g).any { "from a height Pandy does not know" in it }
-        for (hop in listOf("20.4", "25")) assertEquals(emptyList(), problems(print + lapse(hop)), hop)
-        assertTrue(unknown(lapse("26")))
+        // As far down as the file's own hop, or a filament's.
+        for ((settings, high, tooHigh) in listOf(
+            Triple("z_hop = 0.4", "20.4", "20.6"), Triple("z_hop = 0.4,0.4", "20.4", "20.6"), Triple("z_hop = 5", "25", "25.2"), Triple("z_hop = 50", "25", "25.2"),
+            Triple("z_hop = 0.4\n; filament_z_hop = 1.2,nil", "21.2", "21.4"), Triple("z_hop = 0.4\n; filament_z_hop = nil,\"1.2\"", "21.2", "21.4"),
+            Triple("z_hop = 5\n; filament_z_hop = 0", "20", "20.2"), Triple("z_hop = 5\n; filament_z_hop = 0,0.4", "20.4", "20.6"),
+            Triple("z_hop = 0.2,0.4\n; filament_z_hop = 0,nil", "20.4", "20.6"), Triple("z_hop = nil\n; filament_z_hop = -1,NaN,Infinity", "20", "20.2"), Triple("nozzle_diameter = 0.4", "20", "20.2"))) {
+            val file = print.replace("; print_sequence", "; $settings\n; print_sequence")
+            assertEquals(emptyList(), problems(file + lapse(high)), settings)
+            assertTrue(problems(file + lapse(tooHigh)).any { "named only in a part of the file the printer may skip" in it }, settings)
+        }
         // Hops that add up are no hop.
-        val up = "M622 J1\nG91\nG1 Z4\nG90\nM623\nG1 X121 Y200 E1\n"
-        assertTrue(!unknown(up)); assertTrue(unknown(up + up))
+        val high = print.replace("; print_sequence", "; z_hop = 5\n; print_sequence") + "G1 Z40\n"
+        val down = "M622 J1\nG91\nG1 Z-4\nG90\nM623\nG1 X121 Y200 E1\n"
+        assertEquals(emptyList(), problems(high + down)); assertTrue(problems(high + down + down).any { "named only in a part of the file the printer may skip" in it })
+    }
+
+    @Test fun aSkippableBlockMayNotClimb() {
+        // OrcaSlicer 2.5.4, P1S, smooth time-lapse without a Z hop: only the block climbs to the next layer. Skipped, all would be printed at the first one's height.
+        fun lapse(z: String) = "; CHANGE_LAYER\nM622.1 S1\nM1002 judge_flag timelapse_record_flag\nM622 J1\nG92 E0\nG1 X65 Y245 F20000\nG17\nG2 Z$z I0.86 J0.86 P1\nG1 Y265 F3000\n" +
+            "M400\nM1004 S5 P1\nM400 P300\nM971 S11 C11 O0\nG92 E0\nG1 X100 F5000\nG1 Y255 F20000\nM623\n"
+        val tower = "G1 X21.025 Y224.525 F30000\nG1 E.8 F1800\nG1 X21.525 Y224.525\nG3 X19.486 Y224.678 I-1.065 J-0.522 E0.0937 F5400\n"
+        // Whatever the file's highest hop: another filament may have none.
+        for (hop in listOf("z_hop = 0", "z_hop = 0.4\n; filament_z_hop = 0,nil", "z_hop = 5")) {
+            val start = Plates.HEADER.replace("; print_sequence", "; $hop\n; print_sequence") + "G1 Z0.2\n"
+            assertEquals(emptyList(), problems(start + lapse("0.2") + tower), hop)
+            val p = problems(start + lapse("0.2") + tower + lapse("0.4") + tower)
+            assertTrue(p.single().contains("named only in a part of the file the printer may skip"), "$p")
+            // With the height named outside the block, before the material, it is known.
+            assertEquals(emptyList(), problems(start + lapse("0.2") + tower + lapse("0.4") + "G1 Z0.4\n" + tower), hop)
+        }
+        // A hop on some layers only (above or below a height, or for one of two filaments) names the height there, and not on the others.
+        val some = Plates.HEADER.replace("; print_sequence", "; timelapse_type = 1\n; z_hop = 0.4\n; print_sequence") + "G1 Z0.6\n" + lapse("0.2") + tower + "G1 Z0.8\n" + lapse("0.4") + tower
+        assertEquals(emptyList(), problems(some)); assertEquals(emptyList(), problems(some + "G1 Z1\n" + lapse("0.6") + tower))
+        assertTrue(problems(some + "G1 Z0.4\n" + lapse("0.6") + tower).single().contains("the nozzle prints too low"))
+        // The ways out are named where the file has a smooth time-lapse and the block climbs.
+        for (type in 0..1) {
+            val file = finished("Bambu Lab P1S").replace("; print_sequence", "; timelapse_type = $type\n; print_sequence") + "G1 X150 Y150\n"
+            fun told(block: String) = "Slice again with the traditional time-lapse, or with a Z hop on every layer" in problems(file + "M622 J1\n$block\nM623\nG1 X151 Y150 E1\n").single()
+            assertEquals(type == 1, told("G1 Z20.6")); assertTrue(!told("G1 Z20.2"))
+        }
     }
 
     @Test fun nestedBlocksMayEachBeSkipped() {
@@ -339,7 +373,7 @@ class SequenceGcodeTest {
         val print = finished("Bambu Lab X1 Carbon") + "G1 X150 Y150\n"
         fun around(g: String) = "M622 J1\n${g}M622 J1\nM400\nM623\nM623\n"
         assertTrue(problems(print + around("G1 X160\n") + "G1 Z5\n").any { "position is not known reaches Z 5 mm" in it })
-        assertTrue(problems(print + around("G1 Z60\n") + "G1 X140 Y20 E2\n").any { "from a height Pandy does not know" in it })
+        assertTrue(problems(print + around("G1 Z60\n") + "G1 X140 Y20 E2\n").any { "named only in a part of the file the printer may skip" in it })
         // The extruder may still be at 0, so E3 may lay material, 30 mm up.
         val e = "M82\nG92 E0\n" + around("G92 E5\n") + "G1 Z30\nG1 X140 Y20 E3\nG1 X150 Y150\nG1 Z25\nG1 X140 Y20\n"
         assertTrue(problems(print + e).isNotEmpty())
@@ -368,21 +402,56 @@ class SequenceGcodeTest {
         assertTrue(problems(finished("Bambu Lab P3C") + "G91\nM622 J1\nG90\nM623\n" + away).any { "G380 drives the nozzle down to the bed" in it })
     }
 
-    @Test fun g92IsRefusedOnlyWhereSomethingIsPrinted() {
+    @Test fun g92IsRefusedOnceThePrintHasBegun() {
         val header = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER")
         val layer = "G1 X20 Y20 Z0.2\nG1 X30 Y20 E1\n"
         assertEquals(emptyList(), problems(header + "G92 Z0\n; CHANGE_LAYER\n" + layer))
         // Also after a purge line that the start sequence laid 5 mm up, on the plate.
         assertEquals(emptyList(), problems(header + "G90\nG1 X20 Y200 Z5\nG1 X60 Y200 E5\nG92 Z5\n; CHANGE_LAYER\nG1 Z20\n"))
-        assertEquals(emptyList(), problems(header + "; CHANGE_LAYER\nG92 Z0\n" + layer))
+        assertTrue(problems(header + "; CHANGE_LAYER\nG92 Z0\n" + layer).single().contains("G92 moves the coordinates"))
         assertTrue(problems(header + "; CHANGE_LAYER\n" + layer + "G92 Y0\n").single().contains("G92 moves the coordinates"))
+        // Without a marker the start sequence isn't known: refused only after material.
+        assertEquals(emptyList(), problems(header.substringBefore("G28") + "G92 Z0\nG1 Z0.2\n"))
+        assertTrue(problems(header.substringBefore("G28") + layer + "G92 Y0\n").any { "G92 moves the coordinates" in it })
+    }
+
+    @Test fun theWholeLineCountsAfterABlockThatMovedInZ() {
+        val print = Plates.HEADER + "; CHANGE_LAYER\nG90\nG1 X20 Y60 Z10\nM622 J1\nG1 Z10.4\nG1 Z10\nM623\nG1 X150 Y60 E9\nG1 Z30\nG1 X40 Y150\n"
+        val hop = print.replace("; print_sequence", "; z_hop = 0.4\n; print_sequence")
+        // At 8 mm across the middle of the line at 10 mm, far from its ends.
+        assertTrue(problems(hop + "G1 X85\nG1 Z8\nG1 Y30\n").any { "the nozzle, at Z 8 mm" in it })
+        assertEquals(emptyList(), problems(hop + "G1 X85\nG1 Z10\nG1 Y30\n"))
+    }
+
+    @Test fun anArcOutsideTheXyPlaneLosesTheHeight() {
+        val start = Plates.HEADER + "; CHANGE_LAYER\nG90\nG1 X60 Y60 Z0.2\n"
+        val arc = "G18\nG2 X100 Y60 Z30 I20 K0\nG17\n"
+        assertTrue(problems(start + arc + "G1 X101 Y60 E1\n").single().contains("from a height Pandy does not know"))
+        assertEquals(emptyList(), problems(start + arc + "G1 X101 Y60 Z0.2\nG1 X105 Y60 E1\n"))
+        assertTrue(problems(start + arc.replace("K0", "K0 E3")).single().contains("G2 lays material along an arc outside the XY plane"))
+        // In the start sequence such an arc isn't refused, but afterwards the extruder may be anywhere: E3 may lay material, 30 mm up.
+        fun print(e: String) = problems(Plates.HEADER + "G90\nM82\nG92 E9\n" + arc.replace("K0", "K0$e") + "; CHANGE_LAYER\nG1 X140 Y20 Z30\nG1 X141 Y20 E3\nG1 X150 Y150\nG1 Z25\nG1 X140 Y20\n")
+        assertEquals(emptyList(), print("")); assertTrue(print(" E1").isNotEmpty())
+    }
+
+    @Test fun materialAtAnUnknownPlaceIsRefused() {
+        val print = finished("Bambu Lab X1 Carbon")
+        for (axis in "XY") {
+            val g = "G28 $axis\nG91\nG1 ${axis}5 E1\nG90\n"
+            assertTrue(problems(print + g).single().contains("material is laid at a place Pandy does not know"), "$axis")
+            // Along the other axis, or without material, or from a place that was named, it stays allowed.
+            assertEquals(emptyList(), problems(print + g.replace(" E1", "")), "$axis")
+            assertEquals(emptyList(), problems(print + g.replace("G91", "G1 ${axis}100\nG91")), "$axis")
+            assertEquals(emptyList(), problems(print + g.replace("G1 ${axis}5", "G1 ${if (axis == 'X') 'Y' else 'X'}5")), "$axis")
+        }
     }
 
     @Test fun movesWrittenOddlyAreRefused() {
         val print = finished("Bambu Lab X1 Carbon")
-        for (g in listOf("G1Z0", "G1 X100Z0", "G1 X20 Y20Z0", "G1 Z3e1", "G1 Z0x1", "G1 Z--5", "G1 Z=0", "G380S2Z0", "G28Z", "N5 G1Z0", "g1z0", "M400G1", "T1Z0", "G1X150Y128E5"))
+        for (g in listOf("G1Z0", "G1 X100Z0", "G1 X20 Y20Z0", "G1 Z3e1", "G1 Z0x1", "G1 Z--5", "G1 Z=0", "G380S2Z0", "G28Z", "N5 G1Z0", "g1z0", "M400G1", "T1Z0", "G1X150Y128E5",
+            "N5G1 Z0", "N5G28", "G1 Z0 Z25", "G1 X10 x20", "G1 Z", "G1 X Y", "G92 E", "G1 Z 0", "G1 X10,Z0", "M206 Z-20X0", "M290 Z-9X0", "M620.1 E0X10Y20"))
             assertTrue(problems(print + g + "\n").any { "is not written as slicers write it" in it }, g)
-        for (g in listOf("G1 X100. Y+20 Z30.5", "g1 x100 y20 z30", "G1 E-.8 F1800", "G01 Z30", "N5 G1 X100 Y20 Z30*71", "G28 X", "G10", "G29.1", "M620 S0A", "M1002 judge_flag x", "M117 G1Z0", "T1", "M204 S10000"))
+        for (g in listOf("G1 X100. Y+20 Z30.5", "g1 x100 y20 z30", "G1 E-.8 F1800", "G01 Z30", "N5 G1 X100 Y20 Z30*71", "G28 X", "G10", "G29.1", "M620 S0A", "M620.1 E F523.843 T2", "G92 E0", "M1002 judge_flag x", "M117 G1Z0", "T1", "M204 S10000"))
             assertEquals(emptyList(), problems(print + g + "\n"), g)
         // Before the print begins it is the printer maker's start sequence.
         assertEquals(emptyList(), problems(finished("Bambu Lab X1 Carbon").replace("M83\n", "M83\nG1Z5\n")))
@@ -390,7 +459,7 @@ class SequenceGcodeTest {
 
     @Test fun offsetsAfterThePrintHasBegunAreRefused() {
         val print = finished("Bambu Lab X1 Carbon")
-        for (g in listOf("G10 L2 P1 Z-20", "G29.1 Z-0.5", "M206 Z-20", "M206 X50", "M290 Z-1"))
+        for (g in listOf("G10 L2 P1 Z-20", "G29.1 Z-0.5", "M206 Z-20", "M206 X50", "M290 Z-1", "G52 Z-5", "G53 G1 Z0"))
             assertTrue(problems(print + g + "\n").single().contains("moves the coordinates once the print has begun"), g)
         // In the start sequence they are the printer maker's.
         assertEquals(emptyList(), problems(finished("Bambu Lab X1 Carbon").replace("M83\n", "M83\nG29.1 Z-0.02\n")))

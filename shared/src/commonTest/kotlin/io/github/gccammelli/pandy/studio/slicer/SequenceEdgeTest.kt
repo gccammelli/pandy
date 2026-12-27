@@ -249,7 +249,7 @@ class SequenceEdgeTest {
         val high = column + "G1 Z21\nG1 X200 Y200\n"
         // No trailing newline; bare letters; words that only look like line numbers or tool changes.
         assertEquals(emptyList(), problems(high + "G1 Z22"))
-        assertEquals(emptyList(), problems(high + "G1 X\nG1 E\nG1 Z22 E\n"))
+        for (g in listOf("G1 X", "G1 E", "G1 Z22 E")) assertTrue(problems(high + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").one().contains("N may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nNOPE\n").one().contains("NOPE may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nTX\n").one().contains("TX may move"))
