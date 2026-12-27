@@ -215,6 +215,8 @@ class SequenceGcodeTest {
         fun modes(g: String) = problems(begun + g).any { "changes the coordinate modes" in it }
         assertTrue(modes("G91\nM622 J1\nG90\nM623\n")); assertTrue(modes("M622 J1\nG91\nM623\n"))
         assertEquals(emptyList(), problems(begun + "M622 J1\nG91\nG1 Z1\nG90\nM82\nM623\n"))
+        // Whether E is absolute, and an arc's plane, once something is printed.
+        for (g in listOf("M82", "G18")) assertTrue(problems(finished("Bambu Lab P3C") + "M83\nM622 J1\n$g\nM623\n").any { "changes the coordinate modes" in it }, g)
     }
 
     @Test fun aP3CNamedOnlyByItsPresetIsKnown() {
