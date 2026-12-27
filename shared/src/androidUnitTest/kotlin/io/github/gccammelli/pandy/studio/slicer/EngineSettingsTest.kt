@@ -57,6 +57,8 @@ abstract class EngineSettingsTest(private val engineId: String, private val env:
         val s = Studio(host, scope).also { host.studio = it }
         s.load(printer).join()
         assertNull(s.loadError, s.loadError)
+        // Without that printer's profile Studio takes another one, and says nothing.
+        assertEquals(printer, s.printer?.name)
         s.addSample("box", Shapes.box(12f, 12f, 3f))
         val schema = s.schema!!
         val baseline = settingsOf(slice(s) as? SliceState.Done ?: fail("the unchanged plate: ${s.state}"))

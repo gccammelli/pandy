@@ -73,9 +73,9 @@ class SequenceEdgeTest {
         assertEquals(problems(column + "G1 Z25\nG1 X60 Y20 Z1\n"), problems(column + "G1 Z25\nG01 X60 Y20 Z1\n"))
         // Lowercase and tabs.
         assertTrue(problems(column + "g1\tz25\ng1 x60 y20\ng1\tz1\n").one().contains("the toolhead"))
-        // Numbers that are not numbers are ignored; a word without a number is a flag.
-        assertEquals(emptyList(), problems(column + "G1 Zabc\nM1002 judge_flag x\n"))
-        assertEquals(emptyList(), problems(column + "G1 Z25 Xnan\n"))
+        // A move whose numbers are not numbers is refused; a word without a number is a flag.
+        assertEquals(emptyList(), problems(column + "M1002 judge_flag x\n"))
+        for (g in listOf("G1 Zabc", "G1 Z25 Xnan")) assertTrue(problems(column + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
         // Comment-only and blank lines.
         assertEquals(emptyList(), problems(column + "\n   \n; just a comment\n"))
         // A G2 with a radius is not followed: refused below the print.
@@ -249,7 +249,7 @@ class SequenceEdgeTest {
         val high = column + "G1 Z21\nG1 X200 Y200\n"
         // No trailing newline; bare letters; words that only look like line numbers or tool changes.
         assertEquals(emptyList(), problems(high + "G1 Z22"))
-        assertEquals(emptyList(), problems(high + "G1 X\nG1 E\nG1 Z22 E\n"))
+        for (g in listOf("G1 X", "G1 E", "G1 Z22 E")) assertTrue(problems(high + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").one().contains("N may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nNOPE\n").one().contains("NOPE may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nTX\n").one().contains("TX may move"))
