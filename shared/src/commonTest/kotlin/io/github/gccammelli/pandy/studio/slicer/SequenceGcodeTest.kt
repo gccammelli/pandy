@@ -473,7 +473,11 @@ class SequenceGcodeTest {
         // Relative, in a block the printer may skip, in an object, or from a height or place that isn't known.
         assertTrue(refused("G91\n" + comment + "G1 Z-1.5\nG1 Y2 Z1.5\nG90\n")); assertTrue(refused("M622 J1\n$scrape" + "M623\n"))
         assertTrue(refused("; start printing object, unique label id: 1\n$scrape"))
-        for (lost in listOf("M622 J1\nG1 Z20\nM623\n", "G28 X\n")) assertTrue(problems(tower() + lost + scrape).isNotEmpty(), lost)
+        for (lost in listOf("M622 J1\nG1 Z20\nM623\n", "G28 X\n", "G28 Y\n")) assertTrue(problems(tower() + lost + scrape).isNotEmpty(), lost)
+        // Nor after a climb on the spot, nor where the comment comes before the print has begun.
+        assertTrue(refused(scrape.replace(dip, "G1 Z10.4\n" + dip)))
+        val early = tower().replaceFirst("; CHANGE_LAYER\n", "$comment; CHANGE_LAYER\n")
+        assertEquals(emptyList(), problems(early)); assertTrue(refused(dip + rise, early)); assertEquals(emptyList(), problems(early + scrape))
     }
 
     @Test fun theScrapeCountsOnlyAgainstTheTowerItBeganAbove() {
@@ -503,12 +507,14 @@ class SequenceGcodeTest {
         assertTrue(refused(change.replace("G1 X180", "G1 X179"))); assertTrue(refused(change.replace("G1 Y90", "G1 X180 Y90"))); assertTrue(refused(change.replace("G1 E18", "G1 X170 E18")))
         assertTrue(refused(change.replace("G1 E18", "G1 Y100 E18"))); assertTrue(refused(change.replace("G1 Y90", "G1 Z3.4\nG1 Y90")))
         // Nor is X lost by anything but the tool command, nor anything else on the way.
-        for (g in listOf("", "G28 X\n", "M622 J1\nG1 X180\nM623\n", "G150.3\n", "M620.1 X10 Y10\n")) assertTrue(refused(change.replace("T1\n", g)), g)
+        for (g in listOf("", "G28 X\n", "M622 J1\nG1 X180\nM623\n", "G150.3\n", "M620.1 X10 Y10\n", "T\n", "TX\n")) assertTrue(refused(change.replace("T1\n", g)), g)
         for (g in listOf("G28 X\n", "M622 J1\nM400\nM623\n", "G150.3\n", "M620.1 X10 Y10\n", "G91\nG90\n")) { assertTrue(refused(change.replace("T1\n", "T1\n$g")), g); assertTrue(refused(change.replace("T1\n", g + "T1\n")), g) }
         // Nor where the change is in the start sequence, or in a block; nor after a relative move, whose X isn't a place.
         assertTrue(refused(change + "; CHANGE_LAYER\n", a1 + "G90\nG1 X80 Y60 Z0.2\n"))
         assertTrue(problems(before + "M622 J1\n$change" + "M623\nG1 Z3.2\n" + after).any { "the nozzle, at Z 0.2 mm" in it })
         assertTrue(refused(change.replace("G1 X180 F18000\n", "G1 X-10\nG91\nG1 X185\nG90\n")))
+        // Nor where a block the printer may skip leaves it open whether X 180 is a place.
+        assertTrue(refused("G91\nM622 J1\nG90\nM623\n$change"))
         // Only on this printer: another one's edge says nothing about where it changes filament.
         assertTrue(refused(change, before.replace("A1 mini", "A1")))
     }
