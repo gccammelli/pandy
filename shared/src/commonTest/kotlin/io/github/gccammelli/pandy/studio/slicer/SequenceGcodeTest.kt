@@ -446,6 +446,73 @@ class SequenceGcodeTest {
         }
     }
 
+    /** A prime tower 10 mm tall at X 17 to 25.9, Y 220 to 240, on a P3C whose settings scrape it, with the nozzle beside its corner. */
+    private fun tower(model: String = "Bambu Lab P3C", setting: String = "1") = Plates.HEADER.replace("Bambu Lab X1 Carbon", model).replace("; print_sequence", "; prime_tower_side_scrape = $setting\n; print_sequence") +
+        "G90\nG1 Z5\n" + (1..50).joinToString("") { "; CHANGE_LAYER\nG1 Z${it * 0.2}\nG1 X17 Y220\nG1 X25.9 Y220 E1\nG1 X25.9 Y240 E1\nG1 X17 Y240 E1\nG1 X17 Y220 E1\n" } + "G1 X25.980 Y219.910\n"
+
+    @Test fun theP3CsScrapeOfThePrimeTowerIsLetPast() {
+        // As Bambu Studio 02.09.02.65 writes it after a change of filament, with a progress line where one may fall.
+        val comment = "; CP TOOLCHANGE SIDE SCRAPE\n"; val dip = "G1 Z8.500\n"; val rise = "G1  Y221.910  Z10.000\n"
+        val scrape = comment + "M204 S25000\nG1  X25.980 Y219.910  \n" + dip + "M73 P30 R27\n" + rise
+        fun refused(g: String, file: String = tower()) = problems(file + g).any { "the nozzle, at Z " in it }
+        for (model in listOf("Bambu Lab P3C", "Bambu Lab H3C")) assertEquals(emptyList(), problems(tower(model) + scrape + "G1  X25.234 \nG1 X100 Y100\n"), model)
+        assertEquals(emptyList(), problems(tower() + scrape.replace("Y221.910", "Y217.910"))); assertEquals(emptyList(), problems(tower() + scrape.replace("Z8.500", "Z9.8")))
+        // Not without its comment or setting, nor on a printer not made for it.
+        assertTrue(refused(scrape.replace(comment, ""))); assertTrue(refused(scrape, tower(setting = "0"))); assertTrue(refused(scrape, tower("Bambu Lab X1 Carbon")))
+        // Too deep, too long, not back up, or not all the way; the line named is the dip's.
+        assertTrue(refused(scrape.replace("Z8.500", "Z8.4"))); assertTrue(refused(scrape.replace("Y221.910", "Y222"))); assertTrue(refused(scrape.replace("  Z10.000", "")))
+        assertTrue(refused(scrape.replace("Z10.000", "Z9.8"))); assertTrue(refused(scrape.replace("Z10.000", "Z10.2")))
+        val lines = (tower() + comment + dip).count { it == '\n' }
+        for (end in listOf("", "G1 X100 Y100 Z30\n", "M400\n", "T1\n", "; start printing object, unique label id: 1\n", scrape))
+            assertTrue(problems(tower() + comment + dip + end).first().startsWith("Line $lines: the nozzle, at Z 8.5 mm"), end)
+        // Laying material on the way, a dip that also moves aside, a second dip, one begun somewhere else or by another command.
+        assertTrue(refused(scrape.replace("Z8.500", "Z8.500 E1"))); assertTrue(refused(scrape.replace("Z10.000", "Z10.000 E1")))
+        assertTrue(refused(scrape.replace(dip, "G1 Y221\nG1 Y219.910\n" + dip))); assertTrue(refused(scrape.replace(dip, "G1 Z9\n" + dip))); assertTrue(refused(scrape.replace(dip, dip + "; start printing object, unique label id: 1\n")))
+        assertTrue(refused(scrape.replace("Z8.500", "Y221 Z8.500"))); assertTrue(refused(scrape + dip + "G1 Y223.9 Z10\n"))
+        assertTrue(refused(scrape.replace("X25.980 Y219.910", "X25.980 Y225"))); assertTrue(refused(scrape.replace("G1  Y221.910", "G3 I0 J1 Y221.910")))
+        // Relative, in a block the printer may skip, in an object, or from a height or place that isn't known.
+        assertTrue(refused("G91\n" + comment + "G1 Z-1.5\nG1 Y2 Z1.5\nG90\n")); assertTrue(refused("M622 J1\n$scrape" + "M623\n"))
+        assertTrue(refused("; start printing object, unique label id: 1\n$scrape"))
+        for (lost in listOf("M622 J1\nG1 Z20\nM623\n", "G28 X\n")) assertTrue(problems(tower() + lost + scrape).isNotEmpty(), lost)
+    }
+
+    @Test fun theScrapeCountsOnlyAgainstTheTowerItBeganAbove() {
+        val scrape = "; CP TOOLCHANGE SIDE SCRAPE\nG1 Z8.500\nG1  Y221.910  Z10.000\n"
+        // An object in the same place, or taller than where the scrape began; the tower too.
+        val object1 = "; start printing object, unique label id: 1\nG1 X25 Y219\nG1 X27 Y219 E1\n; stop printing object, unique label id: 1\nG1 X25.98 Y219.91\n"
+        assertTrue(problems(tower() + object1 + scrape).any { "the nozzle, at Z 8.5 mm" in it && "object printed" in it })
+        val taller = "G1 Z10.2\nG1 X17 Y239\nG1 X18 Y239 E1\nG1 X25.98 Y219.91\nG1 Z10\n"
+        assertTrue(problems(tower() + taller + scrape).any { "the nozzle, at Z 8.5 mm" in it })
+        // The toolhead round the nozzle is checked as ever.
+        val post = "; start printing object, unique label id: 1\n" + (51..65).joinToString("") { "G1 Z${it * 0.2}\nG1 X70 Y219\nG1 X71 Y219 E1\n" } + "; stop printing object, unique label id: 1\nG1 Z20\nG1 X25.98 Y219.91\nG1 Z10\n"
+        assertEquals(emptyList(), problems(tower() + post)); assertTrue(problems(tower() + post + scrape).single().let { "the toolhead" in it && "at Z 8.5 mm" in it })
+    }
+
+    @Test fun theA1MinisPurgeAtTheEdgeIsNotOnThePlate() {
+        // Bambu Studio's and OrcaSlicer's change of filament for the A1 mini, whose plate ends at X 180.
+        val a1 = Plates.HEADER.replace("Bambu Lab X1 Carbon", "Bambu Lab A1 mini").replace("0x0,256x0,256x256,0x256", "0x0,180x0,180x180,0x180")
+        val before = a1 + "G90\n; CHANGE_LAYER\nG1 X60 Y60 Z0.2\nG1 X80 Y60 E1\nG1 E-2 F1800\n"
+        val change = "M620 S1A\nM204 S9000\nG1 Z3.2 F1200\nM400\nM106 P1 S0\nM104 S220\nG1 X180 F18000\nM620.11 S1 I0 E-18 F1200\nM400\nM620.1 E F523.843 T240\nM620.10 A0 F523.843\nT1\nM73 E99\n" +
+            "M620.1 E F523.843 T240\nM620.10 A1 F523.843 L101.089 H0.4 T240\nG1 Y90 F9000\nM620.11 S1 I0 E18 F523.843\nM628 S1\nG92 E0\nG1 E18 F523.843\nM400\nM629 S1\nG92 E0\nM628 S0\nM1002 set_filament_type:UNKNOWN\n" +
+            "M109 S240\nM106 P1 S60\nG1 E23.7\nG1 E0.536892 F50\nG1 E-2 F1800\nG1 E2 F300\n"
+        // Then on in the first layer, up to the place of the purge.
+        val after = "G1 X-3.5 F18000\nG1 X-13.5 F3000\nG1 X165 Y90\nG1 Z0.2\nG1 X178 Y90 E1\n"
+        assertEquals(emptyList(), problems(before + change + after))
+        fun refused(g: String, file: String = before) = problems(file + g + after).any { "Z 0.2 mm" in it }
+        // The purge counts where X is within the plate or named again, or where it moves along another axis.
+        assertTrue(refused(change.replace("G1 X180", "G1 X179"))); assertTrue(refused(change.replace("G1 Y90", "G1 X180 Y90"))); assertTrue(refused(change.replace("G1 E18", "G1 X170 E18")))
+        assertTrue(refused(change.replace("G1 E18", "G1 Y100 E18"))); assertTrue(refused(change.replace("G1 Y90", "G1 Z3.4\nG1 Y90")))
+        // Nor is X lost by anything but the tool command, nor anything else on the way.
+        for (g in listOf("", "G28 X\n", "M622 J1\nG1 X180\nM623\n", "G150.3\n", "M620.1 X10 Y10\n")) assertTrue(refused(change.replace("T1\n", g)), g)
+        for (g in listOf("G28 X\n", "M622 J1\nM400\nM623\n", "G150.3\n", "M620.1 X10 Y10\n", "G91\nG90\n")) { assertTrue(refused(change.replace("T1\n", "T1\n$g")), g); assertTrue(refused(change.replace("T1\n", g + "T1\n")), g) }
+        // Nor where the change is in the start sequence, or in a block; nor after a relative move, whose X isn't a place.
+        assertTrue(refused(change + "; CHANGE_LAYER\n", a1 + "G90\nG1 X80 Y60 Z0.2\n"))
+        assertTrue(problems(before + "M622 J1\n$change" + "M623\nG1 Z3.2\n" + after).any { "the nozzle, at Z 0.2 mm" in it })
+        assertTrue(refused(change.replace("G1 X180 F18000\n", "G1 X-10\nG91\nG1 X185\nG90\n")))
+        // Only on this printer: another one's edge says nothing about where it changes filament.
+        assertTrue(refused(change, before.replace("A1 mini", "A1")))
+    }
+
     @Test fun movesWrittenOddlyAreRefused() {
         val print = finished("Bambu Lab X1 Carbon")
         for (g in listOf("G1Z0", "G1 X100Z0", "G1 X20 Y20Z0", "G1 Z3e1", "G1 Z0x1", "G1 Z--5", "G1 Z=0", "G380S2Z0", "G28Z", "N5 G1Z0", "g1z0", "M400G1", "T1Z0", "G1X150Y128E5",
@@ -455,6 +522,27 @@ class SequenceGcodeTest {
             assertEquals(emptyList(), problems(print + g + "\n"), g)
         // Before the print begins it is the printer maker's start sequence.
         assertEquals(emptyList(), problems(finished("Bambu Lab X1 Carbon").replace("M83\n", "M83\nG1Z5\n")))
+    }
+
+    @Test fun anOddMoveInTheStartSequenceLosesThePlace() {
+        val header = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER") + "G90\nG1 X20 Y20 Z5\n"
+        for (g in listOf("G1Z0", "G1 X100Z0", "G1 Z0 Z25", "N5G1 Z0")) {
+            assertTrue(problems(header + g + "\n; CHANGE_LAYER\nG1 X20 Y20 E1\n").single().contains("from a height Pandy does not know"), g)
+            // Known again once moves name it.
+            assertEquals(emptyList(), problems(header + g + "\n; CHANGE_LAYER\nG1 X20 Y20 Z0.2\nG1 X30 Y20 E1\n"), g)
+        }
+        assertEquals(emptyList(), problems(header + "; CHANGE_LAYER\nG1 X20 Y20 E1\n"))
+        // Beside a post laid at 5 mm by the start sequence: the head may be down at the bed when it moves on.
+        fun post(g: String) = problems(header + "G1 Z5\nG1 X40 Y20 E5\nG1 X150 Y150\n$g; CHANGE_LAYER\nG1 X30 Y20\n")
+        for (g in listOf("G1Z0", "G1 X100Z0", "G1 Z0 Z25")) assertTrue(post(g + "\n").any { "position is not known reaches Z 0 mm" in it }, g)
+        assertEquals(emptyList(), post(""))
+    }
+
+    @Test fun aVeryLongWordIsReadQuickly() {
+        val took = kotlin.time.measureTime {
+            assertTrue(problems(finished("Bambu Lab X1 Carbon") + "G1 X${"1".repeat(60_000)}Z0\n").any { "is not written as slicers write it" in it })
+        }
+        assertTrue(took.inWholeSeconds < 10, "$took")
     }
 
     @Test fun offsetsAfterThePrintHasBegunAreRefused() {

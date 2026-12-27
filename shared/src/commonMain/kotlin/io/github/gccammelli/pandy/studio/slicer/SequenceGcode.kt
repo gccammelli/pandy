@@ -80,7 +80,7 @@ object SequenceGcode {
     private const val G380_AWAY = "Bambu Lab P3C"
     /** A command and, for G commands, its words, as slicers write them: "G1", "M620.1", "T65535"; "X10", "Z-.4", "X". */
     private val COMMAND = Regex("""[GMT]\d+(?:\.\d+)?""")
-    private val WORD = Regex("""[A-Z](?:[+-]?(?:\d+\.?\d*|\.\d+))?""")
+    private val WORD = Regex("""[A-Z](?:[+-]?(?:\d+(?:\.\d*)?|\.\d+))?""")
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
@@ -90,9 +90,19 @@ object SequenceGcode {
     /** That move exactly as Bambu Studio writes it; the group is the height. */
     private val AWAY = Regex("""\s*G380 S2 Z(\d{1,3}(?:\.\d+)?) F900 P15000\s*""")
 
+    /** The printers whose prime tower Bambu Studio scrapes with the side of the nozzle ([Walker.scraping]). */
+    private val SIDE_SCRAPE = setOf("Bambu Lab P3C", "Bambu Lab H3C")
+    /** How far such a scrape dips, and over what distance it rises again, in Bambu Studio's settings. */
+    private const val SCRAPE_DEPTH = 1.5
+    private const val SCRAPE_LENGTH = 2.0
+    /** Rounding of the coordinates in the file. */
+    private const val ROUNDING = 0.001
+    /** The printer that changes filament from the plate's very edge ([Walker.followChange]). */
+    private const val PURGE_AT_EDGE = "Bambu Lab A1 mini"
+
     /** Why the height isn't known, as said where material is laid from it. */
     private enum class Lost(val text: String) {
-        MOVED("material is laid from a height Pandy does not know (after homing, a G380, or a move that may be a relative one)."),
+        MOVED("material is laid from a height Pandy does not know (after homing, a G380, a move that may be a relative one, or a line not written as slicers write it)."),
         SKIPPABLE("the height is named only in a part of the file the printer may skip. If it is skipped, the nozzle prints at the wrong height."),
         SMOOTH("the height is named only in a part of the file the printer may skip, such as the smooth time-lapse. If it is skipped, the nozzle prints too low. " +
             "Slice again with the traditional time-lapse, or with a Z hop and retraction on every layer."),
@@ -140,8 +150,8 @@ object SequenceGcode {
         }
     }
 
-    /** The printer and plate settings the check needs, from the file's config block. [hop]: see the function of that name. [smooth]: whether it has a smooth time-lapse. */
-    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null, val hop: Double = 0.0, val smooth: Boolean = false)
+    /** The printer and plate settings the check needs, from the file's config block. [hop]: see the function of that name. [smooth]: whether it has a smooth time-lapse. [scrapes]: whether the prime tower is scraped, on a printer made for it. */
+    class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null, val hop: Double = 0.0, val smooth: Boolean = false, val scrapes: Boolean = false)
 
     fun settings(gcode: CharSequence): Settings {
         val values = config(gcode)
@@ -151,8 +161,10 @@ object SequenceGcode {
         val parts = values["printable_area"]?.split(',').orEmpty()
         val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
             .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
-        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model, hop(values), values["timelapse_type"] == "1")
-        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model, hop(values), values["timelapse_type"] == "1")
+        val smooth = values["timelapse_type"] == "1"
+        val scrapes = model in SIDE_SCRAPE && values["prime_tower_side_scrape"] == "1"
+        return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model, hop(values), smooth, scrapes)
+        else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model, hop(values), smooth, scrapes)
     }
 
     /**
@@ -174,7 +186,7 @@ object SequenceGcode {
     fun printerModel(values: Map<String, String>): String? {
         values["printer_model"]?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let { return it }
         val machine = values["inherits_group"]?.split(';')?.lastOrNull()?.trim()?.trim('"') ?: return null
-        return Regex("^(.*?) [0-9.]+ nozzle$").find(machine)?.groupValues?.get(1)?.takeIf { it in Clearance.KNOWN || it == G380_AWAY }
+        return Regex("^(.*?) [0-9.]+ nozzle$").find(machine)?.groupValues?.get(1)?.takeIf { it in Clearance.KNOWN || it in SIDE_SCRAPE }
     }
 
     /** "; key = value" lines: the config block when there is one, otherwise the whole file. */
@@ -235,9 +247,9 @@ object SequenceGcode {
         fun name(l: String): String = if (l == START) "the purge line" else if (l.isEmpty()) "material outside any object (a skirt or prime tower)"
             else "the ${ordinal(order.indexOf(l) + 1)} object printed"
 
-        fun report(kind: String, l: String, text: String) {
+        fun report(kind: String, l: String, text: String, line: Int = lineNo) {
             if (out.size >= MAX_PROBLEMS || !seen.add("$kind/$l")) return
-            out += "Line $lineNo: $text"
+            out += "Line $line: $text"
         }
 
         fun run(gcode: CharSequence): List<String> {
@@ -249,6 +261,7 @@ object SequenceGcode {
                 line(gcode, start, end)
                 start = end + 1
             }
+            endScrape()
             return out
         }
 
@@ -307,6 +320,8 @@ object SequenceGcode {
             if (odd && printing) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
+            // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
+            if (odd && !printing) { kx = false; ky = false; kz = false; eKnown = false; z = min(z, 0.0); heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY }
         }
 
         /** "G01" is "G1", "M620.10" stays as it is: leading zeros of the number go. */
@@ -318,14 +333,74 @@ object SequenceGcode {
 
         fun comment(text: String) {
             when {
-                text.startsWith("start printing object, unique label id:") -> { label = text.substringAfter(':').trim(); printing = true; started = true }
+                text.startsWith("start printing object, unique label id:") -> { endScrape(); label = text.substringAfter(':').trim(); printing = true; started = true }
                 // Bambu Studio's layer marker, and OrcaSlicer's for other printers.
                 text == "CHANGE_LAYER" || text == "LAYER_CHANGE" -> { printing = true; started = true }
                 text.startsWith("stop printing object") -> label = ""
+                text == "CP TOOLCHANGE SIDE SCRAPE" -> {
+                    endScrape()
+                    if (s.scrapes && printing && label.isEmpty() && blocks.isEmpty() && kx && ky && kz && absolute) scrape = Scrape(x, y, z)
+                }
+            }
+        }
+
+        /** A scrape of the prime tower with the nozzle's side, begun at this place. [problem]: what its dip is refused for if it doesn't end as one. */
+        private inner class Scrape(val x0: Double, val y0: Double, val z0: Double) { var dipped = false; var problem: Pair<Int, String>? = null }
+        private var scrape: Scrape? = null
+
+        /**
+         * Whether a move to (nx, ny, nz) is the dip or the rise of the scrape under way. After a filament change, Bambu
+         * Studio wipes the nozzle on the P3C's and H3C's prime tower: straight down beside it by up to 1.5 mm, and back up
+         * to the same height along 2 mm of its side, laying nothing. The nozzle is meant to touch the tower there, so this
+         * is let past the check of the nozzle against the tower ([check]). The comment and the setting that announce it are
+         * only text, so what makes it safe is its form: it stays within 2 mm of a place the nozzle had already reached at a
+         * height above all of the tower, and it ends at that height. Objects, the toolhead and the rod are checked as ever,
+         * and a dip that doesn't rise again is refused after all ([endScrape]).
+         */
+        fun scraping(nx: Double, ny: Double, nz: Double, lays: Boolean): Boolean {
+            val now = scrape ?: return false
+            val far = Planar.distance(P2(now.x0, now.y0), P2(nx, ny))
+            // Speed alone, or the place it is at.
+            if (!now.dipped && !lays && far <= ROUNDING && abs(nz - now.z0) <= ROUNDING) return false
+            if (!lays && !now.dipped && far <= ROUNDING && nz < now.z0 && nz >= now.z0 - SCRAPE_DEPTH - ROUNDING) { now.dipped = true; return true }
+            if (!lays && now.dipped && far <= SCRAPE_LENGTH + ROUNDING && abs(nz - now.z0) <= ROUNDING) return true
+            endScrape()
+            return false
+        }
+
+        /** The scrape is over: a dip that didn't end as one is refused as any other move would have been. */
+        fun endScrape() {
+            scrape?.problem?.let { (line, text) -> report("nozzle", "", text, line) }
+            scrape = null
+        }
+
+        /** Where a filament change at the plate's right edge has got to: at the edge, then changed. */
+        private enum class Change { NONE, AT_EDGE, DONE }
+        private var change = Change.NONE
+
+        /**
+         * Follows a filament change of the A1 mini up to its purge, which isn't laid on the plate. The change moves to X 180,
+         * exactly the plate's edge, and gives the tool command. The printer then changes the filament with moves of its own,
+         * which end at the chute left of the plate, and the file purges there before it names an X again. Taken at the last
+         * X named, that purge would be a pile on the plate's edge. While this is [Change.DONE], what is laid is left out.
+         * That is safe because the nozzle isn't at that X any more and only the extruder moves: anything the slicers don't
+         * write on the way ends it, above all a move that names X or Z, or one that lays material along Y.
+         */
+        fun followChange(cmd: String, a: Map<Char, Double>) {
+            val move = cmd == "G0" || cmd == "G1"
+            change = when {
+                s.model != PURGE_AT_EDGE || !printing || blocks.isNotEmpty() || !absolute || absUnsure -> Change.NONE
+                move && a['X']?.let { it >= s.maxX } == true -> Change.AT_EDGE
+                cmd.startsWith("T") && cmd.length > 1 && cmd.drop(1).all { it.isDigit() } -> if (change == Change.AT_EDGE) Change.DONE else Change.NONE
+                move && !a.containsKey('X') && !a.containsKey('Z') && !(a.containsKey('Y') && a.containsKey('E')) -> change
+                cmd in STAY || cmd == "G92" || cmd == "M620.10" || cmd == "M620.1" && a.keys.none { it in "XYZ" } -> change
+                else -> Change.NONE
             }
         }
 
         fun command(cmd: String, a: Map<Char, Double>) {
+            followChange(cmd, a)
+            if (cmd != "G1" && cmd != "M204" && cmd != "M73") endScrape()
             when {
                 cmd == "G0" || cmd == "G1" -> move(a, arc = 0)
                 cmd == "G2" || cmd == "G3" -> if (xyPlane) move(a, arc = if (cmd == "G2") -1 else 1) else {
@@ -463,14 +538,16 @@ object SequenceGcode {
             if (extruding && printing && !absolute && (!fromX && a.containsKey('X') || !fromY && a.containsKey('Y')))
                 report("place", "", "material is laid at a place Pandy does not know.")
             val known = kx && ky && kz
+            val scrapes = scraping(nx, ny, nz, lays = ev != null)
             if (!known) {
                 // Where the head is not known, the move's path is not either: it may cross the plate anywhere, so
                 // nothing printed may be above it, and where it ends is checked once that is known.
                 lost(min(z, nz))
                 if (absolute && !absUnsure) { kx = kx || a.containsKey('X'); ky = ky || a.containsKey('Y'); kz = kz || a.containsKey('Z') }
                 if (kx && ky && kz) check(listOf(P2(nx, ny)), nz)
-            } else check(path, min(z, nz))
-            if (extruding) {
+            } else check(path, min(z, nz), scrapes)
+            if (scrapes && nz > z) scrape = null
+            if (extruding && change != Change.DONE) {
                 val topZ = max(z, nz)
                 val b = bucket(if (printing) label else START)
                 // Only what lands on the plate: purge lines in front of it and the chute behind it are not.
@@ -530,7 +607,8 @@ object SequenceGcode {
         /** The start sequence's purge lines count only where they are tall. */
         fun counts(b: Bucket) = b.label != START || b.maxTop > PURGE_HEIGHT
 
-        fun check(path: List<P2>, zLow: Double) {
+        /** [scrapes]: the move is a part of the prime tower's side scrape, where the nozzle may touch the tower. */
+        fun check(path: List<P2>, zLow: Double, scrapes: Boolean = false) {
             if (!printing || top <= zLow + LEVEL) return
             var px0 = Double.POSITIVE_INFINITY; var px1 = Double.NEGATIVE_INFINITY; var py0 = Double.POSITIVE_INFINITY; var py1 = Double.NEGATIVE_INFINITY
             for (p in path) { px0 = min(px0, p.x); px1 = max(px1, p.x); py0 = min(py0, p.y); py1 = max(py1, p.y) }
@@ -542,7 +620,12 @@ object SequenceGcode {
                 for ((h, r, allow) in TAPER) {
                     val hull = b.above(zLow + h); if (hull.isEmpty()) break
                     val d = distance(path, hull)
-                    if (d < r - allow) { report("nozzle", b.label, "the nozzle, at Z ${mm(zLow)}, comes within ${mm(d)} of ${name(b.label)}, which is ${mm(b.maxTop)} tall."); break }
+                    if (d < r - allow) {
+                        val text = "the nozzle, at Z ${mm(zLow)}, comes within ${mm(d)} of ${name(b.label)}, which is ${mm(b.maxTop)} tall."
+                        val tower = scrape.takeIf { scrapes && b.label.isEmpty() }
+                        if (tower != null && b.maxTop <= tower.z0 + LEVEL) tower.problem = tower.problem ?: (lineNo to text) else report("nozzle", b.label, text)
+                        break
+                    }
                 }
                 b.above(zLow + c.nozzleHeight).takeIf { it.isNotEmpty() }?.let { hull ->
                     val d = distance(path, hull)
