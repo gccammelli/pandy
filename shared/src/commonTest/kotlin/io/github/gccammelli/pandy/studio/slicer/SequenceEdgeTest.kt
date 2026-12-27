@@ -73,9 +73,9 @@ class SequenceEdgeTest {
         assertEquals(problems(column + "G1 Z25\nG1 X60 Y20 Z1\n"), problems(column + "G1 Z25\nG01 X60 Y20 Z1\n"))
         // Lowercase and tabs.
         assertTrue(problems(column + "g1\tz25\ng1 x60 y20\ng1\tz1\n").one().contains("the toolhead"))
-        // Numbers that are not numbers are ignored; a word without a number is a flag.
-        assertEquals(emptyList(), problems(column + "G1 Zabc\nM1002 judge_flag x\n"))
-        assertEquals(emptyList(), problems(column + "G1 Z25 Xnan\n"))
+        // A move whose numbers are not numbers is refused; a word without a number is a flag.
+        assertEquals(emptyList(), problems(column + "M1002 judge_flag x\n"))
+        for (g in listOf("G1 Zabc", "G1 Z25 Xnan")) assertTrue(problems(column + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
         // Comment-only and blank lines.
         assertEquals(emptyList(), problems(column + "\n   \n; just a comment\n"))
         // A G2 with a radius is not followed: refused below the print.

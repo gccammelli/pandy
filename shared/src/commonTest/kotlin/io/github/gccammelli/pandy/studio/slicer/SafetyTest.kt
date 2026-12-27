@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class SafetyTest {
     private val start = "G28\nM1002 gcode_claim_action : 2\nG29\n"
 
-    @Test fun completeFilePasses() = assertEquals(emptyList(), Safety.problems(start + "M104 S220\n; CHANGE_LAYER\nG1 X1 E1\n"))
+    @Test fun completeFilePasses() = assertEquals(emptyList(), Safety.problems(start + "M104 S220\n; CHANGE_LAYER\nG1 Z0.2\nG1 X1 E1\n"))
 
     @Test fun missingStartSequenceIsRefused() =
         assertTrue(Safety.problems("M104 S220\n; CHANGE_LAYER\nG28\nG29\n").single().contains("start sequence"))

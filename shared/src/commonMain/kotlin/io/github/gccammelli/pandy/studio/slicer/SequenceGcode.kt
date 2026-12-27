@@ -49,6 +49,11 @@ object SequenceGcode {
     const val NOZZLE_SLACK = 0.5
     /** Homing and probing touch the bed; before the print they meet nothing higher than a purge line. */
     const val PURGE_HEIGHT = 1.0
+    /**
+     * The highest Z hop either slicer allows. OrcaSlicer's smooth time-lapse block ends a hop, and the prime tower goes on
+     * without naming the height: if the printer skips the block, one short pass is laid that far up, and nothing taller.
+     */
+    private const val HOP = 5.0
     /** The bucket for what the start sequence lays down. */
     private const val START = "start"
     /** Problems reported, at most; a file with one is refused anyway. */
@@ -69,15 +74,20 @@ object SequenceGcode {
         "M621", "M622.1", "M624", "M625", "M628", "M629", "M900", "M960", "M971", "M975", "M981", "M991",
         "M993", "M1002", "M1003", "M1004", "M1006", "M1007", "M211",
     )
-    /** Commands that drive the nozzle down onto the bed. */
-    private val TO_BED = setOf("G28", "G29", "G380")
+    /** Commands that drive the nozzle down onto the bed (G38 probes, as G380 does: no slicer writes it). */
+    private val TO_BED = setOf("G28", "G29", "G38", "G38.2", "G38.3", "G38.4", "G38.5", "G380")
     /**
      * The one printer whose maker's end code uses G380 to move away from the finished print. G380 is a move in Z that
      * stops when it meets something; everywhere else it is part of the start sequence, where it also goes down.
      */
     private const val G380_AWAY = "Bambu Lab P3C"
+    /** A command and, for G commands, its words, as slicers write them: "G1", "M620.1", "T65535"; "X10", "Z-.4", "X". */
+    private val COMMAND = Regex("""[GMT]\d+(?:\.\d+)?""")
+    private val WORD = Regex("""[A-Z](?:[+-]?(?:\d+\.?\d*|\.\d+))?""")
+    /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
+    private val OFFSET = setOf("G10", "G29.1", "M206", "M290")
     /** That move exactly as Bambu Studio writes it; the group is the height. */
-    private val AWAY = Regex("""\s*G380 S2 Z(\d+(?:\.\d+)?) F900 P15000\s*""")
+    private val AWAY = Regex("""\s*G380 S2 Z(\d{1,3}(?:\.\d+)?) F900 P15000\s*""")
 
     private class Bucket(val label: String) {
         private val layers = HashMap<Long, MutableList<P2>>()
@@ -194,7 +204,7 @@ object SequenceGcode {
         private var lineNo = 0
         /** The height in this line, if it is a G380 in the P3C's own form ([AWAY]). */
         private var awayTo: Double? = null
-        /** After a G380, which may stop early, until a move names a height: material laid there has no known top. */
+        /** After homing, a G380 (which may stop early) or a skippable block that moved further than a hop in Z, until a move names a height: material laid there has no known top. */
         private var heightLost = false
         /** The highest the nozzle can be: [z] is the lowest. They differ after a G380 and after blocks that may be skipped. */
         private var zHigh = Double.POSITIVE_INFINITY
@@ -226,15 +236,15 @@ object SequenceGcode {
         /** The plane arcs turn in: G17 (XY) is the only one Bambu printers use. */
         private var xyPlane = true
         /**
-         * Inside M622 J… … M623: a block the printer runs or skips as it decides at print time (the time-lapse's move
-         * to the chute, calibrations). Moves in it may not happen, so afterwards where the head is is not known: in
-         * X and Y if the block moved it there, and in Z at the lower of before and after if it moved in Z.
+         * M622 J… … M623: a block the printer runs or skips as it decides at print time (the time-lapse's move to the
+         * chute, calibrations), with the height and the modes it began with. Moves in it may not happen, so afterwards
+         * where the head is is not known: in X and Y if the block moved it there, and in Z at the lower of before and
+         * after if it moved in Z. Blocks nest, and each may be run or skipped on its own.
          */
-        private var depth = 0; private var blockXY = false; private var blockZ = false; private var preZ = 0.0
-        /** The modes when the block began: a block that leaves them changed, if skipped, leaves them unknown. */
-        private var preModes = Triple(true, true, true)
-        /** Whether E changed inside the block: if the printer skipped it, the extruder's coordinate is not known. */
-        private var blockE = false
+        private inner class Block { val z0 = z; val abs0 = absolute; val eAbs0 = eAbsolute; val xy0 = xyPlane; var xy = false; var height = false; var e = false }
+        private val blocks = ArrayList<Block>()
+        /** Whether a skippable block changed G90/G91, M82/M83 or the arcs' plane, until a command outside any block says it. */
+        private var absUnsure = false; private var eUnsure = false; private var planeUnsure = false
         /** Whether the extruder's coordinate is known; until a G92 E outside any block says it, every absolute E counts. */
         private var eKnown = true
 
@@ -257,16 +267,21 @@ object SequenceGcode {
                 while (i < code && !t[i].isWhitespace()) { word.append(t[i]); i++ }
                 if (word.isEmpty()) return
             }
-            val cmd = canonical(word.toString().uppercase())
+            val written = word.toString().uppercase()
+            // "G1Z0" or "G1 X10Z0", without the spaces, or "Z3e1": printers may follow what Pandy would read as nothing.
+            var odd = written.length > 1 && written[0] in "GMT" && written[1].isDigit() && !COMMAND.matches(written)
+            val cmd = canonical(written)
             args.clear()
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
                 if (i >= code) break
-                val letter = t[i].uppercaseChar(); i++
+                val letter = t[i].uppercaseChar(); val w0 = i; i++
                 val s0 = i
                 while (i < code && !t[i].isWhitespace()) i++
+                if (cmd[0] == 'G' && !WORD.matches(t.subSequence(w0, i).toString().uppercase())) odd = true
                 if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
             }
+            if (odd && printing) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
         }
@@ -295,29 +310,27 @@ object SequenceGcode {
                     if (printing && top > LEVEL) report("plane", "", "$cmd turns an arc outside the XY plane, which Pandy does not follow.")
                     anywhere(cmd); kx = false; ky = false; kz = false
                 }
-                cmd == "G17" -> xyPlane = true
-                cmd == "G18" || cmd == "G19" -> xyPlane = false
+                cmd == "G17" -> { xyPlane = true; if (blocks.isEmpty()) planeUnsure = false }
+                cmd == "G18" || cmd == "G19" -> { xyPlane = false; if (blocks.isEmpty()) planeUnsure = false }
                 cmd == "G20" -> report("inch", "", "G20 switches to inches; Pandy checks files in millimetres only.")
-                cmd == "G90" -> absolute = true
-                cmd == "G91" -> absolute = false
-                cmd == "M82" -> eAbsolute = true
-                cmd == "M83" -> eAbsolute = false
+                cmd == "G90" || cmd == "G91" -> { absolute = cmd == "G90"; if (blocks.isEmpty()) absUnsure = false }
+                cmd == "M82" || cmd == "M83" -> { eAbsolute = cmd == "M82"; if (blocks.isEmpty()) eUnsure = false }
                 // G92 says where the head is, without moving it; once something is printed, the printed material stays
                 // where it was in the old coordinates, which Pandy does not follow.
                 cmd == "G92" -> {
-                    if ((a.containsKey('X') || a.containsKey('Y') || a.containsKey('Z')) && printing && top > PURGE_HEIGHT)
+                    val block = blocks.lastOrNull()
+                    if (a.keys.any { it in "XYZ" } && printing && buckets.values.any(::counts))
                         report("g92", "", "G92 moves the coordinates after ${mm(top)} of print is on it; Pandy cannot follow the print there.")
-                    a['E']?.let { e = it; if (depth == 0) eKnown = true else blockE = true }; a['X']?.let { x = it; kx = true }; a['Y']?.let { y = it; ky = true }; a['Z']?.let { z = it; kz = true; zHigh = if (depth == 0) it else Double.POSITIVE_INFINITY }
+                    a['E']?.let { e = it; if (block == null) eKnown = true else block.e = true }
+                    a['X']?.let { x = it; kx = true; block?.xy = true }; a['Y']?.let { y = it; ky = true; block?.xy = true }
+                    a['Z']?.let { z = it; kz = true; block?.height = true; zHigh = if (block == null) it else Double.POSITIVE_INFINITY }
                 }
-                cmd == "M622" -> { if (depth++ == 0) { blockXY = false; blockZ = false; blockE = false; preZ = z; preModes = Triple(absolute, eAbsolute, xyPlane) } }
-                cmd == "M623" -> if (depth > 0 && --depth == 0) {
-                    if (blockE) eKnown = false
-                    // From the first layer on: a height, extrusion or arc read in the wrong mode goes unnoticed later.
-                    if (printing && Triple(absolute, eAbsolute, xyPlane) != preModes)
-                        report("modes", "", "a block the printer may skip changes the coordinate modes, which Pandy then does not know.")
-                    if (blockXY) { kx = false; ky = false }
-                    if (blockZ) { z = min(z, preZ); kz = false }
+                // An offset, too, moves the coordinates; without an axis G10 is a retraction and the others change nothing.
+                cmd in OFFSET && printing && a.keys.any { it in "XYZ" } -> {
+                    report("offset", "", "$cmd moves the coordinates once the print has begun; Pandy cannot follow the print there.")
                 }
+                cmd == "M622" -> blocks += Block()
+                cmd == "M623" -> if (blocks.isNotEmpty()) skipped(blocks.removeAt(blocks.lastIndex))
                 // Homing X or Y alone moves the head at its height, as a tool change does; homing Z lowers it to the bed.
                 cmd == "G28" && (a.containsKey('X') || a.containsKey('Y')) && !a.containsKey('Z') -> {
                     anywhere(cmd); if (a.containsKey('X')) kx = false; if (a.containsKey('Y')) ky = false
@@ -329,7 +342,7 @@ object SequenceGcode {
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
                     kx = false; ky = false; kz = false
                     // Reported only where something is printed; also before that, the height it leaves the head at isn't known.
-                    if (cmd == "G380") { heightLost = true; zHigh = Double.POSITIVE_INFINITY }
+                    heightLost = true; zHigh = Double.POSITIVE_INFINITY
                 }
                 // A tool change, the AMS's travel points and the first-layer scan move the head themselves: afterwards
                 // it is not known in X and Y until a move names them.
@@ -342,6 +355,22 @@ object SequenceGcode {
             }
         }
 
+        /** After block [b]: what is no longer known, as the printer may have skipped it. */
+        fun skipped(b: Block) {
+            blocks.lastOrNull()?.let { it.xy = it.xy || b.xy; it.height = it.height || b.height; it.e = it.e || b.e }
+            if (b.xy) { kx = false; ky = false }
+            if (b.height) { z = min(z, b.z0); kz = false; if (zHigh - z > HOP + LEVEL) heightLost = true }
+            absUnsure = absUnsure || absolute != b.abs0; planeUnsure = planeUnsure || xyPlane != b.xy0
+            if (eAbsolute != b.eAbs0) eUnsure = true
+            if (b.e || eUnsure) eKnown = false
+            // From the first layer on: a height, extrusion or arc read in the wrong mode goes unnoticed later.
+            if (absUnsure || eUnsure || planeUnsure) modesUnsure()
+        }
+
+        fun modesUnsure() {
+            if (printing) report("modes", "", "a block the printer may skip changes the coordinate modes, which Pandy then does not know.")
+        }
+
         /**
          * Whether a G380 is the P3C's own at the end of a print, which takes the plate further from the nozzle: written
          * as Bambu Studio writes it, in absolute coordinates, to a height above any the nozzle can be at, which is
@@ -349,7 +378,7 @@ object SequenceGcode {
          */
         fun awayFromPrint(): Boolean {
             val target = awayTo ?: return false
-            return s.model == G380_AWAY && absolute && depth == 0 && target > z && target > zHigh && top <= z + LEVEL
+            return s.model == G380_AWAY && absolute && !absUnsure && blocks.isEmpty() && target > z && target > zHigh && target > top && top <= z + LEVEL
         }
 
         /** A move from a position Pandy lost track of (after homing or an unknown command), at height [zLow] or above. */
@@ -377,22 +406,30 @@ object SequenceGcode {
             val path: List<P2> = if (arc != 0 && (a.containsKey('I') || a.containsKey('J'))) arcPoints(nx, ny, a['I'] ?: 0.0, a['J'] ?: 0.0, arc, (a['P'] ?: 0.0).toInt())
                 else if (arc != 0 && a.containsKey('R')) radiusArc(nx, ny, a['R'] ?: Double.NaN, arc)
                 else listOf(P2(x, y), P2(nx, ny))
-            if (depth > 0) { if (nx != x || ny != y) blockXY = true; if (nz != z) blockZ = true; if (ev != null) blockE = true }
+            // Left unsure by the start sequence, which is the printer maker's: the print's own moves need the modes.
+            if (absUnsure || eUnsure && ev != null || planeUnsure && arc != 0) modesUnsure()
+            blocks.lastOrNull()?.let {
+                if (nx != x || ny != y || !kx && a.containsKey('X') || !ky && a.containsKey('Y')) it.xy = true
+                if (nz != z || !kz && a.containsKey('Z')) it.height = true
+                if (ev != null) it.e = true
+            }
             a['Z']?.takeIf { it.isFinite() }?.let {
                 val there = if (absolute) it else zHigh + it
-                zHigh = if (depth == 0) there else max(zHigh, there)
+                zHigh = if (absUnsure) Double.POSITIVE_INFINITY else if (blocks.isEmpty()) there else max(zHigh, there)
+                if (absUnsure) heightLost = true
             }
             if (heightLost) {
-                if (extruding && printing) report("height", "", "material is laid after a G380, from a height Pandy does not know.")
+                if (extruding && printing) report("height", "", "material is laid from a height Pandy does not know (after homing, a G380, or a block the printer may skip).")
                 // Not by a move in a block that may be skipped.
-                if (absolute && depth == 0 && a['Z']?.isFinite() == true) heightLost = false
+                if (absolute && !absUnsure && blocks.isEmpty() && a['Z']?.isFinite() == true) heightLost = false
             }
+            if (absUnsure) { kx = false; ky = false; kz = false }
             val known = kx && ky && kz
             if (!known) {
                 // Where the head is not known, the move's path is not either: it may cross the plate anywhere, so
                 // nothing printed may be above it, and where it ends is checked once that is known.
                 lost(min(z, nz))
-                if (absolute) { kx = kx || a.containsKey('X'); ky = ky || a.containsKey('Y'); kz = kz || a.containsKey('Z') }
+                if (absolute && !absUnsure) { kx = kx || a.containsKey('X'); ky = ky || a.containsKey('Y'); kz = kz || a.containsKey('Z') }
                 if (kx && ky && kz) check(listOf(P2(nx, ny)), nz)
             } else check(path, min(z, nz))
             if (extruding) {
