@@ -636,6 +636,18 @@ class SequenceGcodeTest {
         val between = "G1 X21 Y220\nG1 Z10\nG1 E1\n${prime}G1 X25 Y220 E1\nG1 X100 Y100\nG1 E1\n${wall}G1 X120 Y100 E1\n"
         assertEquals(emptyList(), problems(square + wall + between + prime + scrape(21.0, 217.8)))
         for (name in listOf(prime, wall)) assertTrue(dipped(square + name + "G1 X21 Y217.8\nG1 Z10\nG1 E1\n" + scrape(21.0, 217.8)), name)
+        // A pile that no line begins at stays one, whatever is laid next: a labelled object in between, the tower elsewhere, or nothing.
+        val pile = "G1 Z15\nG1 X21 Y216\nG1 Z10\nG1 E1\nG1 Z15\n"; val more = "G1 X17 Y230\nG1 Z10\nG1 X25 Y230 E1\n"
+        val other = "${label.first}G1 X150 Y150\nG1 Z0.2\nG1 X152 Y150 E1\nG1 Z15\n${label.second}"
+        assertEquals(emptyList(), problems(square + wall + other + prime + more + scrape(21.0, 217.8)))
+        for (name in listOf(wall, prime)) for (between in listOf(other, "", "G1 X100 Y100\n")) assertTrue(dipped(square + name + pile + between + prime + more + scrape(21.0, 217.8)), name + between)
+        // Beside the way, 2 mm from it: too near for anything but the tower. It is the tower's if the tower's next line begins nearby, but not across an object, nor from afar.
+        val aside = "${wall}G1 Z15\nG1 X23 Y217.8\nG1 Z10\nG1 E1\n"; val next = "${prime}G1 X21 Y220\nG1 X25 Y220 E1\n"
+        assertEquals(emptyList(), problems(square + aside + next + scrape(21.0, 217.8)))
+        assertTrue(dipped(square + aside + "G1 Z15\n$other" + "G1 X23 Y217.8\nG1 Z10\n$next" + scrape(21.0, 217.8)))
+        assertTrue(dipped(square + aside + "${prime}G1 Z15\nG1 X17 Y230\nG1 Z10\nG1 X25 Y230 E1\n" + scrape(21.0, 217.8)))
+        // The filament that comes forward where the next line begins goes with it, also right after an object.
+        assertEquals(emptyList(), problems(square + wall + other + "G1 X17 Y220\nG1 Z10\nG1 E.8\n${prime}G1 X25 Y220 E1\n" + scrape(21.0, 217.8)))
         // Without the plate's size there is no telling what is near.
         assertTrue(dipped((square + scrape(21.0, 217.8)).replace("; printable_area", "; area"))); assertTrue(dipped((square + scrape(21.0, 217.8)).replace("256x0", "2560x0")))
     }

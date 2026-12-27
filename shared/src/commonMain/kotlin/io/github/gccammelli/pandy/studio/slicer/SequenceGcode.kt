@@ -113,6 +113,8 @@ object SequenceGcode {
     private const val WAY_OUT = 1.0
     /** Further than any move goes, in mm: from here on numbers are too coarse to cut a line to the plate. */
     private const val ASTRAY = 1e6
+    /** How far the next line may begin from filament laid on the spot that belongs to it. */
+    private const val NEARBY = 10.0
     /** Past any plate, in mm. */
     private const val FAR = 1000.0
     /** Commands that may fall into a scrape: the acceleration, the progress and a fan. */
@@ -403,7 +405,7 @@ object SequenceGcode {
 
         fun comment(text: String) {
             when {
-                text.startsWith("start printing object, unique label id:") -> { endScrape(); label = text.substringAfter(':').trim(); printing = true; started = true }
+                text.startsWith("start printing object, unique label id:") -> { endScrape(); if (s.scrapes) settle(); label = text.substringAfter(':').trim(); printing = true; started = true }
                 // Bambu Studio's layer marker, and OrcaSlicer's for other printers.
                 text == "CHANGE_LAYER" || text == "LAYER_CHANGE" -> { printing = true; started = true }
                 text.startsWith("stop printing object") -> label = ""
@@ -447,19 +449,27 @@ object SequenceGcode {
         private var towerTop = Double.NEGATIVE_INFINITY
         /** Everything else without a label, on a printer that scrapes. */
         private val rest by lazy { Heights(s.minX, s.minY, s.maxX, s.maxY) }
-        /** Laid on the spot, as when the filament comes forward again, which the slicer does before it says what comes next: it goes with the next line. */
-        private val spots = ArrayList<DoubleArray>()
+        /** Laid on the spot, and whether the slicer had said "prime tower" then. */
+        private val spots = ArrayList<Pair<DoubleArray, Boolean>>()
 
         /** Notes what is laid along [path] up to [top] without a label, for [beside]. */
         private fun laid(path: List<P2>, top: Double) {
-            if (path.all { it == path[0] }) { spots += doubleArrayOf(path[0].x, path[0].y, path[0].x, path[0].y, top); return }
-            settle()
+            if (path.all { it == path[0] }) { spots += doubleArrayOf(path[0].x, path[0].y, path[0].x, path[0].y, top) to onTower; return }
+            settle(path[0])
             for (k in 1 until path.size) lay(doubleArrayOf(path[k - 1].x, path[k - 1].y, path[k].x, path[k].y, top))
             // No scrape begins lower than what is laid ([check]), so what lies further below than it dips is out of reach.
             if (onTower && top > towerTop + 0.5) { towerTop = top; towerLines.removeAll { it[4] < top - SCRAPE_DEPTH - 0.5 } }
         }
-        private fun lay(l: DoubleArray) { if (onTower) towerLines += l else rest.add(P2(l[0], l[1]), P2(l[2], l[3]), l[4]) }
-        private fun settle() { spots.forEach(::lay); spots.clear() }
+        private fun lay(l: DoubleArray, tower: Boolean = onTower) { if (tower) towerLines += l else rest.add(P2(l[0], l[1]), P2(l[2], l[3]), l[4]) }
+        /**
+         * Says what the spots belong to. If the next line begins nearby ([next]), they belong to that: the filament comes
+         * forward again before the slicer says what it lays next, and up to 9 mm from there in its files. Otherwise they are
+         * what was being laid then.
+         */
+        private fun settle(next: P2? = null) {
+            for ((l, tower) in spots) lay(l, if (next != null && Planar.distance(P2(l[0], l[1]), next) <= NEARBY) onTower else tower)
+            spots.clear()
+        }
 
         /**
          * Whether the scrape's way from [a] to [b], down to [z], is one in front of the prime tower. No line of the tower
