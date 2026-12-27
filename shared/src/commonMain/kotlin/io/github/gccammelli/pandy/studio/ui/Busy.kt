@@ -57,8 +57,8 @@ internal fun OpeningOverlay(name: String?, onCancel: () -> Unit, content: @Compo
             val adding = StudioSession.adding
             DisposableEffect(Unit) { StudioSession.cardShows = true; onDispose { StudioSession.cardShows = false } }
             // The frame after the one that was made without Cancel begins once that one has been drawn.
-            LaunchedEffect(adding) { if (adding) { repeat(2) { withFrameNanos {} }; StudioSession.cardDrawn?.complete(Unit) } }
-            BusyCard(if (adding) "Adding to the plate" else "Opening", name, onCancel = onCancel.takeIf { !adding }) { CircularProgressIndicator(Modifier.size(28.dp), color = C.Accent, strokeWidth = 3.dp) }
+            LaunchedEffect(adding) { if (adding != null) { repeat(2) { withFrameNanos {} }; adding.complete(Unit) } }
+            BusyCard(if (adding != null) "Adding to the plate" else "Opening", name, onCancel = onCancel.takeIf { adding == null }) { CircularProgressIndicator(Modifier.size(28.dp), color = C.Accent, strokeWidth = 3.dp) }
         }
     }
 }

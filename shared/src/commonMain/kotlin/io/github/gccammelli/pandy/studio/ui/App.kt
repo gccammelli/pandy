@@ -103,12 +103,13 @@ object StudioSession {
 
     /** The name of the file being opened, while it is read: the tab waits for it ([OpeningOverlay]). */
     var opening by mutableStateOf<String?>(null); private set
-    /** The files are read and about to go in the editor, which can take seconds and can't be stopped: the card says so, without Cancel. */
-    var adding by mutableStateOf(false); private set
+    /**
+     * Set once the files are read and about to go in the editor, which can take seconds and can't be stopped: the card says
+     * so, without Cancel. To be completed when that has been drawn.
+     */
+    internal var adding by mutableStateOf<CompletableDeferred<Unit>?>(null); private set
     /** The card with Cancel is on the screen ([OpeningOverlay]). Not when Studio isn't shown, or a file opens before the card would show. */
     internal var cardShows = false
-    /** Completed once the card without Cancel has been drawn. */
-    internal var cardDrawn: CompletableDeferred<Unit>? = null
 
     /** Where files are read: never on the main thread, as a big one takes long. */
     internal var reading: CoroutineContext = Dispatchers.Default
@@ -203,8 +204,7 @@ object StudioSession {
      */
     private suspend fun lastCall(somethingToAdd: Boolean) {
         if (cardShows && somethingToAdd) {
-            val drawn = CompletableDeferred<Unit>().also { cardDrawn = it }
-            adding = true
+            val drawn = CompletableDeferred<Unit>().also { adding = it }
             withTimeoutOrNull(CARD_DRAWN_WITHIN) { drawn.await() }
         }
         // Also a file that fails after Cancel says so with its own error: without this, those before it would still go in.
@@ -255,7 +255,7 @@ object StudioSession {
             }
             if (failed.isNotEmpty()) notice = failed.joinToString("\n")
         } finally {
-            opening = null; adding = false; cardDrawn = null
+            opening = null; adding = null
         }
         opened.forEach { (name, bytes) -> keep(name, bytes) }
         return opened.isNotEmpty()
@@ -282,7 +282,7 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = false; cardShows = false; cardDrawn = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**

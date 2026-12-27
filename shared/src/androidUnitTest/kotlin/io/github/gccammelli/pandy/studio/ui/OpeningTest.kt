@@ -530,7 +530,7 @@ class OpeningTest {
         waitForIdle(); mainClock.advanceTimeBy(400); text("Cancel").assertExists()
         mainClock.autoAdvance = false
         gate.step(); idleMain()
-        assertTrue(StudioSession.adding); assertTrue(names().isEmpty())
+        assertTrue(StudioSession.adding != null); assertTrue(names().isEmpty())
     }
 
     /** Putting a big file in the editor stops the screen for seconds: by then it must not show a Cancel that does nothing. */
@@ -544,7 +544,7 @@ class OpeningTest {
         }
         assertTrue(frames >= 3, "$frames frames")
         compose.mainClock.autoAdvance = true; compose.waitForIdle()
-        compose.runOnIdle { assertEquals(listOf("big"), names()); assertTrue(!StudioSession.adding); assertEquals(StudioScreen.Plate, nav.current) }
+        compose.runOnIdle { assertEquals(listOf("big"), names()); assertNull(StudioSession.adding); assertEquals(StudioScreen.Plate, nav.current) }
     }
 
     @Test fun cancelAtTheLastMomentStillCounts() {
@@ -553,7 +553,7 @@ class OpeningTest {
         StudioSession.cancelOpening()
         compose.mainClock.autoAdvance = true
         compose.waitForMain { StudioSession.opening == null }
-        compose.runOnIdle { assertTrue(names().isEmpty()); assertTrue(!StudioSession.adding); assertEquals(StudioScreen.Home, nav.current); assertNull(StudioSession.notice) }
+        compose.runOnIdle { assertTrue(names().isEmpty()); assertNull(StudioSession.adding); assertEquals(StudioScreen.Home, nav.current); assertNull(StudioSession.notice) }
     }
 
     /** An app in the background draws no frames: the files go in without. */
@@ -578,6 +578,23 @@ class OpeningTest {
         compose.waitForIdle(); compose.mainClock.advanceTimeBy(400); text("Cancel").assertExists()
         compose.runOnIdle { away.value = true }; compose.waitForIdle(); compose.mainClock.autoAdvance = false
         gate.step(); idleMain(); assertEquals(listOf("quick", "slow"), names())
+        compose.mainClock.autoAdvance = true
+    }
+
+    /** Two openings one right after the other, with no frame in between: the card has to be drawn without Cancel for each, and neither waits longer than that. */
+    @Test fun aSecondOpeningRightAfterTheFirstIsDrawnToo() {
+        show { Home(studio, nav) }
+        readWithTheCard()
+        val first = StudioSession.adding
+        runCatching { offer("next.stl") }
+        var frames = 0
+        while (names().isEmpty()) { assertTrue(frames++ < 20); compose.mainClock.advanceTimeByFrame(); idleMain() }
+        idleMain(); assertEquals("next.stl", StudioSession.opening)
+        gate.step(); idleMain()
+        assertTrue(StudioSession.adding != null && StudioSession.adding !== first); assertEquals(listOf("big"), names())
+        frames = 0
+        while (names().size == 1) { assertTrue(frames++ < 20, "it waits for a frame that was there"); compose.mainClock.advanceTimeByFrame(); idleMain() }
+        assertEquals(listOf("big", "next"), names())
         compose.mainClock.autoAdvance = true
     }
 }

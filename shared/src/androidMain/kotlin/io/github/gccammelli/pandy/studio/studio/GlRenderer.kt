@@ -109,6 +109,9 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
     }
 
     private fun drawObjects(f: Frame, vp: Mat4) {
+        // Drop meshes no longer on the plate, before new ones need the room.
+        val live = f.objects.map { it.first }.toSet()
+        meshCache.keys.filter { it !in live }.forEach { m -> glDeleteBuffers(1, intArrayOf(meshCache.remove(m)!!.first), 0) }
         glUseProgram(meshProgram)
         val eye = camera.eye()
         f.objects.forEachIndexed { i, (mesh, model) ->
@@ -124,9 +127,6 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
             glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
-        // Drop meshes no longer on the plate.
-        val live = f.objects.map { it.first }.toSet()
-        meshCache.keys.filter { it !in live }.forEach { m -> glDeleteBuffers(1, intArrayOf(meshCache.remove(m)!!.first), 0) }
     }
 
     /** Hands the mesh to the graphics chip a piece at a time: a big one that just fits in memory must not need it three times over. */

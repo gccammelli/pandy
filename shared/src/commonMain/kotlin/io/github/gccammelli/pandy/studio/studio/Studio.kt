@@ -410,13 +410,21 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     /** Puts a sample model on the plate being edited, or, with [replace], in place of everything in the editor. */
     fun addSample(name: String, mesh: io.github.gccammelli.pandy.studio.model.Mesh, replace: Boolean = false) {
-        val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
-        po.x = scene.bed.centerX; po.y = scene.bed.centerY
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
-        scene.add(po)
-        if (scene.objects.size > 1) arrangePlate()
+        allOrNothing {
+            val po = PlateObject.of(scene.newId(), SceneObject(name, mesh, Mat4.identity()))
+            po.x = scene.bed.centerX; po.y = scene.bed.centerY
+            if (replace) scene.replacePlates(listOf(ScenePlate()))
+            scene.add(po)
+            if (scene.objects.size > 1) arrangePlate()
+        }
         invalidate()
     }
+
+    /**
+     * Makes a [change] to the scene all at once. When it fails on the way (out of memory), the plates, where everything
+     * stands on them, the plate being edited and the selection are as they were: a project can't be got back.
+     */
+    private fun allOrNothing(change: () -> Unit) = androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot(change)
 
     fun duplicate(id: Long) {
         val o = scene.objects.firstOrNull { it.id == id } ?: return
@@ -448,25 +456,29 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             }
         }
         val edit = file.plates.indexOfFirst { it.id == plate }.coerceAtLeast(0)
-        if (replace) { scene.replacePlates(plates, edit); invalidate(); return }
+        if (replace) { allOrNothing { scene.replacePlates(plates, edit) }; invalidate(); return }
         // The project's first plate fills the plate being edited when that one is empty and last, so the plates stay in order.
-        val first = if (scene.objects.isEmpty() && scene.current == scene.plates.lastIndex) scene.current else scene.addPlate()
-        scene.plates[first].name = plates[0].name; scene.plates[first].objects.addAll(plates[0].objects)
-        plates.drop(1).forEach { scene.plates.add(it) }
-        scene.selectPlate(first + edit); scene.touch(); invalidate()
+        allOrNothing {
+            val first = if (scene.objects.isEmpty() && scene.current == scene.plates.lastIndex) scene.current else scene.addPlate()
+            scene.plates[first].name = plates[0].name; scene.plates[first].objects.addAll(plates[0].objects)
+            plates.drop(1).forEach { scene.plates.add(it) }
+            scene.selectPlate(first + edit); scene.touch()
+        }
+        invalidate()
     }
 
     private fun addModels(file: ModelFile.Models, replace: Boolean) {
-        // All of them first: when one can't be made (out of memory), what is in the editor stays.
-        val objects = file.models.map { model ->
-            PlateObject.of(scene.newId(), model).also { po ->
-                // Drop new models in the middle of the bed when they come from a file with no placement of their own.
-                if (!file.placed || file.models.size == 1) { po.x = scene.bed.centerX; po.y = scene.bed.centerY }
+        allOrNothing {
+            if (replace) scene.replacePlates(listOf(ScenePlate()))
+            file.models.forEach { model ->
+                PlateObject.of(scene.newId(), model).also { po ->
+                    // Drop new models in the middle of the bed when they come from a file with no placement of their own.
+                    if (!file.placed || file.models.size == 1) { po.x = scene.bed.centerX; po.y = scene.bed.centerY }
+                    scene.add(po)
+                }
             }
+            if (scene.objects.size > 1 && !file.placed) arrangePlate()
         }
-        if (replace) scene.replacePlates(listOf(ScenePlate()))
-        objects.forEach { scene.add(it) }
-        if (scene.objects.size > 1 && !file.placed) arrangePlate()
         invalidate()
     }
 

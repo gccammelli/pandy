@@ -316,6 +316,42 @@ class StudioLogicTest {
         assertEquals(listOf("old"), s.scene.allObjects.map { it.name })
     }
 
+    /** Arranging comes last and looks at every mesh, so it can still fail when the new models stand on the plate already. */
+    @Test fun aFailureWhileArrangingLeavesEverythingWhereItWas() {
+        val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("one", cube); s.addPlate(); s.addSample("two", cube); s.addSample("three", cube)
+        s.scene.objects[0].let { it.x = 33f; it.y = 44f }; s.scene.selected = s.scene.objects[0].id
+        fun state() = listOf(s.scene.plates.map { p -> p.name to p.objects.map { listOf(it.id, it.name, it.x, it.y) } }, s.scene.current, s.scene.selected)
+        val before = state(); val plates = s.scene.plates.toList()
+        val good = PlacedModel.of(SceneObject("good", cube, Mat4.identity()))
+        val bad = PlacedModel.of(SceneObject("bad", Shapes.box(10f, 10f, 10f), Mat4.identity())).also { it.mesh.indices[0] = 99 }
+        for (replace in listOf(true, false)) {
+            assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.Models(listOf(good, bad), placed = false), 1, replace) }
+            assertEquals(before, state()); assertEquals(plates, s.scene.plates.toList())
+        }
+        // A sample joins what is there, and arranges it: here it is an old model that can't be looked at any more.
+        s.scene.objects[1].mesh.indices[0] = 99
+        assertFailsWith<IllegalArgumentException> { s.addSample("four", Shapes.box(5f, 5f, 5f)) }
+        assertEquals(before, state())
+        s.addSample("five", cube, replace = true); assertEquals(listOf("five"), s.scene.allObjects.map { it.name })
+    }
+
+    /** A change that failed changed nothing, so a plate that is sliced stays sliced; one that worked drops the slice. */
+    @Test fun aSliceOutlivesAChangeThatFailed() = runBlocking<Unit> {
+        val host = object : Platform by StudioTestHost() {
+            override suspend fun slice(job: SliceJob, onLog: (String) -> Unit) = SliceRun(SliceOutcome(0, "Success."), 0, Zip.write(listOf("Metadata/plate_1.gcode" to "G1 X1".encodeToByteArray())), 1, emptyList(), null)
+        }
+        val s = Studio(host, this); s.load().join(); val cube = Shapes.box(10f, 10f, 10f)
+        s.addSample("old", cube); s.slice(); while (s.state is SliceState.Running) kotlinx.coroutines.yield()
+        val sliced = assertIs<SliceState.Done>(s.state); val shown = listOf(s.scene.preview, s.scene.mode, s.scene.layerLow, s.scene.layerHigh)
+        val bad = PlacedModel.of(SceneObject("bad", Shapes.box(10f, 10f, 10f), Mat4.identity())).also { it.mesh.indices[0] = 99 }
+        for (replace in listOf(true, false)) {
+            assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.Models(listOf(bad, bad), placed = false), 1, replace) }
+            assertSame(sliced, s.state); assertEquals(shown, listOf(s.scene.preview, s.scene.mode, s.scene.layerLow, s.scene.layerHigh)); assertEquals(listOf("old"), s.scene.allObjects.map { it.name })
+        }
+        s.addSample("new", cube); assertEquals(SliceState.Idle, s.state); assertNull(s.scene.preview)
+    }
+
     @Test fun aPlainFilesOwnLayoutIsKeptAndOneWithoutObjectsIsRefused() {
         val s = loaded(); val cube = Shapes.box(10f, 10f, 10f)
         val pair = listOf(SceneObject("one", cube, Mat4.translation(30f, 40f, 0f)), SceneObject("two", cube, Mat4.translation(70f, 40f, 0f)))
