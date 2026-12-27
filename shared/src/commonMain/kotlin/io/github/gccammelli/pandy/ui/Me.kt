@@ -492,7 +492,8 @@ fun AboutScreen() {
 
 /**
  * Models: MakerWorld in a web view, signed in with the user's own Bambu account; "Print" goes through Pandy. A long press on
- * MakerWorld (the tab, or Me's shortcut) switches to Thingiverse or Printables, whose STL files Pandy wraps and slices too.
+ * MakerWorld (the tab, or Me's shortcut) switches to Thingiverse or Printables, whose STL files Pandy wraps and slices too, or to
+ * Cults3D, whose downloads are saved.
  */
 @Composable
 fun ModelsTab() = Column(Modifier.fillMaxSize().background(C.Card).statusBarsPadding()) {

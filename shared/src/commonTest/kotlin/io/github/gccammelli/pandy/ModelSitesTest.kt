@@ -23,14 +23,27 @@ class ModelSitesTest {
         assertTrue(ModelSite.Thingiverse.ownsFile("https://thingiverse.com:443/a.stl#x"))
     }
 
-    @Test fun othersListsTheTwoOtherSites() {
-        assertEquals(listOf(ModelSite.Thingiverse, ModelSite.Printables), ModelSite.MakerWorld.others)
-        assertEquals(3, ModelSite.entries.size)
+    @Test fun othersListsTheOtherSites() {
+        assertEquals(listOf(ModelSite.Thingiverse, ModelSite.Printables, ModelSite.Cults3D), ModelSite.MakerWorld.others)
+        assertEquals(4, ModelSite.entries.size)
     }
 
     @Test fun theNewSitesAndTheirSignInLoadInPandy() {
-        for (h in listOf("www.thingiverse.com", "cdn.thingiverse.com", "www.printables.com", "account.prusa3d.com")) assertTrue(inAppPage("https", h), h)
+        for (h in listOf("www.thingiverse.com", "cdn.thingiverse.com", "www.printables.com", "account.prusa3d.com", "cults3d.com", "www.cults3d.com")) assertTrue(inAppPage("https", h), h)
         assertFalse(inAppPage("https", "thingiverse.com.evil.example"))
+        assertFalse(inAppPage("https", "cults3d.com.evil.example"))
+        assertFalse(inAppPage("https", "notcults3d.com"))
+    }
+
+    @Test fun cults3dOwnsItsPagesAndFilesAndIsNeverPrinted() {
+        assertEquals("https://cults3d.com/en", ModelSite.Cults3D.home)
+        assertTrue(ModelSite.Cults3D.ownsPage("cults3d.com"))
+        assertFalse(ModelSite.Cults3D.ownsPage("cults3d.com.evil.example"))
+        assertTrue(ModelSite.Cults3D.ownsFile("https://downloader.cults3d.com/a/model.zip?x=1"))
+        assertFalse(ModelSite.Cults3D.ownsFile("https://notcults3d.com/model.zip"))
+        // Its downloads are only saved: no Print button, whatever the printer does.
+        for (p in PrinterAvailability.entries) assertFalse(canPrintFromPage(ModelSite.Cults3D, p), p.name)
+        assertEquals(listOf(ModelSite.Cults3D), ModelSite.entries.filter { !it.prints })
     }
 
     @Test fun onlyStlAndThreeMfCanBePrinted() {
@@ -67,6 +80,19 @@ class ModelSitesTest {
         assertEquals("100%.stl", downloadName("100%.stl")) // not an escape: kept
         assertEquals("evil.stl", downloadName("..%2F..%2Fevil.stl")) // no folder parts, even encoded
         assertEquals("model", downloadName(""))
+    }
+
+    @Test fun downloadNamesCantHideTheirEndingBehindTextDirectionControls() {
+        assertEquals("modellts.apk", downloadName("model\u202Elts.apk"))
+        assertEquals("modellts.apk", downloadName("model%E2%80%AElts.apk")) // percent-encoded
+        for (c in "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069") assertEquals("a.stl", downloadName("a$c.st${c}l"), c.code.toString(16))
+        assertEquals("model", downloadName("\u202E"))
+        assertEquals("\u05DE\u05D5\u05D3\u05DC.stl", downloadName("\u05DE\u05D5\u05D3\u05DC.stl")) // right-to-left letters stay
+    }
+
+    @Test fun onlyModelsAndArchivesKeepTheirNameWithoutAFileType() {
+        for (name in listOf("a.stl", "a.3MF", "a.obj", "a.step", "a.stp", "a.zip", "a.7z", "a.rar")) assertTrue(isModelOrArchive(name), name)
+        for (name in listOf("a.apk", "a.html", "a.js", "a.sh", "a.zip.apk", "zip", "")) assertFalse(isModelOrArchive(name), name)
     }
 
     @Test fun thingiverseAndPrintablesAlwaysOfferPrintWithAPrinterAndMakerWorldNeedsItReady() {

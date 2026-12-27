@@ -169,6 +169,7 @@ private fun downloadMime(name: String) = when (name.substringBefore('?').substri
     "obj" -> "model/obj"
     "step", "stp" -> "model/step"
     "iges", "igs" -> "model/iges"
+    "zip" -> "application/zip" // so that Android names a second copy "model (1).zip"
     "gcode" -> "application/octet-stream"
     "png" -> "image/png"
     "jpg", "jpeg" -> "image/jpeg"

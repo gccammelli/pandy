@@ -8,6 +8,7 @@
 <li>Browses print files, history, reprints and timelapses</li>
 <li>Alerts you when a print finishes, fails or needs attention, even with the screen off</li>
 <li>Opens MakerWorld, Printables and Thingiverse model pages, then slices and prints the models</li>
+<li>Opens Cults3D model pages and saves their files</li>
 <li>Studio: opens STL and 3MF files, arranges them on the plate, slices them and shows the layers before printing</li>
 </ul>
 

@@ -1,6 +1,6 @@
 # Thingiverse and Printables
 
-Android (OnePlus A3003, debug build, demo printer), 28 October 2026.
+Android (debug build, demo printer), 28 October 2026.
 
 - `long-press-menu.png`: long-pressing the Models tab (or Me's MakerWorld shortcut) offers MakerWorld, Thingiverse and Printables.
 - `thingiverse.png`: Thingiverse in the Models tab.
