@@ -47,6 +47,7 @@ class PhoneSlicerEdgeTest {
         assertTrue("no output plate" in message(result.replace("\"output_plate\":1", "\"output_plate\":\"x\"")))
         assertTrue("no output plate" in message(result.replace(",\"output_plate\":1", "")))
         assertTrue("no sliced file" in message(result, ByteArray(0)))
+        assertTrue("too large for Pandy to check" in message(result, tooLarge(file)))
         assertTrue("build plate" in message(result.replace("textured", "other")))
     }
 

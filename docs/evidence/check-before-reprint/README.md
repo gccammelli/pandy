@@ -8,5 +8,6 @@ Drawn by the test suite (Robolectric, 411 × 891), 27 December 2026, with the de
 - `after-problem.png`: something was found.
 - `after-question.png`: Send asks, with the reason.
 - `after-slow.png`: Send was tapped, and the check takes longer than four seconds.
+- `after-late.png`: Send was tapped during the check, which then couldn't read the file.
 
 Not covered here: a phone, a real printer, Home Assistant's file cache and iOS.

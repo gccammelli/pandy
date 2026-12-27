@@ -75,6 +75,60 @@ class PrintFileCheckTest {
         } finally { printer.stop() }
     }
 
+    @Test fun homeAssistantHandsOutTheWholeFileAlsoWhereThePrinterDoesNotAnswer() = runBlocking {
+        class Plain(val file: ByteArray?) : HaBackend {
+            override val base = "https://ha.example"
+            override suspend fun get(path: String) = error("unused")
+            override suspend fun post(path: String, body: String) = error("unused")
+            override suspend fun ws(commands: List<kotlinx.serialization.json.JsonObject>) = error("unused")
+            override suspend fun stream(subscribe: kotlinx.serialization.json.JsonObject, onEvent: (kotlinx.serialization.json.JsonObject) -> Unit) = error("unused")
+            override suspend fun bytes(path: String) = file ?: throw ApiException("no answer")
+        }
+        val f = file(1 to fine); val both = PreferPrimaryBackend(Plain(null), Plain(f))
+        assertEquals(fine, both.plateGcode(cached.copy(size = f.size.toLong()), 1)?.decodeToString()); assertFalse(both.usingPrimary)
+        for (size in listOf(0L, MAX_WHOLE_FILE + 1)) assertNull(both.plateGcode(cached.copy(size = size), 1))
+    }
+
+    /** Home Assistant puts its file on the printer only if there is none of that name and size: that one is then printed. */
+    @Test fun theFileThatIsOnThePrinterIsCheckedInsteadOfHomeAssistants() = runBlocking {
+        val good = file(1 to fine, padding = 500); val bad = file(1 to crash)
+        // The printer's files: name to content.
+        class Files(val files: Map<String, ByteArray>, val fail: Boolean, val folder: String) : PrinterStorage {
+            override suspend fun list(dir: String) = if (fail) throw ApiException("no answer") else if (dir == folder) files.map { (n, d) -> FileEntry(n, d.size.toLong(), "", n == "folder.3mf") } else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int) = files.getValue(path.substringAfterLast('/')).copyOfRange(offset.toInt(), offset.toInt() + length)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = error("nothing is written")
+        }
+        suspend fun check(inHome: ByteArray, onPrinter: Map<String, ByteArray>, size: Int, fail: Boolean = false, name: String = "cache/$size-a.3mf"): PrintFileCheck {
+            home.data = inHome; home.asked = 0
+            val printer = DirectPrinter(LanConfig("192.0.2.1", "SERIAL", "code", "X1C"), storageFactory = { Files(onPrinter, fail, if ("/" in name) "/cache" else "/") })
+            try { return checkWhatPrints(home, printer, CachedFile(name.substringAfterLast('/'), "SERIAL/prints/$name", size.toLong(), "", null), 1) } finally { printer.stop() }
+        }
+        val n = bad.size
+        // Under the same name, or the name the printer gave it.
+        for (name in listOf("$n-a.3mf", "a.3mf")) { assertIs<PrintFileCheck.Problems>(check(good, mapOf(name to bad), n)); assertEquals(0, home.asked) }
+        // Of another size or name, or none: Home Assistant's is put there, and is the one to check.
+        assertEquals(PrintFileCheck.Fine, check(good, mapOf("a.3mf" to bad), good.size)); assertEquals(1, home.asked)
+        assertEquals(PrintFileCheck.Fine, check(good, mapOf("b.3mf" to bad), n)); assertEquals(PrintFileCheck.Fine, check(good, emptyMap(), n))
+        assertIs<PrintFileCheck.Problems>(check(bad, mapOf("a.3mf" to good), n))
+        // In the printer's top folder; and a folder is no file.
+        assertIs<PrintFileCheck.Problems>(check(good, mapOf("a.3mf" to bad), n, name = "a.3mf"))
+        assertEquals(PrintFileCheck.Fine, check(good, mapOf("folder.3mf" to bad), n, name = "folder.3mf"))
+        // No answer from the printer: only Home Assistant's can be read.
+        assertEquals(PrintFileCheck.Fine, check(good, mapOf("a.3mf" to bad), n, fail = true))
+        // The printer's can't be read: Home Assistant's says nothing about it.
+        val broken = ByteArray(n) { 1 }; assertEquals(PrintFileCheck.Unknown, check(good, mapOf("a.3mf" to broken), n))
+        assertEquals(PrintFileCheck.Fine, checkWhatPrints(home.also { it.data = good }, null, cached.copy(size = 10), 1))
+    }
+
+    @Test fun aFileThatThePrinterCutsShortIsUnknown() = runBlocking {
+        val r = Random(4); val big = fine + buildString { repeat(1_000_000) { append("; ").append(r.nextLong()).append('\n') } }
+        val whole = Storage(file(1 to big))
+        val printer = DirectPrinter(LanConfig("192.0.2.1", "SERIAL", "code", "X1C"), storageFactory = { object : PrinterStorage by whole {
+            override suspend fun read(path: String, offset: Long, length: Int) = whole.read(path, offset, length).let { if (length == READ_PART) it.copyOf(length - 1) else it }
+        } })
+        try { assertEquals(PrintFileCheck.Unknown, printer.checkPrintFile(cached, 1)) } finally { printer.stop() }
+    }
+
     @Test fun aCheckNobodyWaitsForStopsBetweenTheParts() = runBlocking {
         val r = Random(3); val big = fine + buildString { repeat(1_000_000) { append("; ").append(r.nextLong()).append('\n') } }
         val gate = CompletableDeferred<Unit>(); val s = Storage(file(1 to big), gate); val printer = direct(s)

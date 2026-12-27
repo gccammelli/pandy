@@ -202,12 +202,22 @@ object Repo {
     val phoneSlicerPreferred get() = store.settings.getString("slicer_backend") != "server"
     fun preferPhoneSlicer(phone: Boolean) = store.settings.putString("slicer_backend", if (phone) null else "server")
 
-    /** Whether the person already chose to print [f] in spite of [reasons]. Another file or another reason asks again. */
-    fun acceptedPrint(f: CachedFile, reasons: List<String>) = printKey(f, reasons) in acceptedPrints()
-    fun acceptPrint(f: CachedFile, reasons: List<String>) =
-        store.settings.putString("accepted_prints", (acceptedPrints() - printKey(f, reasons) + printKey(f, reasons)).takeLast(50).joinToString("\n"))
+    /** Checks what the printer [serial] would print for [f]: see [checkWhatPrints]. */
+    suspend fun checkPrint(serial: String, f: CachedFile, plate: Int): PrintFileCheck {
+        val x = extras ?: return PrintFileCheck.Unknown
+        // While the printer doesn't answer directly, looking for its copy would only cost time.
+        val direct = directBackend?.takeIf { it !== x && it.config.serial == serial && (ha as? PreferPrimaryBackend)?.usingPrimary == true }
+        return checkWhatPrints(x, direct, f, plate)
+    }
+
+    /** Whether the person already chose to print [plate] of [f] on the printer [serial] in spite of [reasons]. Anything else asks again. */
+    fun acceptedPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons) in acceptedPrints()
+    fun acceptPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons).let {
+        store.settings.putString("accepted_prints", (acceptedPrints() - it + it).takeLast(50).joinToString("\n"))
+    }
     private fun acceptedPrints() = store.settings.getString("accepted_prints").orEmpty().split('\n').filter { it.isNotEmpty() }
-    private fun printKey(f: CachedFile, reasons: List<String>) = "${f.size}/${f.modified}/${reasons.hashCode()}/${f.name}".replace('\n', ' ')
+    private fun printKey(serial: String, f: CachedFile, plate: Int, reasons: List<String>) =
+        "$serial/$plate/${f.size}/${f.modified}/${reasons.hashCode()}/${f.name}".replace('\n', ' ')
 
     fun setSlicer(url: String?, token: String?) {
         store.settings.putString("slicer_url", url?.trim()?.ifEmpty { null })

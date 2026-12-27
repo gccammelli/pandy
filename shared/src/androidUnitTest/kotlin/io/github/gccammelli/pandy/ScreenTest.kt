@@ -841,7 +841,7 @@ class ScreenTest {
                 val said = warnings?.let { ",\"warnings\":" + JsonArray(it.map(::JsonPrimitive)) }.orEmpty()
                 val result = if(filaments==null) (if (warnings==null) "{}" else """{"plates":[]$said}""") else """{"plates":[{"index":1,"filaments":$filaments}]$said}"""
                 val metadata = if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
-                respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf(
+                respond(slicedFile(),headers=io.ktor.http.headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf(metadata)))
             }
@@ -852,7 +852,7 @@ class ScreenTest {
                 override suspend fun list(dir: String) = emptyList<FileEntry>()
                 override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
                 override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) {
-                    org.junit.Assert.assertArrayEquals(byteArrayOf(1,2,3),data); uploads += path
+                    org.junit.Assert.assertArrayEquals(slicedFile(),data); uploads += path
                 }
             }
         })
@@ -2215,13 +2215,15 @@ class ScreenTest {
         compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
         // Remembered for this file and reason only.
         val reasons = listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")
-        assertTrue(Repo.acceptedPrint(file, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint(file, reasons + "Another."))
-        org.junit.Assert.assertFalse(Repo.acceptedPrint(file.copy(modified = "2026-10-02T08:00"), reasons))
+        val serial = printer.serial
+        assertTrue(Repo.acceptedPrint(serial, file, 1, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 1, reasons + "Another."))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file.copy(modified = "2026-10-02T08:00"), 1, reasons))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 2, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint("OTHER", file, 1, reasons))
     }
 
     @Test fun anAnswerGivenBeforeIsNotAskedForAgain() {
         val file = CachedFile("Again.3mf", "TEST/prints/cache/Again.3mf", 10, "2026-10-01T08:00", null)
-        Repo.acceptPrint(file, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C."))
+        Repo.acceptPrint(printer.serial, file, 1, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C."))
         val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
         shown("You chose to print it anyway before.")
         compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
@@ -2242,6 +2244,27 @@ class ScreenTest {
             shown("Still checking the file"); compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
             compose.onNodeWithText("Send").performClick(); shown("Still checking the file"); compose.onNodeWithText("Print without waiting").performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aCheckThatFailsAfterSendWasTappedAsksBeforePrinting() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Late.3mf", "TEST/prints/cache/Late.3mf", 10, "", null), gate) { null }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); gate.complete(Unit)
+            shown("Print this file anyway?"); assertEquals(0, starts())
+            compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+            // By now the note under the file has said so.
+            compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aLateQuestionAboutAnUncheckedFileCanBeAnsweredWithYes() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Late.3mf", "TEST/prints/cache/Late.3mf", 10, "", null), gate) { null }
+            compose.onNodeWithText("Send").performClick(); gate.complete(Unit); shown("Print this file anyway?")
+            compose.onNodeWithText("Print anyway").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
         } finally { gate.complete(Unit) }
     }
 
@@ -4157,7 +4180,7 @@ class ScreenTest {
         for((role,state) in listOf("sensor.print_status" to "idle","binary_sensor.online" to "on")) { val id=printer.info.ids.getValue(role); values[id]=Entity(id,state,JsonObject(emptyMap())) }
         Repo.state.value=st.copy(printers=listOf(Printer(printer.info.copy(ams=emptyList()),values)))
         val http=io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { _ ->
-            respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf("Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
+            respond(slicedFile(),headers=io.ktor.http.headersOf("Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf("""{"plates":[{"index":1,"filaments":[{"id":"1","type":"PLA","color":"#FFFFFF"}]}]}""")))
         }).also { testHttpClients += it }
         val slicer=SlicerClient("http://slicer.invalid:8737",null,http=http,storageFactory={ object : PrinterStorage {

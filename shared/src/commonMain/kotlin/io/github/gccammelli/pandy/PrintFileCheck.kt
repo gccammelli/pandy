@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What Pandy found in a print file it didn't just slice, before it is printed again. */
 sealed interface PrintFileCheck {
@@ -24,9 +25,11 @@ private const val MAX_PLATE_GCODE = 64_000_000L
 internal const val READ_PART = 4_000_000
 private const val MAX_REASONS = 3
 
-/** The G-code of [plate] in a print file of [size] bytes, of which [fetch] reads a part. */
-internal suspend fun plateGcode(size: Long, plate: Int, fetch: suspend (offset: Long, length: Int) -> ByteArray): ByteArray? =
-    zipEntry(size, listOf(Regex("Metadata/plate_$plate\\.gcode")), MAX_PLATE_GCODE, fetch)?.second?.takeIf { it.isNotEmpty() }
+/** The G-code of [plate] in a print file of [size] bytes, of which [fetch] reads a part. [tooLarge]: see [zipEntry]. */
+internal suspend fun plateGcode(size: Long, plate: Int, max: Long = MAX_PLATE_GCODE, tooLarge: () -> Unit = {}, fetch: suspend (offset: Long, length: Int) -> ByteArray): ByteArray? {
+    val (_, gcode) = zipEntry(size, listOf(Regex("Metadata/plate_$plate\\.gcode")), max, tooLarge, fetch) ?: return null
+    return if (gcode.isEmpty()) null else gcode
+}
 
 /** Reads [plate] of a print file and checks its moves and temperatures. */
 suspend fun HaBackend.checkPrintFile(f: CachedFile, plate: Int): PrintFileCheck = withContext(Dispatchers.Default) {
@@ -34,12 +37,28 @@ suspend fun HaBackend.checkPrintFile(f: CachedFile, plate: Int): PrintFileCheck 
         val gcode = plateGcode(f, plate) ?: return@withContext PrintFileCheck.Unknown
         val problems = Safety.problems(GcodeText(gcode) { ensureActive() }, ownSlice = false)
         if (problems.isEmpty()) PrintFileCheck.Fine
-        else PrintFileCheck.Problems(problems.map { p -> p.replace(LINE, "").replaceFirstChar { it.uppercase() } }.distinct().take(MAX_REASONS))
+        else PrintFileCheck.Problems(problems.map { p -> p.replace(LINE, "").let { it.take(1).uppercase() + it.drop(1) } }.distinct().take(MAX_REASONS))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) { // also out of memory: the file is then as unknown as one that can't be read
         PrintFileCheck.Unknown
     }
+}
+
+/** How long the printer has to say whether it has a file. */
+private const val LOOK_MS = 5_000L
+
+/**
+ * Checks the copy of [f] that will be printed. Home Assistant keeps files of its own and puts one on the printer only if
+ * there is none of that name and size yet. Where Pandy reaches the printer itself ([direct]), it therefore looks there
+ * first; without it, or without an answer, only [files]' copy can be checked.
+ */
+internal suspend fun checkWhatPrints(files: HaBackend, direct: DirectPrinter?, f: CachedFile, plate: Int): PrintFileCheck {
+    val there = direct?.let { d ->
+        try { withContext(Dispatchers.Default) { withTimeoutOrNull(LOOK_MS) { d.copyOnPrinter(f) } } }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+    } ?: return files.checkPrintFile(f, plate)
+    return direct.checkPrintFile(there, plate)
 }
 
 /** Where in the file a problem is: of use to nobody who only wants to print it. */
