@@ -51,7 +51,7 @@ class ZipDamageTest {
         for (size in listOf(2L, 4L, -1L)) assertTrue(msg(zip64("a.txt" to "one", length = size)).startsWith("Malformed ZIP archive"), "$size")
     }
 
-    @Test fun anArchiveKnowsItsEntriesSizes() { assertEquals(3L, Zip.open(file).size("a.txt")); assertEquals(null, Zip.open(file).size("x")) }
+    @Test fun anArchiveKnowsItsEntriesSizes() { val archive = Zip.open(file); assertEquals(listOf(3L, 5L, 0L), archive.names.map(archive::size)) }
 
     @Test fun aNameThatDiffersBetweenTheHeadersIsRefused() = assertTrue("X.txt is damaged" in msg(changed(listOf(places("a.txt").last()), 'X')))
 }

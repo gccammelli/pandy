@@ -24,7 +24,7 @@ internal class ArchivedModel(private val archive: ZipArchive, private val entry:
     fun unpack(source: ByteArray): PrintableDownload.Model = readingArchive(source) {
         if (size > MAX_ARCHIVED_MODEL_BYTES) throw ApiException("\"$name\" is too large to print from the phone (64 MiB maximum)")
         // The declared size is the most the reader unpacks: it stops at the first byte beyond it, so a false one can't get around the limit.
-        val bytes = archive.read(entry) ?: throw ApiException(DAMAGED)
+        val bytes = archive.read { it == entry }.getValue(entry)
         // Only a model: an archive in the archive isn't opened.
         if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(Zip.open(bytes))) named(name, bytes) else throw ApiException("\"$name\" isn't a model Pandy can read")
     }
@@ -61,8 +61,8 @@ internal fun openPrintable(name: String, bytes: ByteArray, onStep: () -> Unit = 
 private fun archivedModels(archive: ZipArchive): List<ArchivedModel> = archive.names.mapNotNull { entry ->
     val parts = entry.split('/', '\\')
     if (!isPrintableModel(parts.last()) || parts.any { it == "__MACOSX" || it.startsWith(".") && it != "." && it != ".." }) return@mapNotNull null
-    val shown = parts.map(::visibleName).filter { it.isNotBlank() && it != "." && it != ".." }
-    ArchivedModel(archive, entry, shown.dropLast(1).joinToString("/"), shown.lastOrNull() ?: "model", archive.size(entry) ?: 0)
+    val folders = parts.dropLast(1).map(::visibleName).filter { it.isNotBlank() && it != "." && it != ".." }
+    ArchivedModel(archive, entry, folders.joinToString("/"), visibleName(parts.last()), archive.size(entry))
 }.sortedWith(compareBy<ArchivedModel> { it.folder.lowercase() }.thenBy { it.name.lowercase() })
 
 /** A 3MF is a ZIP too: one with 3D model parts. */
@@ -84,7 +84,7 @@ private fun <R> readingArchive(bytes: ByteArray, read: () -> R): R = try { read(
         isOutOfMemory(e) -> ApiException(OUT_OF_MEMORY)
         e !is Exception -> e
         hasPassword(bytes) -> ApiException("This ZIP file is locked with a password. Save it, and unpack it with another app.")
-        "expands to more than" in e.message.orEmpty() -> ApiException("This ZIP file is too large to open on the phone once unpacked")
+        "expands to more than" in "$e" -> ApiException("This ZIP file is too large to open on the phone once unpacked")
         else -> ApiException(DAMAGED)
     }
 }

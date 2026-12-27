@@ -1134,6 +1134,10 @@ class ScreenTest {
         }
     }
 
+    @Test fun aCults3dDownloadThatFailsWithoutAReasonNamesTheFile() = cults3dDownload("pack.zip",{ throw IllegalStateException() }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("Couldn't open pack.zip")
+    }
+
     @Test fun closingTheCults3dChoiceStopsReadingTheZip() {
         val realOpen=openDownload; val reading=java.util.concurrent.atomic.AtomicBoolean(); val stopped=java.util.concurrent.atomic.AtomicBoolean()
         openDownload={ _,_,step -> reading.set(true); try { while (true) { step(); Thread.sleep(5) }; error("never") } finally { stopped.set(true) } }

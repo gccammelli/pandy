@@ -48,6 +48,16 @@ class ModelArchiveTest {
         assertEquals("lid.stl", lid.name); assertContentEquals(stl, lid.bytes)
     }
 
+    @Test fun oddFolderPartsAreLeftOutOfWhatIsShown() {
+        val models = many(zip("./a/./x.stl" to stl, "b//y.stl" to stl, "c/\u202E/z.stl" to stl, "/d/w.stl" to stl))
+        assertEquals(listOf("a x.stl", "b y.stl", "c z.stl", "d w.stl"), models.map { "${it.folder} ${it.name}" })
+    }
+
+    @Test fun onlyModelPartsMakeAZipA3mf() {
+        assertEquals("x.stl", one("a.3mf", zip("3D/notes.txt" to stl, "old/3D/part.model" to stl, "x.stl" to stl)).name)
+        assertEquals("a.3mf", one("a.zip", zip("/3D/3dmodel.model" to stl)).name) // some programs write a leading slash
+    }
+
     @Test fun filesThatCantBePrintedSayWhy() {
         assertTrue("no STL or 3MF" in why(zip("a.txt" to stl, "b.zip" to zip("c.stl" to stl)))) // an archive in the archive isn't opened
         assertTrue("no STL or 3MF" in why(zip("folder/" to ByteArray(0))))
