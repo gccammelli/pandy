@@ -90,7 +90,7 @@ class SlicerInstallerTest {
         (androidx.core.content.FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }.get(null) as MutableMap<*, *>).clear()
     }
 
-    @After fun stop() { server.close(); SlicerInstaller.debugRelease = null; SlicerInstaller.started.value = 0; file.parentFile?.deleteRecursively() }
+    @After fun stop() { server.close(); SlicerInstaller.debugRelease = null; SlicerInstaller.started.value = 0; SlicerInstaller.freeSpace = { it.usableSpace }; file.parentFile?.deleteRecursively() }
 
     private val part get() = File(file.parentFile, "${sha(apk)}.part")
 
@@ -152,6 +152,13 @@ class SlicerInstallerTest {
         breaksAfter = null
         install()
         assertEquals(100_000, asked.last()); assertEquals(Intent.ACTION_VIEW, started()!!.action)
+    }
+
+    @Test fun aFullPhoneIsSaidAndDoesNotKeepTheUnfinishedFile() {
+        archiveIs(plugin, "pandy developer")
+        breaksAfter = 200_000; SlicerInstaller.freeSpace = { 0 }
+        refused("enough free space")
+        assertFalse(part.exists()); assertEquals(listOf(0), asked.toList())
     }
 
     @Test fun awayFromPandyTheDownloadWaitsAndAndroidIsAskedOnceItIsBack() = runBlocking {

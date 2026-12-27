@@ -137,6 +137,10 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
             val had = part.length()
             try { downloadRest(d, part, progress); break } catch (e: IOException) {
                 coroutineContext.ensureActive()
+                if (freeSpace(folder) < NO_ROOM) { // what has arrived only takes room the phone doesn't have
+                    part.delete()
+                    throw ApiException("There isn't enough free space on this phone for the slicer (about ${d.size / 1_000_000} MB).")
+                }
                 if (part.length() > had) failures = 0
                 if (++failures >= ATTEMPTS) {
                     if (started.value > 0) throw e
@@ -204,6 +208,9 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         private val writing = kotlinx.coroutines.sync.Mutex()
         /** How many of Pandy's activities are on the screen (between onStart and onStop). */
         val started = MutableStateFlow(0)
+        /** Replaced in tests. */
+        @Volatile internal var freeSpace: (File) -> Long = { it.usableSpace }
+        private const val NO_ROOM = 1_000_000L
         private const val PART = ".part"
         private const val PART_DAYS = 7
         /** Connections in a row that brought nothing before the download is reported as failed. */

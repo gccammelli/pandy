@@ -127,14 +127,17 @@ object SlicerDownload {
     var error by mutableStateOf<String?>(null); private set
     /** Android was asked to install the plugin for the first time ([GetSlicer]). */
     var handed by mutableStateOf(false)
+    /** What was started last is the first install, not an update. */
+    private var first = false
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
     private var job: Job? = null
     /** Tells the running download from one that was cancelled but hasn't stopped yet. */
     private var current: Any? = null
 
     /** Runs [work], which reports its progress, unless a download is running already. */
-    fun start(work: suspend (progress: (Float) -> Unit) -> Unit) {
+    fun start(first: Boolean = false, work: suspend (progress: (Float) -> Unit) -> Unit) {
         if (busy) return
+        this.first = first
         val me = Any()
         current = me; busy = true; error = null; progress = null
         // Undispatched: a tap is answered at once, also when there is nothing to download.
@@ -149,7 +152,10 @@ object SlicerDownload {
     /** Stops the download, and forgets an earlier failure. What has arrived is kept for the next one. */
     fun cancel() { current = null; job?.cancel(); job = null; busy = false; progress = null; error = null }
 
-    fun reset() { cancel(); handed = false }
+    /** Studio found the plugin installed: the first install is over, however it went. An update is left alone. */
+    fun installed() { if (first) reset() }
+
+    fun reset() { cancel(); handed = false; first = false }
 }
 
 @Composable
@@ -172,6 +178,8 @@ private fun DownloadProgress() {
 fun UpdateSlicer(why: String? = null, onClose: (() -> Unit)? = null) {
     val ui = LocalPlatform.current
     val busy = SlicerDownload.busy
+    // Goes with the card (the notice stays): the next card may offer a newer one.
+    DisposableEffect(Unit) { onDispose { if (SlicerDownload.error == NO_NEWER_SLICER) SlicerDownload.cancel() } }
     val next = StudioSession.pluginUpdate
     // Kept for the session, so leaving Studio while Android installs it doesn't lose it.
     val target = StudioSession.pluginInstalling
@@ -256,7 +264,7 @@ fun GetSlicer() {
             if (busy) {
                 DownloadProgress()
             } else AccentButton(if (handed) "Install again" else "Download and install") {
-                SlicerDownload.start { progress -> ui.installSlicerPlugin(progress); SlicerDownload.handed = true }
+                SlicerDownload.start(first = true) { progress -> ui.installSlicerPlugin(progress); SlicerDownload.handed = true }
             }
             if (handed && !busy) { Gap(8.dp); T("Confirm the installation when Android asks. Studio opens here as soon as it is done.", 13.sp, C.Sub, lh = 18.sp) }
             SlicerDownload.error?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }

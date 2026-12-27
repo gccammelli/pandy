@@ -191,6 +191,36 @@ class StudioTabTest {
         compose.onNodeWithText("Download and install").assertExists()
     }
 
+    @Test fun aFirstInstallThatEndsInAnotherTabLeavesNothingBehind() {
+        val download = io.github.gccammelli.pandy.studio.ui.SlicerDownload
+        Nav.tab = STUDIO_TAB
+        show { Tabs(st, printer) }
+        installError = ApiException("The slicer download failed (503).")
+        compose.onNodeWithText("Download and install").performClick()
+        compose.waitUntil(5000) { download.error != null }
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Get the slicer").fetchSemanticsNodes().isEmpty() }
+        pluginInstalled = true; pluginVersion = "0.1.5"; latestPlugin = Result.success(v015)
+        compose.runOnIdle { download.handed = true; Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("What are you printing?").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { assertNull(download.error); assertFalse(download.handed) }
+    }
+
+    @Test fun openingStudioLeavesAnUpdateBeingDownloadedAlone() {
+        pluginInstalled = true; pluginVersion = "0.1.4"; latestPlugin = Result.success(v015)
+        downloadGate = kotlinx.coroutines.CompletableDeferred()
+        Nav.tab = STUDIO_TAB
+        show { Tabs(st, printer) }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Update slicer").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Update slicer").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Update the slicer").fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, installs)
+    }
+
     @Test fun aSlicerDownloadCanBeCancelledAndStartedAgain() {
         downloadGate = kotlinx.coroutines.CompletableDeferred()
         Nav.tab = STUDIO_TAB
@@ -465,6 +495,10 @@ class StudioTabTest {
         compose.onNodeWithText("Update slicer").performClick()
         compose.waitUntil(5000) { compose.onAllNodesWithText("Update the slicer").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("No newer slicer is published yet. Try again later.").assertExists()
+        // A newer one is offered later: its card doesn't start with the old answer.
+        compose.runOnIdle { StudioSession.notice = null; StudioSession.pluginUpdate = v015.copy(version = "v0.1.6") }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Update the slicer").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("No newer slicer is published yet. Try again later.").assertDoesNotExist()
     }
 
     @Test fun anUpdateInstalledWhileStudioWasAwayClearsItsOfferAndTheFailureItWasFor() {

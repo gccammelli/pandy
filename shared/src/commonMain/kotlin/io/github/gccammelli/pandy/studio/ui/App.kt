@@ -394,7 +394,7 @@ fun StudioTab(p: Printer) {
     val host = ui.studio ?: return
     var installed by remember { mutableStateOf(ui.phoneSlicerAvailable()) }
     if (!installed) {
-        LaunchedEffect(Unit) { while (!ui.phoneSlicerAvailable()) delay(1000); SlicerDownload.reset(); installed = true }
+        LaunchedEffect(Unit) { while (!ui.phoneSlicerAvailable()) delay(1000); installed = true }
         GetSlicer()
         return
     }
@@ -407,6 +407,7 @@ fun StudioTab(p: Printer) {
     LaunchedEffect(studio, known, flow, p.serial) { studio.setConnectedNozzles(known, flow, p.serial) }
     val nav = StudioSession.nav
     LaunchedEffect(Unit) {
+        SlicerDownload.installed()
         // An update installed while Studio was away: its offer goes, and so does the failure it was for.
         reconcilePluginUpdate(ui)
         checkPluginUpdate(ui)
