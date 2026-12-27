@@ -546,8 +546,8 @@ class SequenceGcodeTest {
         for (odd in listOf("G92 Z", "G92 X", "G1Z9", "G1 Z$nines", "G1 X$nines", "G92 Z$nines", "G1 Z1e9999", "G1 X5 X6", "G92 E", "G2 X25 Y25 I$nines J0"))
             for (laid in listOf("G1 X30 Y20 E1", "G1 E5", "G1 X30 E1\nG1 Z2\nG1 X35 E1", "G2 X30 Y20 I5 J0 E1"))
                 assertTrue(problems("$start$odd\n$laid\n$then").any { "from a height Pandy does not know" in it }, "${odd.take(20)}, $laid")
-        // Once moves have named all of it, and where nothing is laid on the plate, it goes on as before.
-        for (odd in listOf("G92 Z", "G1Z9", "G1 Z$nines")) for (g in listOf("", "G1 X30 Y20 Z3\nG1 X30 E1\n", "G1 Z3\nG1 X30\nG1 Y20\nG1 X25 E1\n", "G1 X-20 E5\n"))
+        // Once a move has named the height, and where nothing is laid on the plate, it goes on as before.
+        for (odd in listOf("G92 Z", "G1Z9", "G1 Z$nines")) for (g in listOf("", "G1 X30 Y20 Z3\nG1 X30 E1\n", "G1 Z3\nG1 E60\nG1 X25 E1\n", "G1 X-20 E5\n"))
             assertTrue(problems("$start$odd\n$g$then").none { "from a height" in it }, "${odd.take(20)}, $g")
         // Another maker's own command, which lays nothing.
         assertEquals(emptyList(), problems(start + "G9111 bedTemp=60 extruderTemp=220\n; CHANGE_LAYER\nG1 X30 Y20 Z0.2\nG1 X40 E1\n"))

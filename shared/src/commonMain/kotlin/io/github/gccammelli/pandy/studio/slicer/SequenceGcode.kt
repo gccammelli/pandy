@@ -257,8 +257,8 @@ object SequenceGcode {
         /** After homing, a G380 (which may stop early) or a skippable block that moved further than a hop in Z, until a move names a height: material laid there has no known top. */
         private var heightLost: Lost? = null
         /**
-         * Whether a line in the start sequence that isn't written as slicers write it has left the head no known place, until
-         * moves have named all of it. The printer makers' own start codes lay material before they name the height again after
+         * Whether a line in the start sequence that isn't written as slicers write it has left the head no known height, until
+         * a move names one. The printer makers' own start codes lay material before they name the height again after
          * homing, so that alone is not refused there; after such a line it is, and a height named later doesn't make up for it.
          */
         private var astray = false
@@ -608,7 +608,7 @@ object SequenceGcode {
                     b.add(topZ, p); if (topZ > top) top = topZ
                 }
             }
-            if (kx && ky && kz && heightLost == null) astray = false
+            if (heightLost == null) astray = false
             x = nx; y = ny; z = nz
             // Relative E moves the extruder's coordinate on too, for a later switch to absolute E.
             if (ev != null) e = if (eAbsolute) ev else e + ev
