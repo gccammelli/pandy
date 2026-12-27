@@ -9,11 +9,15 @@ import androidx.core.content.FileProvider
 import io.github.gccammelli.pandy.studio.ui.PLUGIN_RELEASE
 import io.github.gccammelli.pandy.studio.ui.PluginDownload
 import io.github.gccammelli.pandy.studio.ui.pluginDownload
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -153,12 +157,18 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         if (!part.renameTo(to)) throw ApiException("The slicer download could not be saved.")
     }
 
+    /** Runs [read], which blocks on [c], and closes [c] after it or as soon as it is cancelled: a silent server isn't waited for. */
+    private suspend fun stoppable(c: HttpURLConnection, read: suspend () -> Unit) = coroutineScope {
+        val watch = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { c.disconnect() } }
+        try { read() } finally { watch.cancel() }
+    }
+
     /** One connection: adds what is missing to [part], then checks all of it. A file that isn't the published one is deleted. */
     private suspend fun downloadRest(d: PluginDownload, part: File, progress: (Float) -> Unit) {
         var total = part.length()
         if (total < d.size) {
             val c = open(d.url)
-            try {
+            stoppable(c) {
                 if (total > 0) c.setRequestProperty("Range", "bytes=$total-")
                 val code = c.responseCode
                 val continues = code == 206 && c.getHeaderField("Content-Range").orEmpty().startsWith("bytes $total-")
@@ -179,7 +189,7 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
                 } }
                 // Not every Android version reports a connection that broke off as an error.
                 if (end != null && total < end) throw IOException("The connection broke off during the download.")
-            } finally { c.disconnect() }
+            }
         }
         if (!matches(part, d)) { part.delete(); throw ApiException("The slicer download doesn't match the published file; not installing it.") }
     }

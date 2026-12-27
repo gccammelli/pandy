@@ -54,7 +54,7 @@ internal val SITE_HOSTS = listOf("makerworld.com", "bambulab.com", "bblmw.com", 
  * Whether the site's Download button was pressed by Pandy's Print button just now: "1" or "0" (a string, the same on every platform).
  * Asking uses the mark up, so a later download of the site's own (a Print cancelled, then Download) is a plain save.
  */
-const val PRINT_INTENT_JS = "(function(){ var on = Date.now() < (window.__pandyPrintUntil || 0); window.__pandyPrintUntil = 0; return on ? '1' : '0'; })()"
+const val PRINT_INTENT_JS = "(function(){ var on = Date.now() < (window.__pandyPrintUntil || 0) && window.__pandyPrintPage === window.__pandyPage(); window.__pandyPrintUntil = 0; return on ? '1' : '0'; })()"
 
 /**
  * Whether a site download that arrived should ask the page if Pandy's Print button pressed it: only a printable file Pandy can print, not already a print.
@@ -101,20 +101,23 @@ fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it &
  * see [canPrintJs]) every STL or 3MF file row gets Pandy's own magenta "Print" button (with the Pandy bear) beside the site's
  * buttons. It presses the site's Download button and notes that ([PRINT_INTENT_JS]), so that download opens Pandy's print sheet;
  * the site's own Download button stays a plain download that is saved. The note lasts ten minutes, as the site may first ask to log
- * in or to download as a guest. Pressing a Download button ends it, so closing that question and then downloading only saves the file.
+ * in or to download as a guest. Pressing another control or opening another model ends it, so closing that question and then
+ * downloading only saves the file.
  */
 const val SITE_DOWNLOAD_JS = """
 (function(){
   if (window.__pandySite) return; window.__pandySite = true;
   const remember = a => { if (a && a.getAttribute && a.getAttribute('download')) window.__pandyDownloadName = a.getAttribute('download'); };
   document.addEventListener('click', e => remember(e.target && e.target.closest && e.target.closest('a[download]')), true);
-  // A plain Download is not the Print before it. One in a dialog may be that Print's own second step, unless it is a file's button too.
+  // The model a page is about, by its number: its tabs have addresses of their own.
+  window.__pandyPage = () => (location.pathname.match(/\d+/) || [location.pathname])[0];
+  // A plain Download is not the Print before it, whatever its button looks like: any control the user presses ends that Print. Not
+  // one in a dialog (the site's question about logging in), unless it is a file's own button, and not the guest download.
   document.addEventListener('click', e => {
-    const button = e.target && e.target.closest && e.target.closest('button,a');
-    if (!button || button.classList.contains('pandy-print-btn')) return;
-    const label = (button.innerText || '').trim();
-    const plain = /^download\b/i.test(label) && !/\bguest\b/i.test(label) && !button.closest('dialog,[role="dialog"],[aria-modal="true"]');
-    if (button.__pandyModel || plain) window.__pandyPrintUntil = 0;
+    const control = e.isTrusted && e.target && e.target.closest && e.target.closest('button,a,[role="button"]');
+    if (!control || control.classList.contains('pandy-print-btn')) return;
+    const answer = control.closest('dialog,[role="dialog"],[aria-modal="true"]') || /\bguest\b/i.test(control.innerText || '');
+    if (control.__pandyModel || !answer) window.__pandyPrintUntil = 0;
   }, true);
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function(){ remember(this); return click.apply(this, arguments); };
@@ -155,8 +158,9 @@ const val SITE_DOWNLOAD_JS = """
       print.append(logo, document.createTextNode('Print'));
       print.addEventListener('click', e => {
         e.preventDefault(); e.stopPropagation();
-        button.click(); // forgets an earlier Print, like any press of Download
         window.__pandyPrintUntil = Date.now() + 600000;
+        window.__pandyPrintPage = window.__pandyPage();
+        button.click();
       }, true);
       button.parentElement.insertBefore(print, button);
     }

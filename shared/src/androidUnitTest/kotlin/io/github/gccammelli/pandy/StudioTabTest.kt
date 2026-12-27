@@ -221,6 +221,29 @@ class StudioTabTest {
         assertEquals(1, installs)
     }
 
+    @Test fun aFailureSaysNothingAboutALaterRelease() {
+        pluginInstalled = true; pluginVersion = "0.1.4"; latestPlugin = Result.success(v015)
+        downloadGate = kotlinx.coroutines.CompletableDeferred(); installError = ApiException("The slicer download failed (503).")
+        Nav.tab = STUDIO_TAB
+        show { Tabs(st, printer) }
+        fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(5000) { shown("Update slicer") }
+        compose.onNodeWithText("Update slicer").performClick()
+        compose.waitUntil(5000) { shown("Downloading… 50%") }
+        // It fails while no card is there to see it.
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitUntil(5000) { !shown("Update the slicer") }
+        compose.runOnIdle { downloadGate!!.complete(Unit) }
+        compose.waitUntil(5000) { io.github.gccammelli.pandy.studio.ui.idleMain(); !io.github.gccammelli.pandy.studio.ui.SlicerDownload.busy }
+        compose.runOnIdle { Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { shown("The slicer download failed (503).") } // still this release: said now
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitUntil(5000) { !shown("Update the slicer") }
+        compose.runOnIdle { StudioSession.pluginUpdate = v015.copy(version = "v0.1.6"); Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { shown("Update the slicer") }
+        assertFalse(shown("The slicer download failed (503)."))
+    }
+
     @Test fun aSlicerDownloadCanBeCancelledAndStartedAgain() {
         downloadGate = kotlinx.coroutines.CompletableDeferred()
         Nav.tab = STUDIO_TAB

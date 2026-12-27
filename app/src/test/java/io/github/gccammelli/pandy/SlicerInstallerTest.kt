@@ -41,6 +41,8 @@ class SlicerInstallerTest {
     private val asked = java.util.Collections.synchronizedList(mutableListOf<Int>())
     /** The connection breaks after this many bytes of the file, as when Android cuts Pandy off the network. */
     @Volatile private var breaksAfter: Int? = null
+    /** The server takes the request for the file and never answers. */
+    @Volatile private var silent = false
     /** What the server does with a request for the rest of a file. */
     @Volatile private var ranges = true
     @Volatile private var rangeStart: (Int) -> Int = { it }
@@ -70,6 +72,7 @@ class SlicerInstallerTest {
                     val isFile = path != "/latest.json"
                     val from = head.firstOrNull { it.startsWith("Range: bytes=") }?.removePrefix("Range: bytes=")?.removeSuffix("-")?.toInt()?.takeIf { isFile } ?: 0
                     if (isFile) asked += from
+                    if (isFile && silent) { runCatching { c.getInputStream().read() }; return@use } // until the other side closes it
                     val start = if (ranges) rangeStart(from) else 0
                     val (status, body) = if (!isFile) releaseStatus to release.toByteArray() else (if (start > 0) 206 else 200) to served.copyOfRange(start, served.size)
                     val range = if (status == 206) "Content-Range: bytes $start-${served.size - 1}/${served.size}\r\n" else ""
@@ -167,6 +170,21 @@ class SlicerInstallerTest {
         SlicerInstaller.freeSpace = { breaksAfter = null; it.deleteRecursively(); Long.MAX_VALUE } // asked once the connection broke
         install()
         assertEquals(listOf(0, 0), asked.toList()); assertTrue(file.readBytes().contentEquals(apk))
+        assertEquals(Intent.ACTION_VIEW, started()!!.action)
+    }
+
+    /** Before the answer. During the file the JDK's own connection can't be closed from outside (Android's can): checked on a phone. */
+    @Test fun cancellingDoesNotWaitForASilentServer() = runBlocking {
+        archiveIs(plugin, "pandy developer")
+        silent = true
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) { SlicerInstaller(app, plugin).install { progress += it } }
+        kotlinx.coroutines.withTimeout(20_000) { while (asked.isEmpty()) kotlinx.coroutines.delay(20) }
+        kotlinx.coroutines.delay(200) // now waiting for the answer
+        job.cancel()
+        kotlinx.coroutines.withTimeout(5_000) { job.join() } // the read itself would wait 30 s
+        assertNull(started())
+        silent = false
+        kotlinx.coroutines.withTimeout(20_000) { SlicerInstaller(app, plugin).install { progress += it } } // nothing holds the next one up
         assertEquals(Intent.ACTION_VIEW, started()!!.action)
     }
 

@@ -128,6 +128,8 @@ object SlicerDownload {
     /** 0–1 of the download; null while the release, or a file downloaded earlier, is checked. */
     val progress get() = current?.progress
     var error by mutableStateOf<String?>(null); private set
+    /** The release that was on offer when [error] happened: it says nothing about a later one. */
+    var errorFor: String? = null; private set
     /** Android was asked to install the plugin for the first time ([GetSlicer]). */
     var handed by mutableStateOf(false)
     /** What was started last is the first install, not an update. */
@@ -145,7 +147,7 @@ object SlicerDownload {
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try { work { me.progress = it } }
             catch (e: CancellationException) { throw e }
-            catch (e: Throwable) { if (current === me) error = failureText(e) }
+            catch (e: Throwable) { if (current === me) { errorFor = StudioSession.pluginUpdate?.version; error = failureText(e) } }
             finally { if (current === me) current = null }
         }
     }
@@ -225,7 +227,7 @@ fun UpdateSlicer(why: String? = null, onClose: (() -> Unit)? = null) {
             }
         }
         if (handed && !busy) { Gap(8.dp); T("Confirm the update when Android asks, then slice again.", 13.sp, C.Sub, lh = 18.sp) }
-        SlicerDownload.error?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+        SlicerDownload.error?.takeIf { SlicerDownload.errorFor == next?.version }?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
     }
 }
 
