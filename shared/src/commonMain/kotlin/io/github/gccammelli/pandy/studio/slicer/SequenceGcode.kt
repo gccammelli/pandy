@@ -347,6 +347,7 @@ object SequenceGcode {
                 // Bambu Studio's layer marker, and OrcaSlicer's for other printers.
                 text == "CHANGE_LAYER" || text == "LAYER_CHANGE" -> { printing = true; started = true }
                 text.startsWith("stop printing object") -> label = ""
+                text.startsWith("FEATURE: ") -> onTower = text == "FEATURE: Prime tower"
                 text == "CP TOOLCHANGE SIDE SCRAPE" -> {
                     endScrape()
                     if (s.scrapes && printing && label.isEmpty() && blocks.isEmpty() && kx && ky && kz && absolute) scrape = Scrape(x, y, z)
@@ -355,27 +356,45 @@ object SequenceGcode {
         }
 
         /** A scrape of the prime tower with the nozzle's side, begun at this place. [problem]: what its dip is refused for if it doesn't end as one. */
-        private inner class Scrape(val x0: Double, val y0: Double, val z0: Double) { var dipped = false; var problem: Pair<Int, String>? = null }
+        private inner class Scrape(val x0: Double, val y0: Double, val z0: Double) { var dipped = false; var low = z0; var problem: Pair<Int, String>? = null }
         private var scrape: Scrape? = null
 
         /**
          * Whether a move to (nx, ny, nz) is the dip or the rise of the scrape under way. After a filament change, Bambu
          * Studio wipes the nozzle on the P3C's and H3C's prime tower: straight down beside it by up to 1.5 mm, and back up
-         * to the same height along 2 mm of its side, laying nothing. The nozzle is meant to touch the tower there, so this
+         * to the same height within 2 mm, over its edge, laying nothing. The nozzle is meant to touch the tower there, so this
          * is let past the check of the nozzle against the tower ([check]). The comment and the setting that announce it are
          * only text, so what makes it safe is its form: it stays within 2 mm of a place the nozzle had already reached at a
-         * height above all of the tower, and it ends at that height. Objects, the toolhead and the rod are checked as ever,
-         * and a dip that doesn't rise again is refused after all ([endScrape]).
+         * height above all of the tower, it goes down beside the tower and not into it ([beside]), and it ends at that
+         * height. Objects, the toolhead and the rod are checked as ever, and a dip that doesn't rise again is refused after
+         * all ([endScrape]).
          */
         fun scraping(nx: Double, ny: Double, nz: Double, lays: Boolean): Boolean {
             val now = scrape ?: return false
-            val far = Planar.distance(P2(now.x0, now.y0), P2(nx, ny))
+            val from = P2(now.x0, now.y0); val to = P2(nx, ny); val far = Planar.distance(from, to)
             // Speed alone, or the place it is at.
             if (!now.dipped && !lays && far <= ROUNDING && abs(nz - now.z0) <= ROUNDING) return false
-            if (!lays && !now.dipped && far <= ROUNDING && nz < now.z0 && nz >= now.z0 - SCRAPE_DEPTH - ROUNDING) { now.dipped = true; return true }
-            if (!lays && now.dipped && far <= SCRAPE_LENGTH + ROUNDING && abs(nz - now.z0) <= ROUNDING) return true
+            if (!lays && !now.dipped && far <= ROUNDING && nz < now.z0 && nz >= now.z0 - SCRAPE_DEPTH - ROUNDING && beside(from, to, nz)) { now.dipped = true; now.low = nz; return true }
+            if (!lays && now.dipped && far <= SCRAPE_LENGTH + ROUNDING && abs(nz - now.z0) <= ROUNDING && beside(from, to, now.low)) return true
             endScrape()
             return false
+        }
+
+        /** What is laid without a label, on a printer that scrapes: the prime tower, as the slicer names it, and the rest. */
+        private val towerOutline = Bucket(""); private val restOutline = Bucket(""); private var onTower = false
+        /** Laid on the spot, as when the filament comes forward again, which the slicer does before it says what comes next: they go with the next line. */
+        private val spots = ArrayList<Pair<Double, P2>>()
+        private fun outline() = (if (onTower) towerOutline else restOutline).also { o -> spots.forEach { (top, p) -> o.add(top, p) }; spots.clear() }
+
+        /**
+         * Whether the scrape's way from [a] to [b], down to [z], is one beside the prime tower: it begins outside the
+         * tower's outline, and keeps outside that of everything else without a label, which in a file without labels is all
+         * of the print. Only what is higher than [z] counts, so not the brim. The two outlines are kept apart because one
+         * round both also holds the place between them; neither shows a hollow, so a place in one counts as inside.
+         */
+        private fun beside(a: P2, b: P2, z: Double): Boolean {
+            outline() // with what was just laid on the spot
+            return Planar.pointHull(a, towerOutline.above(z)) > ROUNDING && Planar.segmentHull(a, b, restOutline.above(z)) > ROUNDING
         }
 
         /** The scrape is over: a dip that didn't end as one is refused as any other move would have been. */
@@ -568,6 +587,7 @@ object SequenceGcode {
                 // The start sequence's low purge lines are left out altogether: only its tall deposits count.
                 if (printing || topZ > PURGE_HEIGHT) for (p in points) if (p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY) {
                     b.add(topZ, p); if (topZ > top) top = topZ
+                    if (s.scrapes && label.isEmpty()) { if (path.all { it == path[0] }) spots += topZ to p else outline().add(topZ, p) }
                 }
             }
             x = nx; y = ny; z = nz
