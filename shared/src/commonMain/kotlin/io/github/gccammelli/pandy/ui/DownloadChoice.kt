@@ -1,0 +1,112 @@
+package io.github.gccammelli.pandy.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.gccammelli.pandy.ArchivedModel
+import io.github.gccammelli.pandy.PrintableDownload
+import io.github.gccammelli.pandy.WebDownload
+import io.github.gccammelli.pandy.openPrintable
+import io.github.gccammelli.pandy.OUT_OF_MEMORY
+import io.github.gccammelli.pandy.studio.io.isOutOfMemory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+/** Opens a download; a variable only so tests can slow it. */
+internal var openDownload: (String, ByteArray, () -> Unit) -> PrintableDownload = ::openPrintable
+
+private sealed interface Choice {
+    data object Ask : Choice
+    /** Fetching and opening the download, or unpacking the [picked] model of it. */
+    class Open(val picked: ArchivedModel? = null) : Choice
+    class Pick(val models: List<ArchivedModel>) : Choice
+    class Problem(val message: String) : Choice
+}
+
+/**
+ * Asks what to do with a file that a site Pandy only browses handed over: print it or save it. Print fetches it once, opens a ZIP
+ * and lets the person pick one of its models; [print] then gets that model for the print sheet, where everything else is decided.
+ * [save] gets the download, with its bytes when they are here already. Closing the sheet at any point stops and forgets it all.
+ */
+@Composable
+internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownload) -> Unit, print: (WebDownload) -> Unit) {
+    var stage by remember(d) { mutableStateOf<Choice>(Choice.Ask) }
+    var fetched by remember(d) { mutableStateOf(d.bytes) }
+    var status by remember(d) { mutableStateOf("") }
+    fun saveIt() = save(fetched?.let { WebDownload(null, d.name, null, it) } ?: d)
+
+    (stage as? Choice.Open)?.let { open ->
+        LaunchedEffect(open) {
+            stage = try {
+                status = "Downloading…"
+                val bytes = fetched ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }.also { fetched = it }
+                status = "Opening…"
+                when (val found = withContext(Dispatchers.Default) { open.picked?.unpack(bytes) ?: openDownload(d.name, bytes) { ensureActive() } }) {
+                    is PrintableDownload.Several -> Choice.Pick(found.models)
+                    is PrintableDownload.Model -> { print(WebDownload(null, found.name, null, found.bytes, printSheet = true)); return@LaunchedEffect }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Also when the download itself doesn't fit in memory.
+                Choice.Problem(if (isOutOfMemory(e)) OUT_OF_MEMORY else e.message ?: "Couldn't open ${d.name}")
+            }
+        }
+    }
+
+    Sheet(close, if (stage is Choice.Pick) "Which model do you want to print?" else d.name, confirm = null) {
+        when (val now = stage) {
+            Choice.Ask -> {
+                T("Print it with Pandy, or save it to this phone?", 14.sp, C.Sub, lh = 19.sp)
+                Gap(20.dp)
+                AccentButton("Print") { stage = Choice.Open() }
+                Gap(12.dp)
+                OutlineButton("Save", C.Text) { saveIt() }
+            }
+            is Choice.Open -> Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(22.dp), C.Accent, 2.dp)
+                T(status, 15.sp, C.Sub)
+            }
+            is Choice.Pick -> {
+                val folders = now.models.distinctBy { it.folder }.size > 1 // one folder for all of them tells nothing
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    items(now.models) { m ->
+                        Column(Modifier.fillMaxWidth().clickable { stage = Choice.Open(m) }.padding(vertical = 12.dp)) {
+                            T(m.name, 16.sp)
+                            Gap(2.dp)
+                            T(listOf(if (folders) m.folder else "", sizeText(m.size)).filter { it.isNotEmpty() }.joinToString(" · "), 13.sp, C.Sub)
+                        }
+                    }
+                }
+                Gap(16.dp)
+                OutlineButton("Save the whole file instead", C.Text) { saveIt() }
+            }
+            is Choice.Problem -> {
+                T(now.message, 15.sp, C.Text, lh = 21.sp)
+                Gap(20.dp)
+                AccentButton("Save") { saveIt() }
+            }
+        }
+        Gap(20.dp)
+    }
+}

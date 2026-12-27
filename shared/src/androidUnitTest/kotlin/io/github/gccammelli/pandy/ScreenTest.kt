@@ -1005,7 +1005,7 @@ class ScreenTest {
         compose.runOnIdle { Nav.site=ModelSite.MakerWorld }
     }
 
-    @Test fun cults3dOpensFromTheMenuAndItsDownloadsAreSavedEvenWithAPrinterAndSlicer() {
+    @Test fun cults3dOpensFromTheMenuAndSaveSavesItsDownloads() {
         Repo.setSlicer("http://slicer.example:8737",null)
         compose.runOnIdle { Nav.site=ModelSite.MakerWorld; Nav.tab=0 }
         show("Models") { Tabs(st,printer) }
@@ -1022,12 +1022,147 @@ class ScreenTest {
             for ((name,type) in listOf("model.zip" to "application/octet-stream","pack.zip" to "application/zip","part.stl" to "application/octet-stream")) {
                 savedFiles.clear()
                 compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://downloader.cults3d.com/a/$name","","attachment; filename=\"$name\"",type,3) }
+                compose.onNodeWithText("Print it with Pandy, or save it to this phone?").assertExists()
+                compose.onNodeWithText("Save").performClick()
                 compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }
                 assertEquals(name,savedFiles.single().first)
                 assertEquals(if (name.endsWith(".zip")) "application/zip" else "model/stl",savedFiles.single().second)
                 compose.onNodeWithText("Select a Print Profile").assertDoesNotExist()
             }
         } finally { downloadModel=realDownload; Repo.setSlicer(null,null); compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
+    }
+
+    /** Cults3D hands over [file] as [name]: runs [then] with what Pandy shows for it. [fetched] counts how often it was downloaded. */
+    private fun cults3dDownload(name: String, file: suspend () -> ByteArray, url: String = "https://downloader.cults3d.com/a/$name", then: (fetched: () -> Int, again: () -> Unit) -> Unit) {
+        Nav.site=ModelSite.Cults3D
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { ModelsTab() } } }
+        val shadow=org.robolectric.Shadows.shadowOf(descendants(compose.activity.window.decorView).filterIsInstance<android.webkit.WebView>().single())
+        val count=java.util.concurrent.atomic.AtomicInteger()
+        val realDownload=downloadModel
+        downloadModel={ _,_ -> count.incrementAndGet(); file() }
+        fun hand()=compose.runOnIdle { shadow.downloadListener.onDownloadStart(url,"","attachment; filename=\"$name\"","application/octet-stream",3) }
+        try { hand(); then({ count.get() }) { hand() } } finally { downloadModel=realDownload; compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
+    }
+    private fun waitForText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isNotEmpty() }
+    private fun noText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isEmpty() }
+    private fun saved(): Triple<String,String,ByteArray> { compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }; return savedFiles.single() }
+    private val choice="Print it with Pandy, or save it to this phone?"
+    private val twoModels get() = zipStored(listOf("Box/Parts/lid.stl" to stlBytes(), "Box/box.stl" to stlBytes(), "__MACOSX/Parts/._lid.stl" to byteArrayOf(1), "read me.txt" to byteArrayOf(1)))
+
+    /** Print on a download that holds one model goes straight to the print sheet, which gets that model as [shown]. */
+    private fun printsStraightAway(name: String, file: ByteArray, shown: String) = cults3dDownload(name,{ file }) { fetched,_ ->
+        compose.onNodeWithText(choice).assertExists(); assertEquals(0,fetched()) // nothing is fetched before the person chose
+        compose.onNodeWithText("Print").performClick()
+        waitForText("Select a Print Profile")
+        assertEquals(shown,debugDownload.value!!.name); assertEquals(1,fetched())
+        compose.onNodeWithText(choice).assertDoesNotExist(); org.junit.Assert.assertTrue(savedFiles.isEmpty() && commands.isEmpty())
+    }
+    @Test fun anStlFromCults3dGoesToThePrintSheet() = printsStraightAway("part.stl",stlBytes(),"part.stl")
+    @Test fun a3mfFromCults3dGoesToThePrintSheetAndIsNotOpenedAsAZip() = printsStraightAway("project.3mf",modelBytes(),"project.3mf")
+    @Test fun aCults3dFileWithAnUnclearNameIsToldByItsContent() = printsStraightAway("download.bin",modelBytes(),"download.3mf")
+    @Test fun aCults3dZipWithOneModelGoesToThePrintSheet() = printsStraightAway("pack.zip",zipStored(listOf("a/only.stl" to stlBytes(), "read me.txt" to byteArrayOf(1))),"only.stl")
+
+    @Test fun aCults3dZipWithSeveralModelsAsksWhichOne() = cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+        compose.onNodeWithText("Print").performClick()
+        waitForText("Which model do you want to print?")
+        compose.onNodeWithText("box.stl").assertExists(); compose.onNodeWithText("._lid.stl").assertDoesNotExist()
+        val size=sizeText(stlBytes().size.toLong())
+        compose.onNodeWithText("Box · $size").assertExists(); compose.onNodeWithText("Box/Parts · $size").assertExists()
+        compose.onNodeWithText("lid.stl").performClick()
+        waitForText("Select a Print Profile")
+        assertEquals("lid.stl",debugDownload.value!!.name); org.junit.Assert.assertArrayEquals(stlBytes(),debugDownload.value!!.bytes)
+        assertEquals(1,fetched())
+    }
+
+    @Test fun theWholeCults3dZipCanBeSavedFromTheList() = cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+        compose.onNodeWithText("Save the whole file instead").performClick()
+        val (name,mime,bytes)=saved()
+        assertEquals("pack.zip" to "application/zip",name to mime); org.junit.Assert.assertArrayEquals(twoModels,bytes); assertEquals(1,fetched())
+    }
+
+    @Test fun aCults3dFileThatCantBePrintedSaysWhyAndIsSavedWithoutFetchingItAgain() {
+        val rar="Rar!\u001A\u0007 and so on".encodeToByteArray()
+        cults3dDownload("pack.zip",{ rar }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Pandy can't open RAR files")
+            compose.onNodeWithText("Save").performClick()
+            org.junit.Assert.assertArrayEquals(rar,saved().third); assertEquals(1,fetched())
+            noText("Pandy can't open RAR files")
+        }
+    }
+
+    @Test fun aBrokenModelInACults3dZipSaysSoAndTheZipCanBeSaved() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "bad.stl" to byteArrayOf(1,2,3)))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("bad.stl")
+            compose.onNodeWithText(sizeText(3)).assertExists() // all in one folder: only the size
+            compose.onNodeWithText("bad.stl").performClick()
+            waitForText("isn't a model Pandy can read"); org.junit.Assert.assertNull(debugDownload.value)
+            compose.onNodeWithText("Save").performClick()
+            org.junit.Assert.assertArrayEquals(zip,saved().third); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun aFailedCults3dDownloadSaysWhyAndSaveFetchesItAgain() {
+        var broken=true
+        cults3dDownload("part.stl",{ if (broken) throw ApiException("The download failed (HTTP 403)") else stlBytes() }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("HTTP 403")
+            broken=false; compose.onNodeWithText("Save").performClick()
+            org.junit.Assert.assertArrayEquals(stlBytes(),saved().third); assertEquals(2,fetched())
+        }
+    }
+
+    @Test fun aCults3dDownloadThatDoesntFitInMemoryIsAMessage() = cults3dDownload("pack.zip",{ throw OutOfMemoryError("Failed to allocate") }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("needs more memory than the phone has free")
+    }
+
+    @Test fun closingTheCults3dChoiceWhileItDownloadsStopsItAndTheNextDownloadWorks() {
+        val stopped=java.util.concurrent.atomic.AtomicBoolean(); var slow=true
+        cults3dDownload("pack.zip",{ if (slow) try { kotlinx.coroutines.awaitCancellation() } finally { stopped.set(true) } else twoModels }) { _,again ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Downloading…")
+            again(); org.junit.Assert.assertTrue(messages.contains("A download is already in progress"))
+            compose.onNodeWithContentDescription("Close").performClick(); noText("Downloading…")
+            compose.waitUntil(5000) { stopped.get() }
+            // Nothing is left over: the next download asks again, its list closes too, and so does the question itself.
+            slow=false; again(); compose.onNodeWithText(choice).assertExists()
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+            compose.onNodeWithContentDescription("Close").performClick(); noText("Which model")
+            again(); compose.onNodeWithText(choice).assertExists()
+            compose.runOnUiThread { @Suppress("DEPRECATION") org.robolectric.shadows.ShadowDialog.getLatestDialog().onBackPressed() }; noText(choice)
+            again(); compose.onNodeWithText(choice).assertExists()
+            org.junit.Assert.assertTrue(savedFiles.isEmpty()); org.junit.Assert.assertNull(debugDownload.value)
+        }
+    }
+
+    @Test fun closingTheCults3dChoiceStopsReadingTheZip() {
+        val realOpen=openDownload; val reading=java.util.concurrent.atomic.AtomicBoolean(); val stopped=java.util.concurrent.atomic.AtomicBoolean()
+        openDownload={ _,_,step -> reading.set(true); try { while (true) { step(); Thread.sleep(5) }; error("never") } finally { stopped.set(true) } }
+        try {
+            cults3dDownload("pack.zip",{ twoModels }) { _,again ->
+                compose.onNodeWithText("Print").performClick(); waitForText("Opening…"); compose.waitUntil(5000) { reading.get() }
+                compose.onNodeWithContentDescription("Close").performClick(); noText("Opening…"); compose.waitUntil(5000) { stopped.get() }
+                openDownload=realOpen; again(); compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+                org.junit.Assert.assertNull(debugDownload.value); org.junit.Assert.assertTrue(savedFiles.isEmpty())
+            }
+        } finally { openDownload=realOpen }
+    }
+
+    @Test fun namesInACults3dZipAreShownWithoutFolderTricksOrHiddenCharacters() {
+        val zip=zipStored(listOf("../../etc/lid.stl" to stlBytes(), "/abs/box.stl" to stlBytes(), "a\u202E/mod\u202Eel.stl" to stlBytes()))
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model"); val size=sizeText(stlBytes().size.toLong())
+            for (text in listOf("lid.stl","etc · $size","box.stl","abs · $size","model.stl","a · $size")) compose.onNodeWithText(text).assertExists()
+            compose.onNodeWithText("model.stl").performClick(); waitForText("Select a Print Profile")
+            assertEquals("model.stl",debugDownload.value!!.name)
+        }
+    }
+
+    @Test fun withoutAPrinterCults3dDownloadsAreJustSaved() {
+        Repo.state.value=UiState(on=true,printers=emptyList())
+        cults3dDownload("pack.zip",{ twoModels }) { _,_ -> compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals("pack.zip",saved().first) }
+    }
+    @Test fun cults3dFilesThatCantBeModelsAreJustSaved() = cults3dDownload("pack.rar",{ byteArrayOf(1) }) { _,_ ->
+        compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals("pack.rar",saved().first)
     }
 
     private fun stlBytes() = ("solid x\n" + listOf("0 0 0","10 0 0","0 10 0","0 0 10").let { v -> listOf(listOf(0,1,2),listOf(0,1,3),listOf(0,2,3),listOf(1,2,3)).joinToString("") { t -> "facet normal 0 0 0\nouter loop\n" + t.joinToString("") { "vertex ${v[it]}\n" } + "endloop\nendfacet\n" } } + "endsolid x\n").encodeToByteArray()

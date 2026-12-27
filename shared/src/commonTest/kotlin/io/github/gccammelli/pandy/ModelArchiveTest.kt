@@ -1,0 +1,86 @@
+package io.github.gccammelli.pandy
+
+import io.github.gccammelli.pandy.studio.io.Zip
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class ModelArchiveTest {
+    private val stl = ("solid x\n" + listOf("0 0 0", "10 0 0", "0 10 0").joinToString("\n", "facet normal 0 0 1\nouter loop\n", "\nendloop\nendfacet\n") { "vertex $it" } + "endsolid x\n").encodeToByteArray()
+    private val threeMf = stlTo3mf(stl)
+    private fun zip(vararg files: Pair<String, ByteArray>) = zipStored(files.toList())
+    private fun one(name: String, bytes: ByteArray) = assertIs<PrintableDownload.Model>(openPrintable(name, bytes))
+    private fun many(bytes: ByteArray) = assertIs<PrintableDownload.Several>(openPrintable("pack.zip", bytes)).models
+    private fun why(bytes: ByteArray, name: String = "pack.zip") = assertFailsWith<ApiException> { openPrintable(name, bytes) }.message.orEmpty()
+    /** Overwrites [size] bytes at [at] after each [signature] ("PK" and two more) with [value], lowest first. */
+    private fun patched(bytes: ByteArray, signature: Int, at: Int, size: Int, value: Long) = bytes.copyOf().also { b ->
+        for (i in 0..b.size - 46) if (b[i] == 'P'.code.toByte() && b[i + 1] == 'K'.code.toByte() && b[i + 2].toInt() == signature)
+            for (n in 0 until size) b[i + at + n] = (value shr (8 * n)).toByte()
+    }
+
+    @Test fun theContentDecidesNotTheName() {
+        assertEquals("a.stl", one("a.stl", stl).name)
+        assertEquals("a.stl", one("a.bin", stl).name)
+        assertEquals("a.stl", one("a.zip", stl).name) // an STL named as a ZIP
+        assertEquals("a.3mf", one("a.3mf", threeMf).name)
+        assertEquals("a.3mf", one("a.zip", threeMf).name) // a 3MF is a ZIP too
+        assertEquals("a.3mf", one("a.stl", threeMf).name)
+        assertEquals("a.stl", one("a", stl).name)
+        assertContentEquals(threeMf, one("a.bin", threeMf).bytes)
+    }
+
+    @Test fun aZipWithOneModelIsThatModel() {
+        val only = one("pack.zip", zip("docs/" to ByteArray(0), "docs/read me.txt" to stl, "docs/Part.STL" to stl))
+        assertEquals("Part.STL", only.name); assertContentEquals(stl, only.bytes)
+        assertContentEquals(threeMf, one("pack.zip", Zip.write(listOf("project.3mf" to threeMf))).bytes)
+    }
+
+    @Test fun aZipWithSeveralListsThemByFolderAndNameWithoutHiddenFiles() {
+        val pack = zip("b/lid.stl" to stl, "b/Box.3mf" to threeMf, "top.stl" to stl, "__MACOSX/b/._lid.stl" to stl, "b/._lid.stl" to stl, ".hidden/x.stl" to stl,
+            "folder.stl/" to ByteArray(0), "b/more.zip" to zip("deep.stl" to stl), "../../up.stl" to stl, "win\\dows.stl" to stl, "c/na‮me\n.stl" to stl)
+        val models = many(pack)
+        assertEquals(listOf(" top.stl", " up.stl", "b Box.3mf", "b lid.stl", "c name.stl", "win dows.stl"), models.map { "${it.folder} ${it.name}" })
+        assertEquals(stl.size.toLong(), models.first().size)
+        val lid = models.single { it.name == "lid.stl" }.unpack(pack)
+        assertEquals("lid.stl", lid.name); assertContentEquals(stl, lid.bytes)
+    }
+
+    @Test fun filesThatCantBePrintedSayWhy() {
+        assertTrue("no STL or 3MF" in why(zip("a.txt" to stl, "b.zip" to zip("c.stl" to stl)))) // an archive in the archive isn't opened
+        assertTrue("no STL or 3MF" in why(zip("folder/" to ByteArray(0))))
+        assertTrue("RAR" in why("Rar!\u001A\u0007\u0001".encodeToByteArray()))
+        assertTrue("7z" in why(byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C)))
+        for (other in listOf("<!doctype html><title>Sign in</title>".encodeToByteArray(), ByteArray(0), byteArrayOf(1, 2, 3), "P".encodeToByteArray())) assertTrue("only print STL and 3MF" in why(other, "a.stl"))
+        assertTrue("isn't a model" in why(zip("a.stl" to "<html>".encodeToByteArray())))
+        assertTrue("isn't a model" in why(zip("a.3mf" to zip("b.stl" to stl)))) // a ZIP named as a 3MF
+        assertTrue("isn't a model" in why(zip("a.3mf" to ByteArray(0))))
+    }
+
+    @Test fun damagedAndLockedArchivesSayWhy() {
+        val pack = Zip.write(listOf("a.stl" to stl, "b.stl" to stl))
+        assertTrue("damaged" in why(pack.copyOf(20)))
+        assertTrue("damaged" in why("PK and nothing else that makes sense, long enough to look for a directory".encodeToByteArray()))
+        assertTrue("damaged" in why(patched(zip("a.stl" to stl), 1, 16, 4, 12345))) // a wrong checksum
+        val locked = patched(patched(zip("a.stl" to stl, "b.stl" to stl), 1, 8, 1, 1), 3, 6, 1, 1)
+        val message = runCatching { many(locked).first().unpack(locked) }.exceptionOrNull()
+        assertTrue(message is ApiException && "password" in message.message.orEmpty(), "$message")
+    }
+
+    @Test fun sizesAreLimitedAndADeclaredOneIsNotTrusted() {
+        val big = ByteArray(3_000_000)
+        val pack = Zip.write(listOf("a.stl" to big, "b.stl" to stl))
+        val a = many(pack).single { it.name == "a.stl" }
+        assertEquals(big.size.toLong(), a.size)
+        fun declaring(size: Long) = patched(zip("a.stl" to stl), 1, 24, 4, size)
+        assertTrue("too large to print" in why(declaring(MAX_ARCHIVED_MODEL_BYTES + 1)))
+        assertTrue("too large to open" in why(declaring(500L shl 20)))
+        for (size in listOf(0L, 10L, stl.size - 1L, stl.size + 1L, MAX_ARCHIVED_MODEL_BYTES)) assertTrue("damaged" in why(declaring(size)), "$size") // none, less or more than it holds
+        // The same packed, where only unpacking shows the real size.
+        for (size in listOf(0L, 10L, 2_999_999L, 3_000_001L)) assertTrue("damaged" in why(patched(Zip.write(listOf("a.stl" to big)), 1, 24, 4, size)), "$size")
+        val many = zipStored(List(MAX_ARCHIVE_ENTRIES + 1) { "$it" to ByteArray(0) })
+        assertTrue("too many files" in why(many))
+    }
+}

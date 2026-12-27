@@ -12,6 +12,8 @@ expect fun isOutOfMemory(e: Throwable): Boolean
 abstract class ZipArchive {
     /** The entries' names, in the archive's order. */
     abstract val names: Set<String>
+    /** How many bytes entry [name] says it has unpacked; null when the archive has none. [read] never returns more. */
+    abstract fun size(name: String): Long?
     /** Entry [name], unpacked; null when the archive has none. A damaged one throws. */
     abstract fun read(name: String): ByteArray?
     /** The entries whose name [wanted] takes, unpacked. */

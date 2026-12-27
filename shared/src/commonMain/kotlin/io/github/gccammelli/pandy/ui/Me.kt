@@ -493,7 +493,7 @@ fun AboutScreen() {
 /**
  * Models: MakerWorld in a web view, signed in with the user's own Bambu account; "Print" goes through Pandy. A long press on
  * MakerWorld (the tab, or Me's shortcut) switches to Thingiverse or Printables, whose STL files Pandy wraps and slices too, or to
- * Cults3D, whose downloads are saved.
+ * Cults3D, where Pandy asks whether to print or save a download.
  */
 @Composable
 fun ModelsTab() = Column(Modifier.fillMaxSize().background(C.Card).statusBarsPadding()) {
@@ -511,7 +511,7 @@ fun NeedsHa(what: String) = Column(Modifier.fillMaxWidth().padding(24.dp), horiz
     Gap(16.dp)
     T("$what comes from Home Assistant", 16.sp, weight = FontWeight.Medium, align = androidx.compose.ui.text.style.TextAlign.Center)
     Gap(8.dp)
-    T("Pandy talks to your printer directly. Add Home Assistant with the Bambu Lab integration to also get print history, cached files, timelapses and printing models from MakerWorld, Thingiverse and Printables.",
+    T("Pandy talks to your printer directly. Add Home Assistant with the Bambu Lab integration to also get print history, cached files, timelapses and printing models from MakerWorld, Thingiverse, Printables and Cults3D.",
         14.sp, C.Sub, align = androidx.compose.ui.text.style.TextAlign.Center, lh = 20.sp)
     Gap(20.dp)
     AccentButton("Add Home Assistant", Modifier.padding(horizontal = 24.dp)) { Nav.go(Screen.AddHa) }

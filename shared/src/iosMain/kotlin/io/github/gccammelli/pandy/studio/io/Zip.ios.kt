@@ -14,6 +14,11 @@ actual object Zip {
 
     private fun ByteArray.u16(i: Int) = (this[i].toInt() and 0xFF) or ((this[i + 1].toInt() and 0xFF) shl 8)
     private fun ByteArray.u32(i: Int) = u16(i).toLong() or (u16(i + 2).toLong() shl 16)
+    private fun ByteArray.u64(i: Int) = u32(i) or (u32(i + 4) shl 32)
+
+    /** What a 32-bit field says when its number is in the ZIP64 fields. */
+    private const val FULL = 0xffffffffL
+    private const val ENCRYPTED = -1
 
     private fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
 
@@ -24,11 +29,13 @@ actual object Zip {
 
     private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
         override val names get() = listed.keys
+        override fun size(name: String) = listed[name]?.size
         override fun read(name: String) = listed[name]?.let { e ->
             val raw = bytes.copyOfRange(e.start, e.start + e.packed)
             val data = when (e.method) {
                 0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
                 8 -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
+                ENCRYPTED -> bad("$name is encrypted")
                 else -> bad("unsupported compression")
             }
             if (crc32(data).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
@@ -36,25 +43,43 @@ actual object Zip {
         }
     }
 
-    /** Goes through the central directory: stored and deflated entries, no ZIP64. */
+    /** Goes through the central directory: stored and deflated entries, with ZIP64 fields where the usual ones are full (desktop slicers write them even in small projects). */
     actual fun open(bytes: ByteArray, onStep: () -> Unit): ZipArchive {
         var e = bytes.size - 22
         while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
         if (e < 0) bad("missing ZIP signature")
-        val count = bytes.u16(e + 10)
-        var i = bytes.u32(e + 16).also { if (it > bytes.size) bad("directory out of range") }.toInt()
+        var count = bytes.u16(e + 10).toLong(); var directory = bytes.u32(e + 16)
+        // ZIP64: a locator just before the end record points to a longer one.
+        val long = if (e >= 20 && bytes.u32(e - 20) == 0x07064b50L) bytes.u64(e - 12) else -1
+        if (long in 0..e - 76L && bytes.u32(long.toInt()) == 0x06064b50L) { count = bytes.u64(long.toInt() + 32); directory = bytes.u64(long.toInt() + 48) }
+        if (directory !in 0..bytes.size.toLong() || count !in 0..(bytes.size - directory) / 46) bad("directory out of range")
+        var i = directory.toInt()
         val listed = LinkedHashMap<String, Listed>()
         var total = 0L
-        repeat(count) {
+        repeat(count.toInt()) {
             onStep()
             if (i + 46 > bytes.size || bytes.u32(i) != 0x02014b50L) bad("broken directory")
-            val method = bytes.u16(i + 10); val crc = bytes.u32(i + 16); val comp = bytes.u32(i + 20); val size = bytes.u32(i + 24)
-            val n = bytes.u16(i + 28); val x = bytes.u16(i + 30); val c = bytes.u16(i + 32); val local = bytes.u32(i + 42)
-            if (i + 46L + n + x + c > bytes.size || local + 30 > bytes.size) bad("broken directory")
+            val method = if (bytes.u16(i + 8) and 1 != 0) ENCRYPTED else bytes.u16(i + 10); val crc = bytes.u32(i + 16); var comp = bytes.u32(i + 20); var size = bytes.u32(i + 24)
+            val n = bytes.u16(i + 28); val x = bytes.u16(i + 30); val c = bytes.u16(i + 32); var local = bytes.u32(i + 42)
+            if (i + 46L + n + x + c > bytes.size) bad("broken directory")
+            if (size == FULL || comp == FULL || local == FULL) {
+                // The numbers that don't fit are in the ZIP64 extra field, in this order.
+                var at = i + 46 + n; val last = at + x
+                while (at + 4 <= last && bytes.u16(at) != 1) at += 4 + bytes.u16(at + 2)
+                if (at + 4 > last) bad("broken directory")
+                val stop = at + 4 + bytes.u16(at + 2); at += 4
+                if (stop > last) bad("broken directory")
+                fun next(): Long { if (at + 8 > stop) bad("broken directory"); return bytes.u64(at).also { at += 8; if (it < 0) bad("broken directory") } }
+                if (size == FULL) size = next()
+                if (comp == FULL) comp = next()
+                if (local == FULL) local = next()
+                if (comp > bytes.size) bad("entry out of range")
+            }
+            if (local > bytes.size - 30) bad("broken directory")
             val name = bytes.copyOfRange(i + 46, i + 46 + n).decodeToString()
-            total += size
             // A small archive can expand to gigabytes (a ZIP bomb): stop well before the phone runs out of memory.
-            require(total <= MAX_EXPANDED) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
+            require(size <= MAX_EXPANDED - total) { "The file expands to more than ${MAX_EXPANDED shr 20} MB" }
+            total += size
             val l = local.toInt()
             val start = l + 30L + bytes.u16(l + 26) + bytes.u16(l + 28)
             if (start + comp > bytes.size) bad("entry out of range")

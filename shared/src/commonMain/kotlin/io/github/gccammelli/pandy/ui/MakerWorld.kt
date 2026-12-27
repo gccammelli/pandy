@@ -128,22 +128,25 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     val web = remember { WebState() }
     var printDownload by debugDownload
     var fileDownload by remember { mutableStateOf<WebDownload?>(null) }
+    var choice by remember { mutableStateOf<WebDownload?>(null) } // print or save?
     var sheetBack by remember { mutableStateOf<(() -> Unit)?>(null) }
     val platform = LocalPlatform.current
     val st by Repo.state.collectAsState()
     // Thingiverse and Printables always get Pandy's Print beside their downloads; the print sheet says what is still missing.
-    web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, st.printer()?.let { if (it.model != "H3C" && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None)
+    val printer = st.printer()?.let { if (it.model != "H3C" && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None
+    web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, printer)
     web.overlayBack = if (printDownload != null) (sheetBack ?: { printDownload = null }) else null
     Box(modifier) {
         WebPage(site.home, Modifier.fillMaxSize(), onDownload = { d ->
             if (d.printSheet) {
                 if (printDownload == null) printDownload = d else platform.toast("Finish or close the current print first")
-            } else {
-                if (fileDownload == null) fileDownload = d else platform.toast("A download is already in progress")
-            }
+            } else if (fileDownload != null || choice != null) platform.toast("A download is already in progress")
+            else if (io.github.gccammelli.pandy.asksToPrint(site, d.url, d.name, printer)) choice = d
+            else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
         printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }) { sheetBack = it } }
     }
+    choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = { choice = null; printDownload = it }) }
     fileDownload?.let { d ->
         LaunchedEffect(d) {
             try {
@@ -1043,7 +1046,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
             Gap(24.dp)
         }
         if (ha != null) {
-            T("Pandy prints models from MakerWorld, Thingiverse and Printables by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Install the Pandy Slicer add-on in Home Assistant: Pandy reaches it through Home Assistant, so there's nothing to enter here.", 14.sp, C.Sub, lh = 20.sp)
+            T("Pandy prints models from MakerWorld, Thingiverse, Printables and Cults3D by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Install the Pandy Slicer add-on in Home Assistant: Pandy reaches it through Home Assistant, so there's nothing to enter here.", 14.sp, C.Sub, lh = 20.sp)
             Gap(16.dp)
             AccentButton(if (busy && checkedAddOn) "Checking…" else "Check the add-on", enabled = !busy) { check(io.github.gccammelli.pandy.SlicerClient(null, null, ha)) }
             if (status != null && checkedAddOn) { Gap(12.dp); T(status!!, 14.sp, if (status!!.startsWith("Connected")) C.Ok else C.Red) }
@@ -1051,7 +1054,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
             T("Slicer elsewhere (Docker)", 13.sp, C.Sub)
             Gap(4.dp)
             T("Only if it doesn't run in Home Assistant. An address here is used instead of the add-on.", 12.sp, C.Sub, lh = 17.sp)
-        } else T("Pandy prints models from MakerWorld, Thingiverse and Printables by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Run it as a Home Assistant add-on or with Docker on any x86-64 computer, then enter its address.", 14.sp, C.Sub, lh = 20.sp)
+        } else T("Pandy prints models from MakerWorld, Thingiverse, Printables and Cults3D by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Run it as a Home Assistant add-on or with Docker on any x86-64 computer, then enter its address.", 14.sp, C.Sub, lh = 20.sp)
         Gap(16.dp)
         OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, label = { T("Slicer address (e.g. slicer.local:8737)", 14.sp, C.Sub) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
