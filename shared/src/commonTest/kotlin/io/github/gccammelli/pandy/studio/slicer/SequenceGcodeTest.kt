@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.slicer
 
+import io.github.gccammelli.pandy.studio.model.P2
 import io.github.gccammelli.pandy.studio.model.Planar
 import kotlin.random.Random
 import kotlin.test.Test
@@ -490,6 +491,26 @@ class SequenceGcodeTest {
         // The toolhead round the nozzle is checked as ever.
         val post = "; start printing object, unique label id: 1\n" + (51..65).joinToString("") { "G1 Z${it * 0.2}\nG1 X70 Y219\nG1 X71 Y219 E1\n" } + "; stop printing object, unique label id: 1\nG1 Z20\nG1 X25.98 Y219.91\nG1 Z10\n"
         assertEquals(emptyList(), problems(tower() + post)); assertTrue(problems(tower() + post + scrape).single().let { "the toolhead" in it && "at Z 8.5 mm" in it })
+    }
+
+    /** Outlines are kept, and built only as far down as they are asked for: they must be the ones built anew from everything laid. */
+    @Test fun keptOutlinesAreTheNewlyBuiltOnes() {
+        val r = kotlin.random.Random(184)
+        repeat(60) { round ->
+            val b = SequenceGcode.Bucket("a"); val all = ArrayList<Pair<Double, P2>>()
+            repeat(300) {
+                // Mostly on top of what is there, at times far below it, and many at once, so that a layer is reduced to its outline.
+                repeat(if (r.nextInt(12) == 0) 400 else r.nextInt(4)) {
+                    val top = if (r.nextInt(5) == 0) r.nextInt(1, 60) * 0.2 else (it % 3 + all.size / 200 + 1) * 0.2
+                    val p = P2(r.nextInt(-40, 40) / 2.0, r.nextInt(-40, 40) / 2.0); b.add(top, p); all += top to p
+                }
+                repeat(r.nextInt(3)) {
+                    val z = r.nextInt(-1, 62) * 0.2 + if (r.nextBoolean()) 0.1 else 0.0
+                    val anew = Planar.hull(all.filter { (top, _) -> kotlin.math.round(top * 1000) / 1000 > z }.map { it.second })
+                    assertEquals(anew.toSet(), b.above(z).toSet(), "round $round, above $z")
+                }
+            }
+        }
     }
 
     @Test fun aScrapeStaysBesideTheTower() {

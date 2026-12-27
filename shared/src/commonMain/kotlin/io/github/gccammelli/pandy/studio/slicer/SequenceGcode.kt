@@ -118,7 +118,7 @@ object SequenceGcode {
             "Slice again with the traditional time-lapse, or with a Z hop and retraction on every layer."),
     }
 
-    private class Bucket(val label: String) {
+    internal class Bucket(val label: String) {
         private val layers = HashMap<Long, MutableList<P2>>()
         private val compacted = HashMap<Long, Int>()
         var maxTop = Double.NEGATIVE_INFINITY; private set
@@ -127,8 +127,11 @@ object SequenceGcode {
         var maxX = Double.NEGATIVE_INFINITY; private set
         var minY = Double.POSITIVE_INFINITY; private set
         var maxY = Double.NEGATIVE_INFINITY; private set
+        private var keys: List<Long> = emptyList()
         private var tops = DoubleArray(0)
+        /** The outline of layer i and all above it, right from [lowest] up: a tall print has a thousand layers below, which nothing asks for. */
         private var suffix: Array<List<P2>> = emptyArray()
+        private var lowest = 0
         private var dirty = false
 
         fun add(top: Double, p: P2) {
@@ -145,17 +148,17 @@ object SequenceGcode {
         /** The outline of everything here whose top is above [z]. */
         fun above(z: Double): List<P2> {
             if (dirty) {
-                val keys = layers.keys.sorted()
-                tops = DoubleArray(keys.size) { keys[it] / 1000.0 }
-                val hulls = arrayOfNulls<List<P2>>(keys.size)
-                var acc: List<P2> = emptyList()
-                for (i in keys.indices.reversed()) { acc = Planar.hull(acc + layers.getValue(keys[i])); hulls[i] = acc }
-                @Suppress("UNCHECKED_CAST")
-                suffix = hulls as Array<List<P2>>
+                if (tops.size != layers.size) {
+                    keys = layers.keys.sorted()
+                    tops = DoubleArray(keys.size) { keys[it] / 1000.0 }
+                    suffix = Array(keys.size) { emptyList() }
+                }
+                lowest = keys.size
                 dirty = false
             }
             var lo = 0; var hi = tops.size
             while (lo < hi) { val mid = (lo + hi) / 2; if (tops[mid] > z) hi = mid else lo = mid + 1 }
+            while (lowest > lo) { val above = if (lowest < keys.size) suffix[lowest] else emptyList(); lowest--; suffix[lowest] = Planar.hull(above + layers.getValue(keys[lowest])) }
             return if (lo < tops.size) suffix[lo] else emptyList()
         }
     }
