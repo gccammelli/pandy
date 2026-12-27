@@ -26,8 +26,9 @@ The site asks to log in after **Print**; "Download as a guest" is chosen after a
 
 ## Checked later, without screenshots
 
-With the final app code: **Cancel** while the server is silent closes the connection within a second, and a new download goes
-on where the old one stopped; **Cancel** and **Not now** on the update card; and both Thingiverse cases again.
+With later versions of this change: **Cancel** while the server is silent closes the connection within a second, and a new download goes
+on where the old one stopped; **Cancel** and **Not now** on the update card; both Thingiverse cases again; and a
+tab of the page pressed after **Print**, which leaves the print waiting.
 
 ## Not tested on a phone
 
