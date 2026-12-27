@@ -209,7 +209,8 @@ object SequenceGcode {
         val out = HashMap<String, String>()
         var i = start
         while (i < end) {
-            var e = text.indexOf('\n', i); if (e < 0 || e > end) e = end
+            // A CR alone ends a line here, too: a setting mustn't hide behind another.
+            var e = i; while (e < end && text[e] != '\n' && text[e] != '\r') e++
             if (text.startsWith("; ", i)) {
                 // Within this line only: a search to the end of the file for every comment would be quadratic.
                 val eq = text.substring(i, e).indexOf(" = ").let { if (it < 0) -1 else i + it }
