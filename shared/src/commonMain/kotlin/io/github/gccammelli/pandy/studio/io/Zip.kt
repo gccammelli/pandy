@@ -30,7 +30,7 @@ expect object Zip {
     /**
      * Opens an archive. To read more than once from the same one, keep what this returns. One without a usable directory
      * is gone through from its start, which can take long: [onStep] is called all along, and throwing from it stops that.
-     * One with more than [maxEntries] is refused before they are gone through.
+     * One with more than [maxEntries] is refused as soon as that shows.
      */
     fun open(bytes: ByteArray, onStep: () -> Unit = {}, maxEntries: Int = Int.MAX_VALUE): ZipArchive
     /** The entries whose name [wanted] takes, unpacked. */

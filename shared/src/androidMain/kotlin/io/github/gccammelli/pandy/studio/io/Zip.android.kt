@@ -18,8 +18,6 @@ actual fun isOutOfMemory(e: Throwable) = e is OutOfMemoryError
 actual object Zip {
     /** Largest total size of a ZIP's contents the app unpacks into memory. */
     const val MAX_EXPANDED = 400L shl 20
-    /** The flag of an entry whose name is UTF-8. */
-    private const val UTF8 = 0x800
 
     actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
 
@@ -94,8 +92,7 @@ actual object Zip {
             if (u32(bytes, i) == 0x06054b50L && i + 22L + u16(bytes, i + 20) == size) {
                 if (u32(bytes, i + 16) + u32(bytes, i + 12) == i.toLong()) {
                     end = i; count = u16(bytes, i + 10); dirOffset = u32(bytes, i + 16)
-                    require(count <= maxEntries) { TOO_MANY }
-                    if (count == 0xffff) return null
+                    if (count == 0xffff && maxEntries >= count) return null
                     break
                 }
                 // ZIP64: a locator just before the end record points to a longer one, which the directory precedes instead.
@@ -108,12 +105,12 @@ actual object Zip {
             i--
         }
         if (end < 0) return null
-        require(count <= maxEntries) { TOO_MANY }
-        val entries = ArrayList<Listed>(); val names = ArrayList<Pair<ByteArray, Boolean>>()
+        val entries = ArrayList<Listed>(); val names = ArrayList<ByteArray>()
         var p = dirOffset; var total = 0L
         repeat(count) {
             onStep()
             if (p + 46 > end || u32(bytes, p.toInt()) != 0x02014b50L) return null
+            require(entries.size < maxEntries) { TOO_MANY } // the entries that are there count, not what the end record says
             val at = p.toInt()
             val flags = u16(bytes, at + 8); val method = u16(bytes, at + 10); val crc = u32(bytes, at + 16)
             var packed = u32(bytes, at + 20); var length = u32(bytes, at + 24)
@@ -146,10 +143,10 @@ actual object Zip {
             total += length
             p += 46 + nameLength + extra + comment
             entries += Listed(name, method, crc, start, packed, length, obstacle)
-            names += bytes.copyOfRange(at + 46, at + 46 + nameLength) to (flags and UTF8 != 0)
+            names += bytes.copyOfRange(at + 46, at + 46 + nameLength)
         }
         val listed = LinkedHashMap<String, Listed>()
-        entryNames(names).forEachIndexed { n, name -> require(listed.put(name, entries[n].copy(name = name)) == null) { "Malformed ZIP archive: $name appears twice" } }
+        entryNames(names, onStep).forEachIndexed { n, name -> require(listed.put(name, entries[n].copy(name = name)) == null) { "Malformed ZIP archive: $name appears twice" } }
         return listed
     }
 

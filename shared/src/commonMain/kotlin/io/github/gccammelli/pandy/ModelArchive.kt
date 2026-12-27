@@ -1,11 +1,11 @@
 package io.github.gccammelli.pandy
 
 import io.github.gccammelli.pandy.studio.io.TOO_MANY
+import io.github.gccammelli.pandy.studio.io.UniqueNames
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.io.ZipArchive
 import io.github.gccammelli.pandy.studio.io.ZipObstacle
 import io.github.gccammelli.pandy.studio.io.isOutOfMemory
-import io.github.gccammelli.pandy.studio.io.numbered
 import kotlin.coroutines.cancellation.CancellationException
 
 /** The most entries an archive may have, and the most one model in it may take unpacked (as much as a model downloaded on its own). */
@@ -50,7 +50,7 @@ internal fun openPrintable(name: String, bytes: ByteArray, onStep: () -> Unit = 
         val archive = Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES)
         if (archive.names.isEmpty()) throw ApiException(DAMAGED) // cut off before its first file
         if (isThreeMf(name, archive)) named(name, bytes) else {
-            val models = archivedModels(archive)
+            val models = archivedModels(archive, onStep)
             when (models.size) {
                 0 -> throw ApiException("There is no STL or 3MF file in this ZIP file")
                 1 -> models.single().unpack(onStep)
@@ -61,15 +61,16 @@ internal fun openPrintable(name: String, bytes: ByteArray, onStep: () -> Unit = 
 }
 
 /** The models in [archive], by folder and name. Folders, hidden files and the copies macOS adds are left out. */
-private fun archivedModels(archive: ZipArchive): List<ArchivedModel> {
-    val shown = HashSet<Pair<String, String>>()
+private fun archivedModels(archive: ZipArchive, onStep: () -> Unit): List<ArchivedModel> {
+    val shown = UniqueNames(onStep)
     return archive.names.mapNotNull { entry ->
+        onStep()
         val parts = entry.split('/', '\\')
         if (!isPrintableModel(parts.last()) || parts.any { it == "__MACOSX" || it.startsWith(".") && it != "." && it != ".." }) return@mapNotNull null
         val folders = parts.dropLast(1).map(::visibleName).filter { it.isNotBlank() && it != "." && it != ".." }
         val folder = folders.joinToString("/")
         // Names that differ only in what can't be seen get a number.
-        val name = generateSequence(1) { it + 1 }.map { numbered(visibleName(parts.last()), it) }.first { shown.add(folder to it) }
+        val name = shown.next(folder + "/" + visibleName(parts.last())).substringAfterLast('/')
         ArchivedModel(archive, entry, folder, name, archive.size(entry))
     }.sortedWith(compareBy<ArchivedModel> { it.folder.lowercase() }.thenBy { it.name.lowercase() })
 }

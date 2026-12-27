@@ -77,8 +77,8 @@ class ZipDamageTest {
     @Test fun utf8NamesAreReadAsSuchMarkedOrNot() {
         val name = "\u00FC\u4E2D.a"; val raw = name.encodeToByteArray()
         assertEquals(setOf(name), Zip.open(named(raw)).names); assertEquals(setOf(name), Zip.open(named(raw) { true }).names)
-        // The mark counts beside names that aren't UTF-8, and names with a false mark are still told apart.
-        assertEquals(listOf(name, "\u00FC"), Zip.open(named(raw, bytes(0x81)) { it == 0 }).names.toList())
+        // Each name for itself, marked or not: another one that isn't UTF-8 doesn't spoil it. A false mark changes nothing.
+        for (marked in listOf(true, false)) assertEquals(listOf(name, "\u00FC"), Zip.open(named(raw, bytes(0x81)) { it == 0 && marked }).names.toList())
         assertEquals(listOf("\u00FC", "\u00E4"), Zip.open(named(bytes(0x81), bytes(0x84)) { true }).names.toList())
         // The same letter from both kinds of name: two files, so the second gets a number.
         val both = Zip.open(named("d/\u00FC.a".encodeToByteArray(), "d/".encodeToByteArray() + bytes(0x81, 0x2E, 0x61)) { it == 0 })
@@ -90,10 +90,10 @@ class ZipDamageTest {
         for (raw in listOf(bytes(0x81), "3D/3dmodel.model".encodeToByteArray())) assertTrue("appears twice" in msg(named(raw, raw)))
     }
 
-    @Test fun tooManyEntriesAreRefusedBeforeTheyAreGoneThrough() {
-        var steps = 0
-        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(file, { steps++ }, 2) }.message); assertEquals(0, steps)
-        assertEquals(3, Zip.open(file, { steps++ }, 3).names.size); assertEquals(3, steps)
+    @Test fun tooManyEntriesAreRefusedBeforeTheyAreAllGoneThrough() {
+        var steps = 0; val many = zipStored(List(1000) { "$it" to ByteArray(0) })
+        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(many, { steps++ }, 2) }.message); assertTrue(steps <= 3, "$steps")
+        assertEquals(3, Zip.open(file, maxEntries = 3).names.size)
         assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(zip64("a" to "1", "b" to "2"), maxEntries = 1) }.message)
     }
 
@@ -102,6 +102,21 @@ class ZipDamageTest {
     @Test fun aChineseWindowsArchiveKeepsItsFilesApart() {
         val archive = Zip.open(named(bytes(0xD7, 0xF3, 0x2E, 0x61), bytes(0xD3, 0xD2, 0x2E, 0x61), "b.a".encodeToByteArray())) // left and right, in GBK
         assertEquals(3, archive.names.size); assertEquals(listOf("0", "1", "2"), archive.names.map { archive.read(it)!!.decodeToString() })
+    }
+
+    @Test fun manyNamesThatReadTheSameAreNumberedQuicklyAndThatCanBeStopped() {
+        val text = "\u00FC".repeat(100); val old = ByteArray(100) { 0x81.toByte() }
+        // One of each kind reads as [text]; with an ending of its own each time, all collide only where they should.
+        assertEquals(listOf(text, "$text (2)"), entryNames(listOf(text.encodeToByteArray(), old)))
+        var steps = 0; val names = UniqueNames { steps++ }
+        repeat(5_000) { names.next(text) }
+        assertEquals("$text (5001)", names.next(text)); assertTrue(steps in 5_000..10_000, "$steps")
+        assertFailsWith<IllegalStateException> { UniqueNames { error("closed") }.run { next(text); next(text) } }
+        assertFailsWith<IllegalStateException> { entryNames(listOf(old)) { error("closed") } }
+    }
+
+    @Test fun aNumberThatIsTakenIsPassedOver() = UniqueNames {}.run {
+        assertEquals(listOf("a (2).b", "a.b", "a (3).b", "a (2) (2).b"), listOf("a (2).b", "a.b", "a.b", "a (2).b").map(::next))
     }
 
     @Test fun aNameThatDiffersBetweenTheHeadersIsRefused() = assertTrue("X.txt is damaged" in msg(changed(listOf(places("a.txt").last()), 'X')))

@@ -4291,9 +4291,11 @@ class ScreenTest {
         } finally { loadPreviewMeshes=real }
     }
 
-    @Test fun aTimedOutPreviewFallsBackWithoutBlockingThePrintPreparation() {
+    @Test fun aTimedOutPreviewFallsBackWithoutBlockingThePrintPreparation() = noPreview { kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.awaitCancellation() } }
+    @Test fun aPreviewThatDoesntFitInMemoryFallsBackWithoutBlockingThePrintPreparation() = noPreview { throw OutOfMemoryError("Java heap space") }
+    private fun noPreview(load: suspend (ByteArray) -> Map<Int, PreviewMesh>) {
         val original = loadPreviewMeshes
-        loadPreviewMeshes = { kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.awaitCancellation() } }
+        loadPreviewMeshes = load
         try {
             compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme {
                 PrintModelSheet(WebDownload(null, "Timed preview.3mf", null, modelBytes(), true), {})

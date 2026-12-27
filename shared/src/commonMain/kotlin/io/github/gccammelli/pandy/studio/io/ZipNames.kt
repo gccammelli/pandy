@@ -12,25 +12,38 @@ internal fun obstacle(flags: Int, method: Int) = if (flags and 1 != 0) ZipObstac
 private const val CP437 = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00A0"
 
 private fun utf8(raw: ByteArray): String? = try { raw.decodeToString(throwOnInvalidSequence = true) } catch (e: CharacterCodingException) { null }
-private fun cp437(raw: ByteArray) = raw.joinToString("") { b -> (if (b >= 0) b.toInt().toChar() else CP437[b + 128]).toString() }
+
+/** A backslash becomes a wide one: in Japanese and Chinese names it is the second half of a letter, and no folder ends there. */
+private fun cp437(raw: ByteArray) = raw.joinToString("") { b -> (if (b == '\\'.code.toByte()) '\uFF3C' else if (b >= 0) b.toInt().toChar() else CP437[b + 128]).toString() }
 
 /**
- * An archive's entry names from their bytes, each with whether the archive marks it as UTF-8. Many programs write UTF-8 without the mark,
- * so unmarked names are read as such while all of them can be. Otherwise they are from an older program, as ZIPs made on Windows
- * often are: code page 437 gives every byte a letter of its own, so different names stay different, if not always spelled right.
- * Should two still read the same, the later one gets a number. Only the same bytes twice give the same name twice, for the reader to refuse.
+ * An archive's entry names from their bytes: UTF-8 where they are that, marked so or not, as many programs don't. Any other name is
+ * from an older program, as in ZIPs made on Windows: code page 437 gives every byte a letter of its own, so different names stay
+ * different, if not always spelled right. Should two still read the same, the later one gets a number. Only the same bytes twice give
+ * the same name twice, for the reader to refuse. Throwing from [onStep] stops it.
  */
-internal fun entryNames(raw: List<Pair<ByteArray, Boolean>>): List<String> {
-    val old = raw.any { (name, marked) -> !marked && utf8(name) == null }
-    val taken = HashMap<String, ByteArray>()
-    return raw.map { (bytes, marked) ->
-        val read = (if (old && !marked) null else utf8(bytes)) ?: cp437(bytes)
-        generateSequence(1) { it + 1 }.map { numbered(read, it) }.first { taken.getOrPut(it) { bytes }.contentEquals(bytes) }
+internal fun entryNames(raw: List<ByteArray>, onStep: () -> Unit = {}): List<String> {
+    // Either way of reading gives different bytes different names.
+    val asUtf8 = HashMap<String, String>(); val asCp437 = HashMap<String, String>(); val names = UniqueNames(onStep)
+    return raw.map { bytes ->
+        onStep()
+        val name = utf8(bytes)
+        if (name != null) asUtf8.getOrPut(name) { names.next(name) } else cp437(bytes).let { asCp437.getOrPut(it) { names.next(it) } }
     }
 }
 
-/** "a/lid.stl" as the [n]th of its name: "a/lid (2).stl", and unchanged for the first. */
-internal fun numbered(name: String, n: Int): String {
-    val dot = name.lastIndexOf('.').takeIf { it > name.lastIndexOf('/') } ?: name.length
-    return if (n == 1) name else name.substring(0, dot) + " ($n)" + name.substring(dot)
+/** Gives every name once: "a/lid.stl", then "a/lid (2).stl" and so on. Throwing from [onStep] stops it. */
+internal class UniqueNames(private val onStep: () -> Unit) {
+    private val taken = HashSet<String>(); private val last = HashMap<String, Int>()
+
+    fun next(name: String): String {
+        if (taken.add(name)) return name
+        val dot = name.lastIndexOf('.').takeIf { it > name.lastIndexOf('/') } ?: name.length
+        while (true) {
+            onStep()
+            val n = (last[name] ?: 1) + 1; last[name] = n
+            val numbered = name.substring(0, dot) + " ($n)" + name.substring(dot)
+            if (taken.add(numbered)) return numbered
+        }
+    }
 }

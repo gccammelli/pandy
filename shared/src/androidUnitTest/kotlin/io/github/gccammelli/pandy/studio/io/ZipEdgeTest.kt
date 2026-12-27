@@ -106,6 +106,14 @@ class ZipEdgeTest {
         }
     }
 
+    @Test fun aFalseCountOfEntriesDoesntMakeThemTooMany() {
+        val two = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "two".encodeToByteArray()))
+        for (count in listOf(0xffff, 6000)) {
+            val file = two.copyOf().also { for (at in listOf(8, 10)) { it[it.size - 22 + at] = count.toByte(); it[it.size - 22 + at + 1] = (count shr 8).toByte() } }
+            assertEquals(listOf("a.txt", "b.txt"), Zip.open(file, maxEntries = 5000).names.toList())
+        }
+    }
+
     /** Without a usable directory the entries are found one after the other; what is refused with one is refused then too. */
     @Test fun anArchiveWithoutADirectoryKeepsTheRules() {
         fun cut(file: ByteArray) = file.copyOf(file.size - 22)

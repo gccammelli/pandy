@@ -321,8 +321,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             withContext(Dispatchers.Default) { withTimeout(120_000) { stlSource?.let { mapOf(1 to io.github.gccammelli.pandy.stlPreviewMesh(it)) } ?: loadPreviewMeshes(bytes) } }
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) emptyMap() else throw e // leaving the preview must not publish a half result
-        } catch (e: Exception) {
-            emptyMap()
+        } catch (e: Throwable) {
+            if (e !is Exception && !io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) throw e
+            emptyMap() // no preview, also when the model is too big for one: it can still be printed
         }
         previewLoaded = true
         if (data === bytes) project = project?.copy(meshes = meshes, mesh = meshes[plate] ?: meshes.values.firstOrNull())

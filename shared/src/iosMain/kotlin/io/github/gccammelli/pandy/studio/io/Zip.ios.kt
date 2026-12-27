@@ -18,8 +18,6 @@ actual object Zip {
 
     /** What a 32-bit field says when its number is in the ZIP64 fields. */
     private const val FULL = 0xffffffffL
-    /** The flag of an entry whose name is UTF-8. */
-    private const val UTF8 = 0x800
 
     private fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
 
@@ -58,13 +56,13 @@ actual object Zip {
         val long = if (e >= 20 && bytes.u32(e - 20) == 0x07064b50L) bytes.u64(e - 12) else -1
         if (long in 0..e - 76L && bytes.u32(long.toInt()) == 0x06064b50L) { count = bytes.u64(long.toInt() + 32); directory = bytes.u64(long.toInt() + 48) }
         if (directory !in 0..bytes.size.toLong() || count !in 0..(bytes.size - directory) / 46) bad("directory out of range")
-        require(count <= maxEntries) { TOO_MANY }
         var i = directory.toInt()
-        val entries = ArrayList<Listed>(); val names = ArrayList<Pair<ByteArray, Boolean>>()
+        val entries = ArrayList<Listed>(); val names = ArrayList<ByteArray>()
         var total = 0L
         repeat(count.toInt()) {
             onStep()
             if (i + 46 > bytes.size || bytes.u32(i) != 0x02014b50L) bad("broken directory")
+            require(entries.size < maxEntries) { TOO_MANY } // the entries that are there count, not what the end record says
             val method = bytes.u16(i + 10); val crc = bytes.u32(i + 16); var comp = bytes.u32(i + 20); var size = bytes.u32(i + 24)
             val n = bytes.u16(i + 28); val x = bytes.u16(i + 30); val c = bytes.u16(i + 32); var local = bytes.u32(i + 42)
             if (i + 46L + n + x + c > bytes.size) bad("broken directory")
@@ -92,11 +90,11 @@ actual object Zip {
             // Both headers name the entry; a difference means that one of them is damaged.
             if (bytes.u16(l + 26) != n || (0 until n).any { bytes[l + 30 + it] != bytes[i + 46 + it] }) bad("$name is damaged")
             entries += Listed(method, crc, start.toInt(), comp.toInt(), size, obstacle(bytes.u16(i + 8), method))
-            names += bytes.copyOfRange(i + 46, i + 46 + n) to (bytes.u16(i + 8) and UTF8 != 0)
+            names += bytes.copyOfRange(i + 46, i + 46 + n)
             i += 46 + n + x + c
         }
         val listed = LinkedHashMap<String, Listed>()
-        entryNames(names).forEachIndexed { at, name -> if (listed.put(name, entries[at]) != null) bad("$name appears twice") }
+        entryNames(names, onStep).forEachIndexed { at, name -> if (listed.put(name, entries[at]) != null) bad("$name appears twice") }
         return Archive(bytes, listed)
     }
 

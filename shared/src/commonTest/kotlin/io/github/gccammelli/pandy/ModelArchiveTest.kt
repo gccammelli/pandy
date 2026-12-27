@@ -64,6 +64,34 @@ class ModelArchiveTest {
         }
     }
 
+    /** [files] under names of these bytes instead, as an old Japanese or Chinese Windows writes them. */
+    private fun foreign(vararg files: Pair<List<Int>, ByteArray>) = zipStored(files.mapIndexed { n, (name, data) -> "$n".padEnd(name.size + 4, '#') to data }).also { b ->
+        val seen = mutableMapOf(1 to 0, 3 to 0)
+        for (i in 0..b.size - 30) if (b[i] == 'P'.code.toByte() && b[i + 1] == 'K'.code.toByte()) {
+            val kind = b[i + 2].toInt(); val n = seen[kind] ?: continue; seen[kind] = n + 1
+            (files[n].first.map { it.toByte() }.toByteArray() + ".stl".encodeToByteArray()).copyInto(b, i + if (kind == 1) 46 else 30)
+        }
+    }
+
+    @Test fun aBackslashInsideAJapaneseOrChineseLetterIsNoFolder() {
+        val ability = listOf(0x90, 0xAB, 0x94, 0x5C) // Shift-JIS, ends in a backslash
+        assertContentEquals(stl, one("p.zip", foreign(ability to stl)).bytes)
+        val models = many(foreign(listOf(0xBB, 0x5C) to stl, listOf(0xB2, 0xB0, 0x5C) to stl)) // Big5
+        assertEquals(2, models.size); assertEquals(listOf("", ""), models.map { it.folder })
+        assertTrue(models.all { it.name.endsWith(".stl") && it.name.length > 4 })
+        // In plain and UTF-8 names it still ends a folder.
+        assertEquals(listOf("a x.stl", "\u00FC y.stl"), many(zip("a\\x.stl" to stl, "\u00FC\\y.stl" to stl)).map { "${it.folder} ${it.name}" })
+    }
+
+    @Test fun listingTheModelsCanBeStopped() {
+        val pack = zip("a.stl" to stl, "b.stl" to stl); var all = 0; openPrintable("p.zip", pack) { all++ }
+        for (at in 1..all) {
+            var n = 0
+            assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { openPrintable("p.zip", pack) { if (++n == at) throw kotlin.coroutines.cancellation.CancellationException("closed") } }
+        }
+        assertTrue(all >= 6, "$all") // the directory, the names and the list
+    }
+
     @Test fun oneEntryThatCantBeUnpackedLeavesTheOthersUsable() {
         for ((flags, method, reason) in listOf(Triple(1, 0, "password"), Triple(0, 12, "packed in a way"), Triple(0, 14, "packed in a way"), Triple(0, 9, "packed in a way"))) {
             val text = special(setOf("read.txt"), flags, method, "read.txt" to stl, "a.stl" to stl)
