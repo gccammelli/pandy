@@ -95,7 +95,7 @@ object SequenceGcode {
         MOVED("material is laid from a height Pandy does not know (after homing, a G380, or a move that may be a relative one)."),
         SKIPPABLE("the height is named only in a part of the file the printer may skip. If it is skipped, the nozzle prints at the wrong height."),
         SMOOTH("the height is named only in a part of the file the printer may skip, such as the smooth time-lapse. If it is skipped, the nozzle prints too low. " +
-            "Slice again with the traditional time-lapse, or with a Z hop on every layer."),
+            "Slice again with the traditional time-lapse, or with a Z hop and retraction on every layer."),
     }
 
     private class Bucket(val label: String) {

@@ -278,7 +278,7 @@ class SequenceGcodeTest {
         // The ways out are named where the file has a smooth time-lapse and the block climbs.
         for (type in 0..1) {
             val file = finished("Bambu Lab P1S").replace("; print_sequence", "; timelapse_type = $type\n; print_sequence") + "G1 X150 Y150\n"
-            fun told(block: String) = "Slice again with the traditional time-lapse, or with a Z hop on every layer" in problems(file + "M622 J1\n$block\nM623\nG1 X151 Y150 E1\n").single()
+            fun told(block: String) = "Slice again with the traditional time-lapse, or with a Z hop and retraction on every layer" in problems(file + "M622 J1\n$block\nM623\nG1 X151 Y150 E1\n").single()
             assertEquals(type == 1, told("G1 Z20.6")); assertTrue(!told("G1 Z20.2"))
         }
     }
