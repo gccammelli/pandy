@@ -197,8 +197,9 @@ object SequenceGcode {
             val n = ceil(Planar.distance(a, b) * (to - from) * 2).toInt()
             for (k in 0..n) {
                 val f = if (n == 0) from else from + (to - from) * k / n
-                val i = floor(a.x + (b.x - a.x) * f - x0).toInt(); val j = floor(a.y + (b.y - a.y) * f - y0).toInt()
-                if (i in 0 until w && j in 0 until h && tops[j * w + i] < t) tops[j * w + i] = t
+                // Rounding can put the ends of the cut a hair past the plate: they count to its last square.
+                val i = floor(a.x + (b.x - a.x) * f - x0).toInt().coerceIn(0, w - 1); val j = floor(a.y + (b.y - a.y) * f - y0).toInt().coerceIn(0, h - 1)
+                if (tops[j * w + i] < t) tops[j * w + i] = t
             }
         }
 

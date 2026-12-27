@@ -556,6 +556,14 @@ class SequenceGcodeTest {
         }
         // Wholly outside: beside, beyond a corner, and as a spot.
         for (h in listOf(map(-1e5, 5.0, 1e5, 5.0), map(-20.0, 20.0, 10.0, 0.0), map(40.0, 0.0, 40.0, 100.0), map(-3.0, 9.0, -3.0, 9.0))) for (x in 0..30 step 3) for (y in 10..40 step 3) assertEquals(true, clear(h, x.toDouble(), y.toDouble()))
+        // Lines that only reach or graze the plate's edge, where rounding puts the cut on either side of it.
+        val r = Random(41)
+        repeat(20_000) {
+            val at = r.nextDouble(0.0, 30.0); val edge = listOf(P2(0.0, 10 + at), P2(30.0, 10 + at), P2(at, 10.0), P2(at, 40.0)).random(r)
+            val angle = r.nextDouble(0.0, 6.28); val far = r.nextDouble(1.0, 5e5); val past = listOf(0.0, 1e-9, 0.3).random(r)
+            val h = SequenceGcode.Heights(0.0, 10.0, 30.0, 40.0).also { it.add(P2(edge.x + far * kotlin.math.cos(angle), edge.y + far * kotlin.math.sin(angle)), P2(edge.x - past * kotlin.math.cos(angle), edge.y - past * kotlin.math.sin(angle)), 1.2) }
+            if (past > 0) assertEquals(false, h.clear(edge, edge, 1.0), "$edge $angle $far $past")
+        }
         // The highest counts, whether it is laid first or last.
         for (tops in listOf(listOf(3.0, 0.5), listOf(0.5, 3.0))) {
             val h = SequenceGcode.Heights(0.0, 10.0, 30.0, 40.0); for (top in tops) h.add(P2(5.0, 25.0), P2(25.0, 25.0), top)
@@ -565,8 +573,8 @@ class SequenceGcodeTest {
         for (far in listOf(1e9, 1e300, Double.POSITIVE_INFINITY, Double.NaN)) assertEquals(false, clear(map(15.0, 25.0, far, 25.0), 3.0, 12.0), "$far")
         val g = scraping + layers(prime to ring(17.0, 220.0, 25.0, 240.0)); val began = kotlin.time.TimeSource.Monotonic.markNow()
         assertTrue(dipped(g + wall + "G1 X1000000000 Y100 E1\n".repeat(50) + "G1 X-1000000000 E1\n" + scrape(21.0, 217.8)))
-        assertEquals(emptyList(), problems(g + wall + "G1 X100 Y100\nG1 X999000 Y100 E1\nG1 X100 Y100\n".repeat(3000) + scrape(21.0, 217.8)))
-        assertTrue(began.elapsedNow().inWholeSeconds < 20, "${began.elapsedNow()}")
+        assertEquals(emptyList(), problems(g + wall + "G1 X100 Y100\nG1 X999000 Y100 E1\nG1 X100 Y100\n".repeat(10_000) + scrape(21.0, 217.8)))
+        assertTrue(began.elapsedNow().inWholeSeconds < 15, "${began.elapsedNow()}")
     }
 
     @Test fun aScrapeComesFromOutsideTheTower() {
