@@ -24,7 +24,11 @@ The site asks to log in after **Print**; "Download as a guest" is chosen after a
 - [After: a plain download](thingiverse-plain-download-save-bar.png): **Print**, the question closed, then the site's own
   **Download** as a guest. The file is only offered for saving.
 
+## Checked later, without screenshots
+
+With the final app code: **Cancel** while the server is silent closes the connection within a second, and a new download goes
+on where the old one stopped; **Cancel** and **Not now** on the update card; and both Thingiverse cases again.
+
 ## Not tested on a phone
 
-Android itself cutting the network, downloading from GitHub, the update card, **Cancel** and **Not now**, logging in at
-Thingiverse, Printables, and iOS.
+Android itself cutting the network, downloading from GitHub, logging in at Thingiverse, Printables, and iOS.
