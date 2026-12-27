@@ -32,8 +32,10 @@ object Safety {
     const val MAX_BED = 120
     const val MAX_CHAMBER = 65
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
-    private val temperature = Regex("\\bS(\\S*)(?:\\s*([^\\sA-Za-z*]))?", RegexOption.IGNORE_CASE)
-    private val degrees = Regex("[+-]?[0-9]+(?:\\.[0-9]*)?")
+    private val heating = Regex("^([Mm][0-9]+)([^*]*)")
+    private val space = Regex("\\s+")
+    /** A letter with a plain number or none, as slicers write them. */
+    private val word = Regex("[A-Za-z](?:[+-]?[0-9]+(?:\\.[0-9]*)?)?")
 
     /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
     fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
@@ -50,15 +52,14 @@ object Safety {
             val first = line.indexOfFirst { !it.isWhitespace() }
             if (first < 0 || !line.startsWith("M1", first, ignoreCase = true)) continue
             val code = line.substringBefore(';').trim()
-            val cmd = command.find(code)?.groupValues?.get(1)?.uppercase() ?: continue
+            val (name, rest) = heating.find(code)?.destructured ?: continue
+            val cmd = name.uppercase()
             val limit = when (cmd) { "M104", "M109" -> MAX_NOZZLE; "M140", "M190" -> MAX_BED; "M141", "M191" -> MAX_CHAMBER; else -> continue }
-            // Without an S, or with one that nothing follows, it sets none. "S 400" and what isn't plainly a number may be read as anything.
-            val (word, next) = temperature.find(code)?.destructured ?: continue
-            val written = word.substringBefore('*')
-            if (written.isEmpty() && next.isEmpty()) continue
-            val s = written.takeIf { degrees.matches(it) }?.toDoubleOrNull()
-            if (s == null) out += "The sliced file sets $cmd to a temperature Pandy can't read."
-            else if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
+            // "M104S400", "T0S400", "S 400" or "S4e2": who knows what a printer reads. Without an S, or with a bare one, it sets none.
+            val words = rest.split(space).filter { it.isNotEmpty() }
+            if (rest.isNotEmpty() && !rest[0].isWhitespace() || words.any { !word.matches(it) }) { out += "The sliced file sets $cmd to a temperature Pandy can't read."; continue }
+            // Of several a printer may take any.
+            for (s in words.filter { it[0] in "Ss" }.mapNotNull { it.drop(1).toDoubleOrNull() }) if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
         }
         out += SequenceGcode.problems(gcode)
         return out.distinct()

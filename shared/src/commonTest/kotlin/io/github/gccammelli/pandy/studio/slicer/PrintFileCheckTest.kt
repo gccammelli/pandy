@@ -150,6 +150,11 @@ class PrintFileCheckTest {
             val bytes = (text + "M400").encodeToByteArray() + raw.toByte() + "G1 Z0.2\n".encodeToByteArray()
             assertTrue(Safety.problems(GcodeText(bytes)).any { "is not written as slicers write it" in it }, "$raw")
         }
+        // Before the print has begun, too, in a file from elsewhere or sliced here.
+        for (odd in listOf("T0 \u00c4", "G1 X5\u00a0Y5", "M400\u001b", "\u0000G28", "M104 S\u0663\u0660\u0660"))
+            for (g in listOf<CharSequence>(Plates.HEADER + odd + "\n; CHANGE_LAYER\n", GcodeText((Plates.HEADER + odd + "\n; CHANGE_LAYER\n").encodeToByteArray()))) for (own in listOf(true, false))
+                assertTrue(Safety.problems(g, own).any { "is not written as slicers write it" in it }, "$odd ${g::class.simpleName}")
+        for (g in listOf("M117 Gr\u00f6\u00dfe", "; \u00c4", "G1Z5")) assertEquals(emptyList(), Safety.problems(Plates.HEADER + g + "\n; CHANGE_LAYER\n"), g)
         // In a comment or a message for the display it means nothing.
         for (fine in listOf("; \u00c4\u2003\u0661", "M117 Gr\u00f6\u00dfe", "G1 X40 ; \u00c4"))
             for (g in listOf<CharSequence>(text + fine + "\n", GcodeText((text + fine + "\n").encodeToByteArray()))) assertEquals(emptyList(), Safety.problems(g), fine)
@@ -169,10 +174,11 @@ class PrintFileCheckTest {
 
     @Test fun aTemperatureThatCantBeReadIsRefused() {
         val text = Plates.HEADER + "; CHANGE_LAYER\n"
-        for (odd in listOf("M104 S4\u0660" + "0", "M104 S4e2", "M190 S1,5", "m109 s 400", "M140 S0x60", "M104 S -5", "M104 S4_00", "M104 S.4e3"))
+        for (odd in listOf("M104 S4\u0660" + "0", "M104 S4e2", "M190 S1,5", "m109 s 400", "M140 S0x60", "M104 S -5", "M104 S4_00", "M104 S.4e3", "M104 T0S400", "M104S400", "M104 S200 S4x", "M104 S200 400", "M104.1 S200"))
             assertTrue(Safety.problems(text + odd + "\n").any { "to a temperature Pandy can't read" in it }, odd)
-        for (fine in listOf("M104 S220", "M104 S", "M109 S T1", "M104 S*71", "M104 S220.", "M109 S+220.5 T1", "M104 S220*71", "M190 D35", "M104 O-80 A", "M104 S220 ; S400", "M1002 Sx"))
+        for (fine in listOf("M104 S220", "M104 S", "M109 S T1", "M104 S*71", "M104 S220.", "M109 S25 H220 A", "M104 S200 S210", "M104 S50 N0 I1 C L2 G W", "M1040 S999", "M109 S+220.5 T1", "M104 S220*71", "M190 D35", "M104 O-80 A", "M104 S220 ; S400", "M1002 Sx"))
             assertEquals(emptyList(), Safety.problems(text + fine + "\n"), fine)
+        for (g in listOf("M104 S200 S400", "M104 S400 S200", "M104 T1 s400")) assertTrue(Safety.problems(text + g + "\n").single().contains("S400.0, beyond the printer's limit"), g)
         assertTrue(Safety.problems(text + "M104 S400.\n").single().contains("beyond the printer's limit"))
     }
 

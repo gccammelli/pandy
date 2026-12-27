@@ -322,7 +322,8 @@ object SequenceGcode {
             val cmd = canonical(written)
             // A control character, or a letter, digit or space outside ASCII, is read one way here and another by a printer:
             // what follows it may be a command of its own. Only a message for the display may have one.
-            if (foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) })) odd = true
+            val strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) })
+            if (strange) odd = true
             args.clear()
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
@@ -339,8 +340,9 @@ object SequenceGcode {
                     if (w == null) args[letter] = Double.NaN else if (plain || DECIMAL.matches(w)) args[letter] = w.toDouble()
                 }
             }
-            // In the start sequence it isn't refused, which is the printer maker's; but there, too, material is laid nowhere unknown.
-            if (odd && (printing || cmd[0] == 'G' && cmd != "G92" && args.containsKey('E'))) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
+            // In the start sequence, which is the printer maker's, it isn't refused; but there, too, material is laid nowhere
+            // unknown, and nothing is written with strange characters.
+            if (odd && (printing || strange || cmd[0] == 'G' && cmd != "G92" && args.containsKey('E'))) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
