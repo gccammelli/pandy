@@ -55,6 +55,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             val pendingPrints = mutableSetOf<String>()
             val makerWorld = java.util.concurrent.atomic.AtomicBoolean(false)
             // Thingiverse / Printables pages (never MakerWorld): they only hand over blob downloads through the bridge.
+            // A site Pandy only browses gets no script and no bridge: any script in its pages could use them to save files unasked.
             val sitePage = java.util.concurrent.atomic.AtomicBoolean(false)
             val bridgeToken = java.util.UUID.randomUUID().toString()
             var transferPage: String? = null
@@ -63,7 +64,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             fun pageHost(u: String?) {
                 val host = u?.let { Uri.parse(it).host }
                 makerWorld.set(host?.let { it == "makerworld.com" || it.endsWith(".makerworld.com") } == true)
-                sitePage.set(site != ModelSite.MakerWorld && site.ownsPage(host))
+                sitePage.set(site != ModelSite.MakerWorld && site.prints && site.ownsPage(host))
             }
             fun clearTransfers() {
                 synchronized(chunks) { chunks.clear() }
@@ -86,7 +87,8 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             fun printPressed(asked: Boolean, then: (Boolean) -> Unit) {
                 if (asked) view!!.evaluateJavascript(PRINT_INTENT_JS) { then(it == "\"1\"") } else then(false)
             }
-            fun deliver(name: String, bytes: ByteArray?, printSheet: Boolean = false) = main.post {
+            fun deliver(given: String, bytes: ByteArray?, printSheet: Boolean = false) = main.post {
+                val name = withoutDirectionControls(given) // the page chose it
                 // A site's blob download has the page's own file name when it set one, else a random ".bin"; an STL is recognised by its content.
                 val fromSite = sitePage.get()
                 val named = if (fromSite && bytes != null && !isPrintableModel(name) && looksLikeStl(bytes)) name.substringBeforeLast('.') + ".stl" else name
@@ -154,7 +156,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
                 @JavascriptInterface fun nativeFile(name: String, url: String, token: String) {
                     if (!validToken(token) || !makerWorldPage() || !url.startsWith("https://") || !trustedFile(url)) return
                     clearTransfers()
-                    main.post { onDownload?.invoke(WebDownload(url, name, CookieManager.getInstance().getCookie(url), printSheet = true)) }
+                    main.post { onDownload?.invoke(WebDownload(url, withoutDirectionControls(name), CookieManager.getInstance().getCookie(url), printSheet = true)) }
                 }
                 @JavascriptInterface fun problem(message: String, token: String) {
                     if (validToken(token) && bridgePage()) {
@@ -207,7 +209,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
                             main.post { toast("MakerWorld provided an invalid file link") }
                             return true
                         }
-                        val name = Uri.parse(safeFile).lastPathSegment?.substringAfterLast('/') ?: "model.3mf"
+                        val name = Uri.parse(safeFile).lastPathSegment?.substringAfterLast('/')?.let(::withoutDirectionControls) ?: "model.3mf"
                         onDownload?.invoke(WebDownload(safeFile, name, CookieManager.getInstance().getCookie(safeFile), printSheet = true))
                     } else {
                         // MakerWorld's Handy menu sometimes emits only this deep link, without the file URL.
@@ -218,9 +220,15 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             }
             setDownloadListener { u, _, disposition, mime, _ ->
                 // Some MakerWorld responses append the RFC 5987 filename parameter to the guessed name.
-                val name = downloadName(URLUtil.guessFileName(u, disposition, mime))
+                // "application/octet-stream" says nothing about the file, but Android would rename "model.zip" to "model.bin" for it:
+                // on a site whose files are only saved, a model or archive keeps its own name.
+                val untyped = !site.prints && mime.equals("application/octet-stream", ignoreCase = true)
+                val own = if (untyped) downloadName(URLUtil.guessFileName(u, disposition, null)) else ""
+                val name = if (isModelOrArchive(own)) own else downloadName(URLUtil.guessFileName(u, disposition, mime))
                 debugLog("download $name (${u.take(40)}…)")
-                if (u.startsWith("blob:")) {
+                if (u.startsWith("blob:") && !bridgePage()) { // the page that is open counts: a link can lead from one site to another
+                    toast("Pandy can't save this download") // made in a page Pandy has no script in, so it can't be read
+                } else if (u.startsWith("blob:")) {
                     // Made in the page: read it there and pass the bytes back.
                     evaluateJavascript("""(async()=>{const b=await (await fetch(${org.json.JSONObject.quote(u)})).blob();
                         if (b.size > $MAX_PRINT_BYTES) { PandyBridge.problem('The download is too large to save.',window.__pandyBridgeToken); return; }
@@ -240,7 +248,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
         if (it.url?.let { u -> Uri.parse(u).host?.let { h -> h == "makerworld.com" || h.endsWith(".makerworld.com") } == true } == true) {
             it.evaluateJavascript("window.__pandyPrinter = ${org.json.JSONObject.quote(currentPrinter.value.orEmpty())};", null)
             it.evaluateJavascript(canPrintJs(state?.canPrint != false), null)
-        } else if (site != ModelSite.MakerWorld && site.ownsPage(it.url?.let { u -> Uri.parse(u).host })) {
+        } else if (site != ModelSite.MakerWorld && site.prints && site.ownsPage(it.url?.let { u -> Uri.parse(u).host })) {
             it.evaluateJavascript(canPrintJs(state?.canPrint == true), null)
         }
     })

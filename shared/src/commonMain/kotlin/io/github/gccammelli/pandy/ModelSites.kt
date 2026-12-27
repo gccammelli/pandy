@@ -2,12 +2,14 @@ package io.github.gccammelli.pandy
 
 /**
  * The model sites Pandy browses. MakerWorld hands over complete Bambu projects; Thingiverse and Printables mostly offer
- * plain STL (or 3MF) files, which Pandy wraps into a 3MF (see [stlTo3mf]) for Pandy Slicer.
+ * plain STL (or 3MF) files, which Pandy wraps into a 3MF (see [stlTo3mf]) for Pandy Slicer. Cults3D is
+ * there to browse and save files from ([prints] is false): a model there can be an STL or a ZIP, which Pandy can't print.
  */
-enum class ModelSite(val label: String, val home: String, private val hosts: List<String>, private val fileHosts: List<String> = hosts) {
+enum class ModelSite(val label: String, val home: String, private val hosts: List<String>, private val fileHosts: List<String> = hosts, val prints: Boolean = true) {
     MakerWorld("MakerWorld", "https://makerworld.com/en", listOf("makerworld.com"), listOf("makerworld.com", "bblmw.com")),
     Thingiverse("Thingiverse", "https://www.thingiverse.com", listOf("thingiverse.com")),
-    Printables("Printables", "https://www.printables.com", listOf("printables.com"));
+    Printables("Printables", "https://www.printables.com", listOf("printables.com")),
+    Cults3D("Cults3D", "https://cults3d.com/en", listOf("cults3d.com"), prints = false);
 
     /** Whether [host] is the site's own (or a subdomain of it). */
     fun ownsPage(host: String?): Boolean = host?.lowercase()?.removeSuffix(".")?.let { h -> hosts.any { h == it || h.endsWith(".$it") } } == true
@@ -31,9 +33,10 @@ enum class ModelSite(val label: String, val home: String, private val hosts: Lis
 /**
  * Whether a model page shows Pandy's Print. MakerWorld's own flow needs a printer that takes commands now. Thingiverse and
  * Printables always show it once there is a printer: the print sheet says what is still missing (a slicer, an offline printer).
+ * A site Pandy only browses ([ModelSite.prints]) never shows it, so its downloads are always saved.
  */
 internal fun canPrintFromPage(site: ModelSite, printer: PrinterAvailability) =
-    if (site == ModelSite.MakerWorld) printer == PrinterAvailability.Ready else printer != PrinterAvailability.None
+    site.prints && (if (site == ModelSite.MakerWorld) printer == PrinterAvailability.Ready else printer != PrinterAvailability.None)
 
 /**
  * Whether a print is sliced by the plugin on this phone: when it is installed, and also when there is no other slicer
@@ -45,7 +48,7 @@ internal enum class PrinterAvailability { None, Unavailable, Ready }
 
 /** Hosts a model site's page may load in Pandy: the sites, Bambu's sign-in, and the sign-in providers. */
 internal val SITE_HOSTS = listOf("makerworld.com", "bambulab.com", "bblmw.com", "thingiverse.com", "printables.com", "prusa3d.com",
-    "appleid.apple.com", "accounts.google.com", "facebook.com")
+    "cults3d.com", "appleid.apple.com", "accounts.google.com", "facebook.com")
 
 /**
  * Whether the site's Download button was pressed by Pandy's Print button just now: "1" or "0" (a string, the same on every platform).
@@ -60,7 +63,16 @@ const val PRINT_INTENT_JS = "(function(){ var on = Date.now() < (window.__pandyP
 fun asksPrintIntent(alreadyPrint: Boolean, fromSite: Boolean, name: String, canPrint: Boolean) =
     !alreadyPrint && fromSite && canPrint && (isPrintableModel(name) || name.endsWith(".bin", ignoreCase = true))
 
-/** A download's file name as the person should see it: percent escapes decoded ("Calibration%20Cube.stl"), no folder parts, no ";" parameters. */
+/** Unicode's invisible text-direction controls: in a file name they can make "model\u202Elts.apk" read as "modelkpa.stl". */
+private val DIRECTION_CONTROLS = setOf('\u061C', '\u200E', '\u200F') + ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
+
+/** [name] without the characters that can hide its real ending. */
+internal fun withoutDirectionControls(name: String) = name.filterNot { it in DIRECTION_CONTROLS }
+
+/**
+ * A download's file name as the person should see it: percent escapes decoded ("Calibration%20Cube.stl"), no folder parts, no ";"
+ * parameters and no text-direction controls.
+ */
 fun downloadName(guessed: String): String {
     val plain = guessed.substringBefore(';')
     val decoded = if ('%' in plain) {
@@ -73,8 +85,12 @@ fun downloadName(guessed: String): String {
         }
         bytes.toByteArray().decodeToString()
     } else plain
-    return decoded.substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
+    return withoutDirectionControls(decoded).substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
 }
+
+/** Whether [name] ends like a 3D model or an archive of them, so that it can be trusted over a server's missing file type. */
+fun isModelOrArchive(name: String) = '.' in name && name.substringAfterLast('.').lowercase() in
+    setOf("stl", "3mf", "obj", "step", "stp", "iges", "igs", "ply", "amf", "zip", "7z", "rar")
 
 /** Files Pandy can slice: STL and 3MF. [name] may carry a query string. */
 fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in setOf("stl", "3mf") }
