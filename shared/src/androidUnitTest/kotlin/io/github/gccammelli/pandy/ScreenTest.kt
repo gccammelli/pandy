@@ -1024,6 +1024,7 @@ class ScreenTest {
                 compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://downloader.cults3d.com/a/$name","","attachment; filename=\"$name\"",type,3) }
                 compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }
                 assertEquals(name,savedFiles.single().first)
+                assertEquals(if (name.endsWith(".zip")) "application/zip" else "model/stl",savedFiles.single().second)
                 compose.onNodeWithText("Select a Print Profile").assertDoesNotExist()
             }
         } finally { downloadModel=realDownload; Repo.setSlicer(null,null); compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
