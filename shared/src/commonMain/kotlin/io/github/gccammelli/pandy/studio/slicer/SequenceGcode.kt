@@ -78,9 +78,19 @@ object SequenceGcode {
      * stops when it meets something; everywhere else it is part of the start sequence, where it also goes down.
      */
     private const val G380_AWAY = "Bambu Lab P3C"
-    /** A command and, for G commands, its words, as slicers write them: "G1", "M620.1", "T65535"; "X10", "Z-.4", "X". */
-    private val COMMAND = Regex("""[GMT]\d+(?:\.\d+)?""")
-    private val WORD = Regex("""[A-Z](?:[+-]?(?:\d+(?:\.\d*)?|\.\d+))?""")
+    /**
+     * Whether [t] from [from] until [to] is a number as slicers write it: "10", "-.4" or "30.", not "3e1" or "1,5". Read by
+     * hand, as every word of a file passes here and a pattern takes several times as long as all the rest on a phone.
+     */
+    private fun isNumber(t: CharSequence, from: Int, to: Int): Boolean {
+        var i = if (from < to && (t[from] == '+' || t[from] == '-')) from + 1 else from
+        var digits = false; var point = false
+        while (i < to) {
+            when (t[i]) { in '0'..'9' -> digits = true; '.' -> { if (point) return false; point = true }; else -> return false }
+            i++
+        }
+        return digits
+    }
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
@@ -304,16 +314,16 @@ object SequenceGcode {
             val written = word.toString().uppercase()
             // "G1Z0" or "G1 X10Z0", without the spaces, or "Z3e1": printers may follow what Pandy would read as nothing.
             // So may "N5G1", whose line number isn't apart from its command.
-            var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && !COMMAND.matches(written))
+            var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && (written.last() == '.' || !isNumber(written, 1, written.length)))
             val cmd = canonical(written)
             args.clear()
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
                 if (i >= code) break
-                val letter = t[i].uppercaseChar(); val w0 = i; i++
+                val letter = t[i].uppercaseChar(); i++
                 val s0 = i
                 while (i < code && !t[i].isWhitespace()) i++
-                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && !WORD.matches(t.subSequence(w0, i).toString().uppercase())) odd = true
+                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !isNumber(t, s0, i))) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
                 if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
             }

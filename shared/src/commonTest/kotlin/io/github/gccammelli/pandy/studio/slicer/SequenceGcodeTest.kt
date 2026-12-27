@@ -516,9 +516,9 @@ class SequenceGcodeTest {
     @Test fun movesWrittenOddlyAreRefused() {
         val print = finished("Bambu Lab X1 Carbon")
         for (g in listOf("G1Z0", "G1 X100Z0", "G1 X20 Y20Z0", "G1 Z3e1", "G1 Z0x1", "G1 Z--5", "G1 Z=0", "G380S2Z0", "G28Z", "N5 G1Z0", "g1z0", "M400G1", "T1Z0", "G1X150Y128E5",
-            "N5G1 Z0", "N5G28", "G1 Z0 Z25", "G1 X10 x20", "G1 Z", "G1 X Y", "G92 E", "G1 Z 0", "G1 X10,Z0", "M206 Z-20X0", "M290 Z-9X0", "M620.1 E0X10Y20"))
+            "N5G1 Z0", "N5G28", "G1 Z0 Z25", "G1 X10 x20", "G1 Z", "G1 X Y", "G92 E", "G1 Z 0", "G1 X10,Z0", "G1. X10", "G1.2.3", "G1 X1.2.3", "G1 X.", "G1 X-", "G1 X+-5", "G1 X\u0661", "G1 \u00c4 5", "M206 Z-20X0", "M290 Z-9X0", "M620.1 E0X10Y20"))
             assertTrue(problems(print + g + "\n").any { "is not written as slicers write it" in it }, g)
-        for (g in listOf("G1 X100. Y+20 Z30.5", "g1 x100 y20 z30", "G1 E-.8 F1800", "G01 Z30", "N5 G1 X100 Y20 Z30*71", "G28 X", "G10", "G29.1", "M620 S0A", "M620.1 E F523.843 T2", "G92 E0", "M1002 judge_flag x", "M117 G1Z0", "T1", "M204 S10000"))
+        for (g in listOf("G1 X100. Y+20 Z30.5", "G1 X+100.5 Y20 Z30 E-.8", "g1 x100 y20 z30", "G1 E-.8 F1800", "G01 Z30", "N5 G1 X100 Y20 Z30*71", "G28 X", "G10", "G29.1", "M620 S0A", "M620.1 E F523.843 T2", "G92 E0", "M1002 judge_flag x", "M117 G1Z0", "T1", "M204 S10000"))
             assertEquals(emptyList(), problems(print + g + "\n"), g)
         // Before the print begins it is the printer maker's start sequence.
         assertEquals(emptyList(), problems(finished("Bambu Lab X1 Carbon").replace("M83\n", "M83\nG1Z5\n")))
