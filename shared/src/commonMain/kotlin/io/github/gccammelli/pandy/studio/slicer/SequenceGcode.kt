@@ -297,7 +297,8 @@ object SequenceGcode {
             for (i in from until to) if (t[i] == ';') { semi = i; break }
             // A checksum ("*71") ends the command: what follows it is not part of it.
             var code = semi
-            for (i in from until semi) if (t[i] == '*') { code = i; break }
+            var foreign = false // whether the command has a character outside ASCII
+            for (i in from until semi) { val ch = t[i]; if (ch == '*') { code = i; break }; if (ch > '\u007F') foreign = true }
             if (semi < to) comment(t.subSequence(semi + 1, to).toString().trim())
             var i = from
             while (i < code && t[i].isWhitespace()) i++
@@ -316,6 +317,9 @@ object SequenceGcode {
             // So may "N5G1", whose line number isn't apart from its command.
             var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && (written.last() == '.' || !isNumber(written, 1, written.length)))
             val cmd = canonical(written)
+            // A letter, digit or space outside ASCII is read one way here and another by a printer. Only what a command that
+            // moves nothing says, such as a message for the display, may have one.
+            if (foreign && (cmd[0] == 'G' || cmd in M_WITH_AXES || (from until i).any { t[it] > '\u007F' })) odd = true
             args.clear()
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++

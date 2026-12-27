@@ -2187,8 +2187,10 @@ class ScreenTest {
         } finally { gate.complete(Unit) }
     }
 
+    private val reprintPrinter = androidx.compose.runtime.mutableStateOf<Printer?>(null)
+    private fun reprintStatus(status: String) { compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to status) }; compose.waitForIdle() }
     /** Opens the sheet to print a file again whose check gives [found], once [gate] opens. */
-    private fun reprint(file: CachedFile, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null, found: () -> ByteArray?): () -> Int {
+    private fun reprint(file: CachedFile, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null, printing: Boolean = false, found: () -> ByteArray?): () -> Int {
         val demo = FakeHomeAssistant()
         val backend = object : HaBackend by demo {
             override suspend fun get(path: String): String = if (path.endsWith(".slice_info.config")) "<config/>" else demo.get(path)
@@ -2197,8 +2199,9 @@ class ScreenTest {
         }
         for (field in listOf("ha", "extras")) Repo::class.java.getDeclaredField(field).apply { isAccessible = true }.set(Repo, backend)
         var closed = 0
-        show("Print") { ReprintSheet(changed("sensor.print_status" to "idle"), file, { closed++ }) }
-        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Send").fetchSemanticsNodes().any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) } }
+        reprintPrinter.value = changed("sensor.print_status" to if (printing) "running" else "idle")
+        show("Print") { ReprintSheet(reprintPrinter.value!!, file, { closed++ }) }
+        if (!printing) compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Send").fetchSemanticsNodes().any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) } }
         return { closed }
     }
     private fun shown(text: String) = compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
@@ -2257,6 +2260,83 @@ class ScreenTest {
             // By now the note under the file has said so.
             compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
         } finally { gate.complete(Unit) }
+    }
+
+    /** Taps [button] as it was drawn before the check ended with [found]: the check is done, and the sheet doesn't show it yet. */
+    private fun tapAsTheCheckEnds(button: String, name: String, found: () -> ByteArray?): () -> Int {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); var read = false
+        try {
+            val closed = reprint(CachedFile("$name.3mf", "TEST/prints/cache/$name.3mf", 10, "", null), gate) { found().also { read = true } }
+            if (button != "Send") { compose.onNodeWithText("Send").performClick(); shown(button) }
+            var node: androidx.compose.ui.semantics.SemanticsNode? = compose.onNodeWithText(button).fetchSemanticsNode()
+            while (node != null && !node.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick)) node = node.parent
+            val tap = node!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+            compose.mainClock.autoAdvance = false
+            gate.complete(Unit); val end = System.currentTimeMillis() + 5000
+            while (!read && System.currentTimeMillis() < end) Thread.sleep(10)
+            Thread.sleep(300); compose.mainClock.scheduler.runCurrent() // takes the result in, without drawing
+            compose.runOnUiThread { tap() }
+            compose.mainClock.autoAdvance = true; compose.waitForIdle()
+            return closed
+        } finally { compose.mainClock.autoAdvance = true; gate.complete(Unit) }
+    }
+
+    @Test fun aTapInTheMomentTheCheckEndsAsksAboutWhatItFound() {
+        tapAsTheCheckEnds("Send", "Moment") { "G28\nM104 S400\n".toByteArray() }
+        shown("Print this file anyway?"); compose.onNodeWithText("M104 S400", substring = true).assertExists(); assertEquals(0, starts())
+    }
+
+    @Test fun printWithoutWaitingAsksWhenTheCheckHasJustFoundSomething() {
+        tapAsTheCheckEnds("Print without waiting", "Moment 2") { "G28\nM104 S400\n".toByteArray() }
+        shown("Print this file anyway?"); assertEquals(0, starts())
+        compose.onNodeWithText("Print anyway").performClick()
+        val file = CachedFile("Moment 2.3mf", "TEST/prints/cache/Moment 2.3mf", 10, "", null)
+        compose.waitUntil(5000) { compose.waitForIdle(); Repo.acceptedPrint(printer.serial, file, 1, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")) }
+        assertEquals(1, starts())
+    }
+
+    @Test fun aTapInTheMomentTheCheckFailsAsksToo() {
+        tapAsTheCheckEnds("Send", "Moment 3") { null }
+        shown("Print this file anyway?"); compose.onAllNodesWithText("Pandy couldn't check this file for collisions.").onFirst().assertExists(); assertEquals(0, starts())
+    }
+
+    @Test fun aTapInTheMomentTheCheckFindsNothingPrints() {
+        val closed = tapAsTheCheckEnds("Send", "Moment 4") { "G28\n".toByteArray() }
+        compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    @Test fun theFileIsCheckedOnceThePrinterIsFree() {
+        var checks = 0
+        reprint(CachedFile("Later.3mf", "TEST/prints/cache/Later.3mf", 10, "", null), printing = true) { checks++; "G28\nM104 S400\n".toByteArray() }
+        shown("Bed leveling"); Thread.sleep(300); compose.waitForIdle(); assertEquals(0, checks)
+        compose.onAllNodesWithText("Checking this file", substring = true).assertCountEquals(0)
+        reprintStatus("idle"); shown("Pandy found a possible problem in this file."); assertEquals(1, checks)
+        // What was found stays, whatever the printer does next.
+        reprintStatus("running"); reprintStatus("idle"); shown("Pandy found a possible problem in this file."); assertEquals(1, checks)
+    }
+
+    @Test fun aPrintNeverStartsLaterOnItsOwn() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            reprint(CachedFile("Busy.3mf", "TEST/prints/cache/Busy.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            reprintStatus("running"); assertTrue(messages.any { it == "The printer is busy" })
+            reprintStatus("idle"); gate.complete(Unit)
+            compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText("Checking this file", substring = true).fetchSemanticsNodes().isEmpty() }
+            Thread.sleep(300); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aYesIsRememberedOnlyIfThePrintIsSent() {
+        val file = CachedFile("Yes.3mf", "TEST/prints/cache/Yes.3mf", 10, "", null)
+        val reasons = listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("Pandy found a possible problem"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        reprintStatus("running"); compose.onNodeWithText("Print anyway").performClick(); compose.waitForIdle()
+        assertTrue(messages.any { it == "The printer is busy" }); assertEquals(0, starts()); org.junit.Assert.assertFalse(Repo.acceptedPrint(printer.serial, file, 1, reasons))
+        reprintStatus("idle"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        compose.onNodeWithText("Print anyway").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }
+        assertEquals(1, starts()); assertTrue(Repo.acceptedPrint(printer.serial, file, 1, reasons))
     }
 
     @Test fun aLateQuestionAboutAnUncheckedFileCanBeAnsweredWithYes() {

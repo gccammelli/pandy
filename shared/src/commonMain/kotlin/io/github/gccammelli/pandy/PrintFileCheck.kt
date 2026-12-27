@@ -3,7 +3,9 @@ package io.github.gccammelli.pandy
 import io.github.gccammelli.pandy.studio.slicer.GcodeText
 import io.github.gccammelli.pandy.studio.slicer.Safety
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -54,11 +56,18 @@ private const val LOOK_MS = 5_000L
  * first; without it, or without an answer, only [files]' copy can be checked.
  */
 internal suspend fun checkWhatPrints(files: HaBackend, direct: DirectPrinter?, f: CachedFile, plate: Int): PrintFileCheck {
-    val there = direct?.let { d ->
-        try { withContext(Dispatchers.Default) { withTimeoutOrNull(LOOK_MS) { d.copyOnPrinter(f) } } }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { null }
-    } ?: return files.checkPrintFile(f, plate)
+    val there = direct?.let { d -> within(LOOK_MS) { d.copyOnPrinter(f) } } ?: return files.checkPrintFile(f, plate)
     return direct.checkPrintFile(there, plate)
+}
+
+/**
+ * What [block] gives within [ms], or null: also when it fails. It runs apart from the caller, who would otherwise wait for
+ * a blocked connection to give up however little time it was given; it is told to stop when the caller stops waiting.
+ */
+internal suspend fun <T : Any> within(ms: Long, block: suspend () -> T?): T? {
+    val job = CoroutineScope(Dispatchers.Default).async { block() }
+    return try { withContext(Dispatchers.Default) { withTimeoutOrNull(ms) { job.await() } } }
+    catch (e: CancellationException) { throw e } catch (e: Exception) { null } finally { job.cancel() }
 }
 
 /** Where in the file a problem is: of use to nobody who only wants to print it. */

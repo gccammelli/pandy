@@ -139,6 +139,28 @@ class PrintFileCheckTest {
         } finally { printer.stop() }
     }
 
+    @Test fun aCommandOutsideAsciiIsRefusedHoweverItIsRead() {
+        val text = Plates.HEADER + "; CHANGE_LAYER\nG1 X20 Y20 Z0.2\nG1 X30 Y20 E1\n"
+        for (odd in listOf("G1\u00a0X40", "\u0085G1 X40", "\u2003G1 X40", "G\u0661 X40", "M\u00b2", "\uff271 X40", "\u00c4 X40"))
+            for (g in listOf<CharSequence>(text + odd + "\n", GcodeText((text + odd + "\n").encodeToByteArray())))
+                assertTrue(Safety.problems(g).any { "is not written as slicers write it" in it }, "$odd ${g::class.simpleName}: ${Safety.problems(g)}")
+        // In a comment or a message for the display it means nothing.
+        for (fine in listOf("; \u00c4\u2003\u0661", "M117 Gr\u00f6\u00dfe", "G1 X40 ; \u00c4"))
+            for (g in listOf<CharSequence>(text + fine + "\n", GcodeText((text + fine + "\n").encodeToByteArray()))) assertEquals(emptyList(), Safety.problems(g), fine)
+    }
+
+    @Test fun aLookThatBlocksIsGivenUpInTime() = runBlocking<Unit> {
+        val told = CompletableDeferred<Unit>()
+        val began = kotlin.time.TimeSource.Monotonic.markNow()
+        assertNull(within<Int>(200) { try { val end = kotlin.time.TimeSource.Monotonic.markNow(); while (end.elapsedNow().inWholeMilliseconds < 3_000) { /* like a connection that blocks */ }; kotlinx.coroutines.delay(1); 1 } finally { told.complete(Unit) } })
+        assertTrue(began.elapsedNow().inWholeMilliseconds < 2_000, "${began.elapsedNow()}")
+        assertEquals(2, within(5_000) { 2 }); assertNull(within<Int>(5_000) { throw ApiException("no") }); told.await()
+        // Nobody waits any more: what runs is told so.
+        val stopped = CompletableDeferred<Boolean>(); val started = CompletableDeferred<Unit>()
+        val job = async(Dispatchers.Default) { within<Int>(60_000) { try { started.complete(Unit); kotlinx.coroutines.awaitCancellation() } finally { stopped.complete(true) } } }
+        started.await(); job.cancelAndJoin(); assertTrue(stopped.await())
+    }
+
     @Test fun bytesReadAsTheTextTheyAre() {
         val text = fine + "; naïve Ä\nG1 X1\n"; val g = GcodeText(text.encodeToByteArray())
         assertEquals(text, g.toString()); assertEquals(text.lines(), g.lineSequence().toList())

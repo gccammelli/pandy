@@ -106,7 +106,7 @@ class SlicerClientTest {
         val said = """"warnings":["It seems object a has floating regions."]}"""
         for (warned in listOf(info.dropLast(1) + "," + said, """{"plates":[],$said""")) HttpClient(MockEngine { request ->
             if (request.url.parameters["upload"] == "1") respond("""{"path":"cache/remote.3mf",${warned.drop(1)}""")
-            else respond(slicedFile(if ("index" in warned) 2 else 1), headers = headersOf("X-Pandy-Result", warned))
+            else respond(slicedFile(), headers = headersOf("X-Pandy-Result", warned))
         }).use { http ->
             for (client in listOf(SlicerClient("slicer.local", null, http = http, storageFactory = { Storage() }), SlicerClient(null, null, Supervisor("https://ha.example"), http)))
                 assertEquals(listOf("It seems object a has floating regions."), client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer).third)
@@ -128,6 +128,12 @@ class SlicerClientTest {
         }
         val (harmful, sent) = upload(slicedFile(gcode = "G28\nM104 S400\n"))
         assertTrue("M104 S400" in harmful.exceptionOrNull()?.message.orEmpty(), "$harmful"); assertFalse(sent)
+        // The plate the person picked is the one that prints, so that one is checked, whatever the server calls it.
+        val both = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(1 to "G28\n", 2 to "G28\nM104 S400\n").map { (n, g) -> "Metadata/plate_$n.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + g).encodeToByteArray() })
+        HttpClient(MockEngine { respond(both, headers = headersOf("X-Pandy-Result", """{"plates":[{"index":1}]}""")) }).use { http ->
+            val client = SlicerClient("slicer.local", null, http = http, storageFactory = { error("nothing is sent") })
+            assertTrue("M104 S400" in assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 2, "m.3mf", printer) }.message.orEmpty())
+        }
         // Too large to check: sent, and the person is asked before it prints. Only the directory says how large it is.
         val large = tooLarge(slicedFile())
         assertEquals(Result.success(listOf(SLICED_UNCHECKED)) to true, upload(large))

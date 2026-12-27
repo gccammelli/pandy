@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 import kotlin.test.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -123,6 +124,20 @@ class FtpsStorageTest {
             closing = true; server.close(); worker.join(6000)
             check(!worker.isAlive) { "FTPS test peer did not stop" }
             failures.firstOrNull()?.let { throw AssertionError("FTPS test peer failed", it) }
+        }
+    }
+
+    @Test fun aReadNobodyWaitsForIsCutOffAtOnce() = runBlocking<Unit> {
+        java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val accepted = kotlinx.coroutines.CompletableDeferred<java.net.Socket>()
+            thread(isDaemon = true) { runCatching { accepted.complete(silent.accept()) } }
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-CUT", "test-access-code", "X1C"), { testTlsContext().socketFactory }, silent.localPort, handshakeMs = 20_000)
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { storage.list("/") }
+            val peer = accepted.await(); val began = System.currentTimeMillis()
+            job.cancel(); job.join()
+            assertTrue(System.currentTimeMillis() - began < 5_000); assertTrue(job.isCancelled)
+            peer.soTimeout = 3000
+            assertTrue(runCatching { peer.getInputStream().let { while (it.read() >= 0) {} }; true }.getOrDefault(false))
         }
     }
 

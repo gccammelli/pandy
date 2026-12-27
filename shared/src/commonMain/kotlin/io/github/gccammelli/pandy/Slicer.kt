@@ -129,7 +129,7 @@ class SlicerClient(
             val sliced = r.readRawBytes()
             val info = runCatching { json.parseToJsonElement(r.headers["X-Pandy-Result"].orEmpty()).jsonObject }.getOrNull()
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
-            val unchecked = if (checkSliced(sliced, info?.let { firstPlate(it, plate) }?.index ?: plate)) emptyList() else listOf(SLICED_UNCHECKED)
+            val unchecked = if (checkSliced(sliced, plate)) emptyList() else listOf(SLICED_UNCHECKED)
             val file = slicedFileName(r.headers[HttpHeaders.ContentDisposition])
             val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbCache = to.model == "P2S")
             return Triple(remotePath, info?.let { firstPlate(it, plate) }, info?.let(::slicerWarnings).orEmpty() + unchecked)

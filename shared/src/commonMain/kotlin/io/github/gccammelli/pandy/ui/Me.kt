@@ -213,58 +213,68 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val mapping = info?.let { autoMapping(p, it.filaments) }
     val missingMapping = filaments.isNotEmpty() && mapping == null
     val canSend = p.model != "H3C" && infoLoaded && info != null && !busy && !p.printing && !missingMapping
-    // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it.
-    val check by produceState<PrintFileCheck?>(null, f.path, info) {
-        value = null
-        if (info != null && p.model != "H3C") value = Repo.checkPrint(p.serial, f, info.plate)
+    // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it. Not while the printer
+    // prints: nothing can be sent then, and it needs its file service itself.
+    var check by remember(f.path, info) { mutableStateOf<PrintFileCheck?>(null) }
+    LaunchedEffect(f.path, info, p.printing) {
+        if (info != null && p.model != "H3C" && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
     }
-    val problems = (check as? PrintFileCheck.Problems)?.reasons
+    val drawn = check // what this drawing of the sheet says; a tap can come when the check has got further
+    val problems = (drawn as? PrintFileCheck.Problems)?.reasons
     val plate = info?.plate ?: 1
     val accepted = problems != null && Repo.acceptedPrint(p.serial, f, plate, problems)
     var waiting by remember { mutableStateOf(false) } // Send was tapped before the check was done
     var slow by remember { mutableStateOf(false) }
-    var asking by remember { mutableStateOf(false) }
-    fun send() {
+    var asked by remember { mutableStateOf<PrintFileCheck?>(null) } // what "Print this file anyway?" is about
+    /** [accepted]: the reasons the person has just said yes to, remembered once the print has really been sent. */
+    fun send(accepted: List<String>? = null) {
+        if (!busy && p.printing) err("The printer is busy")
         if (busy || !canSend || info == null) return // a second tap can arrive before the button redraws as disabled
         busy = true
         Repo.act({ err(it); busy = false }) {
             val path = needHa().ensureOnPrinter(p.serial, f)
             startPrint(p, path, info.plate, mapping, timelapse, leveling, flow)
+            accepted?.let { Repo.acceptPrint(p.serial, f, info.plate, it) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; close(); Nav.stack.clear(); Nav.tab = 1 }
         }
     }
-    // [late]: Send was tapped before the note that the file can't be checked could be read, so that is asked about, too.
-    fun decide(late: Boolean = false) {
-        if (check == null) waiting = true
-        else if (problems != null && !accepted || late && check == PrintFileCheck.Unknown) asking = true
+    // Goes by what the check has found by now. [late]: Send was tapped before the note that the file can't be checked could
+    // be read, so that is asked about, too.
+    fun decide(late: Boolean = drawn == null) {
+        val now = check
+        val found = (now as? PrintFileCheck.Problems)?.reasons
+        if (now == null) waiting = true
+        else if (if (found == null) late && now == PrintFileCheck.Unknown else !Repo.acceptedPrint(p.serial, f, plate, found)) asked = now
         else send()
     }
-    LaunchedEffect(waiting, check) {
+    LaunchedEffect(waiting, check, p.printing) {
         slow = false
+        // Never on its own later: a print that began meanwhile can take hours.
+        if (waiting && p.printing) { waiting = false; err("The printer is busy"); return@LaunchedEffect }
         if (waiting && check != null) { waiting = false; decide(late = true) } else if (waiting) { kotlinx.coroutines.delay(CHECK_PATIENCE_MS); slow = true }
     }
-    if (asking) AlertDialog(
-        onDismissRequest = { asking = false },
+    asked?.let { about -> val reasons = (about as? PrintFileCheck.Problems)?.reasons; AlertDialog(
+        onDismissRequest = { asked = null },
         containerColor = C.Card,
         title = { T("Print this file anyway?", weight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (problems == null) T("Pandy couldn't check this file for collisions.", 14.sp, lh = 20.sp)
+                if (reasons == null) T("Pandy couldn't check this file for collisions.", 14.sp, lh = 20.sp)
                 else T("Pandy found something in this file that could damage the print or the printer:", 14.sp, C.Sub, lh = 20.sp)
-                problems?.forEach { Gap(8.dp); T(it, 14.sp, lh = 20.sp) }
+                reasons?.forEach { Gap(8.dp); T(it, 14.sp, lh = 20.sp) }
                 Gap(8.dp)
                 T("If this file has printed well on this printer before, it may be fine.", 14.sp, C.Sub, lh = 20.sp)
             }
         },
-        confirmButton = { TextButton(onClick = { asking = false; if (problems != null) Repo.acceptPrint(p.serial, f, plate, problems); send() }) { T("Print anyway", color = C.Accent, weight = FontWeight.Medium) } },
-        dismissButton = { TextButton(onClick = { asking = false }) { T("Cancel", color = C.Sub) } },
-    )
+        confirmButton = { TextButton(onClick = { asked = null; send(reasons) }) { T("Print anyway", color = C.Accent, weight = FontWeight.Medium) } },
+        dismissButton = { TextButton(onClick = { asked = null }) { T("Cancel", color = C.Sub) } },
+    ) }
     if (waiting && slow) AlertDialog(
         onDismissRequest = { waiting = false },
         containerColor = C.Card,
         title = { T("Still checking the file", weight = FontWeight.Bold) },
         text = { T("Pandy is reading the file to look for collisions, which takes a while for a large one. The print goes on by itself when nothing is found.", 14.sp, C.Sub, lh = 20.sp) },
-        confirmButton = { TextButton(onClick = { waiting = false; send() }) { T("Print without waiting", color = C.Accent, weight = FontWeight.Medium) } },
+        confirmButton = { TextButton(onClick = { waiting = false; if (check == null) send() else decide(late = true) }) { T("Print without waiting", color = C.Accent, weight = FontWeight.Medium) } },
         dismissButton = { TextButton(onClick = { waiting = false }) { T("Cancel", color = C.Sub) } },
     )
     Sheet(close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
@@ -288,7 +298,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         else if (info == null) T("Print settings could not be read, so this print is disabled.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         else if (missingMapping) T("Load matching filament before sending this print.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         if (p.model != "H3C" && info != null) {
-            if (check == null) T("Checking this file for collisions…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
+            if (check == null && !p.printing) T("Checking this file for collisions…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (check == PrintFileCheck.Unknown) T("Pandy couldn't check this file for collisions.", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (problems != null) T(if (accepted) "Pandy found a possible problem in this file. You chose to print it anyway before." else "Pandy found a possible problem in this file.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         }
