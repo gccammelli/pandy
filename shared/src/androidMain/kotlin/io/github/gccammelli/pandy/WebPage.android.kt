@@ -55,6 +55,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             val pendingPrints = mutableSetOf<String>()
             val makerWorld = java.util.concurrent.atomic.AtomicBoolean(false)
             // Thingiverse / Printables pages (never MakerWorld): they only hand over blob downloads through the bridge.
+            // A site Pandy only browses gets no script and no bridge: any script in its pages could use them to save files unasked.
             val sitePage = java.util.concurrent.atomic.AtomicBoolean(false)
             val bridgeToken = java.util.UUID.randomUUID().toString()
             var transferPage: String? = null
@@ -63,7 +64,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             fun pageHost(u: String?) {
                 val host = u?.let { Uri.parse(it).host }
                 makerWorld.set(host?.let { it == "makerworld.com" || it.endsWith(".makerworld.com") } == true)
-                sitePage.set(site != ModelSite.MakerWorld && site.ownsPage(host))
+                sitePage.set(site != ModelSite.MakerWorld && site.prints && site.ownsPage(host))
             }
             fun clearTransfers() {
                 synchronized(chunks) { chunks.clear() }
@@ -219,11 +220,14 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             setDownloadListener { u, _, disposition, mime, _ ->
                 // Some MakerWorld responses append the RFC 5987 filename parameter to the guessed name.
                 // "application/octet-stream" says nothing about the file, but Android would rename "model.zip" to "model.bin" for it:
-                // on a site whose files are only saved, the file keeps its own name.
-                val type = mime.takeUnless { !site.prints && it.equals("application/octet-stream", ignoreCase = true) }
-                val name = downloadName(URLUtil.guessFileName(u, disposition, type))
+                // on a site whose files are only saved, a model or archive keeps its own name.
+                val untyped = !site.prints && mime.equals("application/octet-stream", ignoreCase = true)
+                val own = if (untyped) downloadName(URLUtil.guessFileName(u, disposition, null)) else ""
+                val name = if (isModelOrArchive(own)) own else downloadName(URLUtil.guessFileName(u, disposition, mime))
                 debugLog("download $name (${u.take(40)}…)")
-                if (u.startsWith("blob:")) {
+                if (u.startsWith("blob:") && !site.prints && !makerWorldPage()) {
+                    toast("Pandy can't save this download") // made in a page Pandy has no script in, so it can't be read
+                } else if (u.startsWith("blob:")) {
                     // Made in the page: read it there and pass the bytes back.
                     evaluateJavascript("""(async()=>{const b=await (await fetch(${org.json.JSONObject.quote(u)})).blob();
                         if (b.size > $MAX_PRINT_BYTES) { PandyBridge.problem('The download is too large to save.',window.__pandyBridgeToken); return; }
@@ -243,7 +247,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
         if (it.url?.let { u -> Uri.parse(u).host?.let { h -> h == "makerworld.com" || h.endsWith(".makerworld.com") } == true } == true) {
             it.evaluateJavascript("window.__pandyPrinter = ${org.json.JSONObject.quote(currentPrinter.value.orEmpty())};", null)
             it.evaluateJavascript(canPrintJs(state?.canPrint != false), null)
-        } else if (site != ModelSite.MakerWorld && site.ownsPage(it.url?.let { u -> Uri.parse(u).host })) {
+        } else if (site != ModelSite.MakerWorld && site.prints && site.ownsPage(it.url?.let { u -> Uri.parse(u).host })) {
             it.evaluateJavascript(canPrintJs(state?.canPrint == true), null)
         }
     })

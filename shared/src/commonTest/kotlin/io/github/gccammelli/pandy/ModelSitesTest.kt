@@ -82,6 +82,19 @@ class ModelSitesTest {
         assertEquals("model", downloadName(""))
     }
 
+    @Test fun downloadNamesCantHideTheirEndingBehindTextDirectionControls() {
+        assertEquals("modellts.apk", downloadName("model\u202Elts.apk"))
+        assertEquals("modellts.apk", downloadName("model%E2%80%AElts.apk")) // percent-encoded
+        for (c in "\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069") assertEquals("a.stl", downloadName("a$c.st${c}l"), c.code.toString(16))
+        assertEquals("model", downloadName("\u202E"))
+        assertEquals("\u05DE\u05D5\u05D3\u05DC.stl", downloadName("\u05DE\u05D5\u05D3\u05DC.stl")) // right-to-left letters stay
+    }
+
+    @Test fun onlyModelsAndArchivesKeepTheirNameWithoutAFileType() {
+        for (name in listOf("a.stl", "a.3MF", "a.obj", "a.step", "a.stp", "a.zip", "a.7z", "a.rar")) assertTrue(isModelOrArchive(name), name)
+        for (name in listOf("a.apk", "a.html", "a.js", "a.sh", "a.zip.apk", "zip", "")) assertFalse(isModelOrArchive(name), name)
+    }
+
     @Test fun thingiverseAndPrintablesAlwaysOfferPrintWithAPrinterAndMakerWorldNeedsItReady() {
         val none = PrinterAvailability.None; val busy = PrinterAvailability.Unavailable; val ready = PrinterAvailability.Ready
         for (site in listOf(ModelSite.Thingiverse, ModelSite.Printables)) {

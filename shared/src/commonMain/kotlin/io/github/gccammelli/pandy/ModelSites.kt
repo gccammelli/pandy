@@ -63,7 +63,13 @@ const val PRINT_INTENT_JS = "(function(){ var on = Date.now() < (window.__pandyP
 fun asksPrintIntent(alreadyPrint: Boolean, fromSite: Boolean, name: String, canPrint: Boolean) =
     !alreadyPrint && fromSite && canPrint && (isPrintableModel(name) || name.endsWith(".bin", ignoreCase = true))
 
-/** A download's file name as the person should see it: percent escapes decoded ("Calibration%20Cube.stl"), no folder parts, no ";" parameters. */
+/** Unicode's invisible text-direction controls: in a file name they can make "model\u202Elts.apk" read as "modelkpa.stl". */
+private val DIRECTION_CONTROLS = setOf('\u061C', '\u200E', '\u200F') + ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
+
+/**
+ * A download's file name as the person should see it: percent escapes decoded ("Calibration%20Cube.stl"), no folder parts, no ";"
+ * parameters and no text-direction controls.
+ */
 fun downloadName(guessed: String): String {
     val plain = guessed.substringBefore(';')
     val decoded = if ('%' in plain) {
@@ -76,8 +82,12 @@ fun downloadName(guessed: String): String {
         }
         bytes.toByteArray().decodeToString()
     } else plain
-    return decoded.substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
+    return decoded.filterNot { it in DIRECTION_CONTROLS }.substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
 }
+
+/** Whether [name] ends like a 3D model or an archive of them, so that it can be trusted over a server's missing file type. */
+fun isModelOrArchive(name: String) = '.' in name && name.substringAfterLast('.').lowercase() in
+    setOf("stl", "3mf", "obj", "step", "stp", "iges", "igs", "ply", "amf", "zip", "7z", "rar")
 
 /** Files Pandy can slice: STL and 3MF. [name] may carry a query string. */
 fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in setOf("stl", "3mf") }
