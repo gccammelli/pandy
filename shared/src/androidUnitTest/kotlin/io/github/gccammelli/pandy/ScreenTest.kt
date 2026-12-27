@@ -5229,7 +5229,8 @@ class ScreenTest {
 
         present.set(true)
         state.set("PAUSE")
-        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (direct.jobMeshUnavailable) kotlinx.coroutines.delay(20) } }
+        // Until the file is found, not only looked for again: a tap before that leaves the button for a later one.
+        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (direct.loadJobMesh(1) == null) kotlinx.coroutines.delay(20) } }
         reports.value++
         compose.waitUntil(5000) {
             compose.waitForIdle()
