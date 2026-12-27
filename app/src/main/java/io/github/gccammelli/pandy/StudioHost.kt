@@ -24,8 +24,8 @@ class StudioHost(private val activity: MainActivity, private val plugin: StudioP
     override fun loadSetting(key: String) = Repo.setting("$settingPrefix$key")
     override fun saveSetting(key: String, value: String) = Repo.setSetting("$settingPrefix$key", value)
     // The recently opened list: copies in the app's private files, whichever engine is in use.
-    private fun kept(id: String) = java.io.File(java.io.File(activity.filesDir, "studio-recent"), java.io.File(id).name)
-    override fun saveFile(id: String, bytes: ByteArray) = runCatching { kept(id).apply { parentFile?.mkdirs() }.writeBytes(bytes) }.isSuccess
-    override fun readFile(id: String) = kept(id).takeIf { it.isFile }?.readBytes()
-    override fun deleteFile(id: String) { runCatching { kept(id).delete() } }
+    private val kept by lazy { KeptFiles(java.io.File(activity.filesDir, "studio-recent")) }
+    override fun saveFile(id: String, bytes: ByteArray) = kept.save(id, bytes)
+    override fun readFile(id: String) = kept.read(id)
+    override fun deleteFile(id: String) = kept.delete(id)
 }

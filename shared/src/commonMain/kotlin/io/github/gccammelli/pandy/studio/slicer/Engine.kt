@@ -28,4 +28,7 @@ interface StudioEngine {
 class SliceRun(val outcome: SliceOutcome?, val exitCode: Int, val sliced: ByteArray?, val millis: Long, val log: List<String>, val handle: Any?,
                val warnings: List<String> = emptyList()) {
     val ok get() = exitCode == 0 && outcome?.ok == true && sliced != null
+
+    /** This run with one more thing to tell the user before printing. */
+    fun warned(warning: String) = SliceRun(outcome, exitCode, sliced, millis, log, handle, listOf(warning) + warnings)
 }

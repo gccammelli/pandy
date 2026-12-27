@@ -137,7 +137,7 @@ class PlateScreenTest {
         text("The plate is empty").assertExists(); text("X1 Carbon").assertExists(); text("0.4 mm").assertExists(); text("0.20mm Standard").assertExists(); text("PLA").assertExists()
         text("Slice").assertExists(); text("Preview").assertExists()
         text("Add a model").performClick()
-        compose.waitUntil(5000) { scene.objects.isNotEmpty() }
+        compose.waitForMain { scene.objects.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf("Luna"), scene.objects.map { it.name }) }
         text("The plate is empty").assertDoesNotExist()
     }
@@ -258,7 +258,7 @@ class PlateScreenTest {
         text("Settings").performClick()
         compose.runOnIdle { assertEquals(StudioScreen.Settings(), nav.current) }
         text("Add").performClick()
-        compose.waitUntil(5000) { scene.objects.size == 2 }
+        compose.waitForMain { scene.objects.size == 2 }
     }
 
     @Test fun objectsOutsideTheBedAreFlaggedAndBlockSlicing() {

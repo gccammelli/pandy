@@ -20,8 +20,11 @@ abstract class ZipArchive {
 
 /** Platform ZIP archive support. */
 expect object Zip {
-    /** Opens an archive. To read more than once from the same one, keep what this returns. */
-    fun open(bytes: ByteArray): ZipArchive
+    /**
+     * Opens an archive. To read more than once from the same one, keep what this returns. One without a usable directory
+     * is gone through from its start, which can take long: [onStep] is called all along, and throwing from it stops that.
+     */
+    fun open(bytes: ByteArray, onStep: () -> Unit = {}): ZipArchive
     /** The entries whose name [wanted] takes, unpacked. */
     fun read(bytes: ByteArray, wanted: (String) -> Boolean = { true }): Map<String, ByteArray>
     fun write(entries: List<Pair<String, ByteArray>>, deflate: Boolean = true): ByteArray

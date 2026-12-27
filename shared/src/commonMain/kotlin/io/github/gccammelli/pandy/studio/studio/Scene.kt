@@ -100,12 +100,25 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
     }
 
     companion object {
-        /** Re-centres a loaded mesh on its footprint so placement is about the object's middle. */
-        fun of(id: Long, obj: SceneObject): PlateObject {
+        fun of(id: Long, obj: SceneObject): PlateObject = of(id, PlacedModel.of(obj))
+
+        /** [model] in the editor, moved by ([dx], [dy]). */
+        fun of(id: Long, model: PlacedModel, dx: Float = 0f, dy: Float = 0f) = PlateObject(id, model.name, model.mesh).also {
+            it.x = model.bounds.center.x + dx; it.y = model.bounds.center.y + dy; it.layers = model.layers
+        }
+    }
+}
+
+/**
+ * A model ready for a plate: its mesh re-centred on its footprint, so placement is about the object's middle, and the
+ * [bounds] it had where its file placed it. Plain data, unlike [PlateObject], so it can be made off the main thread.
+ */
+class PlacedModel(val name: String, val mesh: Mesh, val bounds: Box, val layers: io.github.gccammelli.pandy.studio.layers.LayerHeights) {
+    companion object {
+        fun of(obj: SceneObject): PlacedModel {
             val world = obj.mesh.transformed(obj.transform)
             val b = world.bounds()
-            val centred = world.transformed(Mat4.translation(-b.center.x, -b.center.y, -b.min.z))
-            return PlateObject(id, obj.name, centred).also { it.x = b.center.x; it.y = b.center.y; it.layers = obj.layers }
+            return PlacedModel(obj.name, world.transformed(Mat4.translation(-b.center.x, -b.center.y, -b.min.z)), b, obj.layers)
         }
     }
 }

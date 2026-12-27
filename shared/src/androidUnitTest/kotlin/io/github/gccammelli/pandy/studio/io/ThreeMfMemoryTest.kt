@@ -28,7 +28,7 @@ class ThreeMfMemoryTest {
     }
 
     /**
-     * Seventeen parts of 65,000 triangles, as in the MakerWorld door closer that ran a phone out of memory. This JVM's heap is
+     * Seventeen parts of 65,000 triangles, as in a project that ran a phone out of memory. This JVM's heap is
      * 512 MB (Gradle's default), like a phone's; an object for each vertex and triangle took over 1 GB.
      */
     @Test fun aProjectOfManyDensePartsOpensInAPhonesMemory() {

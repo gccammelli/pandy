@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.io
 
+import io.github.gccammelli.pandy.crc32
 import io.github.gccammelli.pandy.inflateRaw
 import io.github.gccammelli.pandy.zipStored
 
@@ -19,22 +20,24 @@ actual object Zip {
     actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
 
     /** An entry as the directory lists it: its [packed] bytes from [start] on. */
-    private class Listed(val method: Int, val start: Int, val packed: Int, val size: Long)
+    private class Listed(val method: Int, val crc: Long, val start: Int, val packed: Int, val size: Long)
 
     private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
         override val names get() = listed.keys
         override fun read(name: String) = listed[name]?.let { e ->
             val raw = bytes.copyOfRange(e.start, e.start + e.packed)
-            when (e.method) {
+            val data = when (e.method) {
                 0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
                 8 -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
                 else -> bad("unsupported compression")
             }
+            if (crc32(data).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
+            data
         }
     }
 
     /** Goes through the central directory: stored and deflated entries, no ZIP64. */
-    actual fun open(bytes: ByteArray): ZipArchive {
+    actual fun open(bytes: ByteArray, onStep: () -> Unit): ZipArchive {
         var e = bytes.size - 22
         while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
         if (e < 0) bad("missing ZIP signature")
@@ -43,8 +46,9 @@ actual object Zip {
         val listed = LinkedHashMap<String, Listed>()
         var total = 0L
         repeat(count) {
+            onStep()
             if (i + 46 > bytes.size || bytes.u32(i) != 0x02014b50L) bad("broken directory")
-            val method = bytes.u16(i + 10); val comp = bytes.u32(i + 20); val size = bytes.u32(i + 24)
+            val method = bytes.u16(i + 10); val crc = bytes.u32(i + 16); val comp = bytes.u32(i + 20); val size = bytes.u32(i + 24)
             val n = bytes.u16(i + 28); val x = bytes.u16(i + 30); val c = bytes.u16(i + 32); val local = bytes.u32(i + 42)
             if (i + 46L + n + x + c > bytes.size || local + 30 > bytes.size) bad("broken directory")
             val name = bytes.copyOfRange(i + 46, i + 46 + n).decodeToString()
@@ -57,7 +61,8 @@ actual object Zip {
             // Both headers name the entry; a difference means that one of them is damaged.
             if (bytes.u16(l + 26) != n || (0 until n).any { bytes[l + 30 + it] != bytes[i + 46 + it] }) bad("$name is damaged")
             i += 46 + n + x + c
-            listed[name] = Listed(method, start.toInt(), comp.toInt(), size)
+            if (name in listed) bad("$name appears twice")
+            listed[name] = Listed(method, crc, start.toInt(), comp.toInt(), size)
         }
         return Archive(bytes, listed)
     }

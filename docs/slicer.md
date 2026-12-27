@@ -60,7 +60,7 @@ one. **Save** checks it answers. An address entered here is used instead of the 
 
 If Bambu Studio warns about the sliced plate, such as floating regions without supports, Pandy shows its warnings before
 the print starts and asks whether to **Print** or **Cancel**. The print waits for your answer. A plate without warnings
-starts by itself. This needs a slicer plugin newer than 0.1.7, or a Pandy Slicer newer than 1.5.4; older ones don't pass the
+starts by itself. This needs the slicer plugin 0.1.10 or later, or Pandy Slicer 1.6.0 or later; older ones don't pass the
 warnings on, so the print starts without them. It also starts without asking when the plugin couldn't read the slicer's log
 to its end and found no warning in the part it read.
 

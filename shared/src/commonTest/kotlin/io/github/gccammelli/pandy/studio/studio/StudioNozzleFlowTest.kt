@@ -88,7 +88,7 @@ class StudioNozzleFlowTest {
         val request = Json.parseToJsonElement(jobs.single().pluginRequest()).jsonObject
         assertEquals(listOf("High Flow", "Standard"), request.getValue("nozzle_volume_type").jsonArray.map { it.jsonPrimitive.content })
         assertEquals(listOf("--load-settings", "machine.json;process.json", "--load-filaments", "filament1.json", "--nozzle-volume-type",
-            "High Flow,Standard", "--slice", "0", "--export-3mf", "out.gcode.3mf", "model.3mf"), jobs.single().arguments())
+            "High Flow,Standard", "--arrange", "0", "--slice", "0", "--export-3mf", "out.gcode.3mf", "model.3mf"), jobs.single().arguments())
     }
 
     @Test fun standardOrUnknownNozzlesSendTheJobAsBefore() = studio {
