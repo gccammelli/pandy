@@ -549,6 +549,8 @@ class SequenceGcodeTest {
         // Once moves have named all of it, and where nothing is laid on the plate, it goes on as before.
         for (odd in listOf("G92 Z", "G1Z9", "G1 Z$nines")) for (g in listOf("", "G1 X30 Y20 Z3\nG1 X30 E1\n", "G1 Z3\nG1 X30\nG1 Y20\nG1 X25 E1\n", "G1 X-20 E5\n"))
             assertTrue(problems("$start$odd\n$g$then").none { "from a height" in it }, "${odd.take(20)}, $g")
+        // Another maker's own command, which lays nothing.
+        assertEquals(emptyList(), problems(start + "G9111 bedTemp=60 extruderTemp=220\n; CHANGE_LAYER\nG1 X30 Y20 Z0.2\nG1 X40 E1\n"))
         // The makers' start codes lay material before a move names the height after homing.
         assertTrue(problems(start + "G28\nG1 X20 Y20\nG1 X30 E1\n" + then).none { "from a height" in it })
     }

@@ -347,7 +347,7 @@ object SequenceGcode {
                 val plain = isNumber(t, s0, i)
                 if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !plain)) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
-                if (letter == 'E') lays = true
+                if (letter == 'E' && (s0 == i || t[s0] in "+-.0123456789")) lays = true // not "extruderTemp=220"
                 if (letter.isLetter()) {
                     // Also "3e1", but not "0x1p3", "1f" or "Infinity", which some readers take for numbers and others for 0.
                     val w = if (s0 == i) null else t.subSequence(s0, i).toString()
