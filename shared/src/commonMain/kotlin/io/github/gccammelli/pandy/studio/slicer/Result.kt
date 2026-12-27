@@ -59,7 +59,7 @@ object Safety {
             val letters = if (number == "620") "T" else "SR"
             // "M104S400", "T0S400", "S 400" or "S4e2": who knows what a printer reads. Without such a word, or with a bare one, it sets none.
             val words = rest.split(space).filter { it.isNotEmpty() }
-            if (number != "620" && part.isNotEmpty() || rest.isNotEmpty() && !rest[0].isWhitespace() || words.any { !word.matches(it) }) { out += "The sliced file sets $cmd to a temperature Pandy can't read."; continue }
+            if (rest.isNotEmpty() && !rest[0].isWhitespace() || words.any { !word.matches(it) }) { out += "The sliced file sets $cmd to a temperature Pandy can't read."; continue }
             // Of several a printer may take any.
             for (w in words) { val v = w.drop(1).toDoubleOrNull() ?: continue; if (w[0].uppercaseChar() in letters && v > limit) out += "The sliced file sets $cmd ${w[0].uppercaseChar()}$v, beyond the printer's limit of $limit °C." }
         }
