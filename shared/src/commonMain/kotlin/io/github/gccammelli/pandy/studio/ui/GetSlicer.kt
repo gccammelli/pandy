@@ -121,9 +121,12 @@ fun reconcilePluginUpdate(ui: io.github.gccammelli.pandy.PlatformUi): Boolean {
  * it goes on when the user opens another tab, and its end (or failure) is there when they come back.
  */
 object SlicerDownload {
-    var busy by mutableStateOf(false); private set
+    /** One download. Each has its own progress: one that was cancelled but hasn't stopped yet can't change the next one's. */
+    private class Attempt { var progress by mutableStateOf<Float?>(null) }
+    private var current by mutableStateOf<Attempt?>(null)
+    val busy get() = current != null
     /** 0–1 of the download; null while the release, or a file downloaded earlier, is checked. */
-    var progress by mutableStateOf<Float?>(null); private set
+    val progress get() = current?.progress
     var error by mutableStateOf<String?>(null); private set
     /** Android was asked to install the plugin for the first time ([GetSlicer]). */
     var handed by mutableStateOf(false)
@@ -131,26 +134,24 @@ object SlicerDownload {
     private var first = false
     private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
     private var job: Job? = null
-    /** Tells the running download from one that was cancelled but hasn't stopped yet. */
-    private var current: Any? = null
 
     /** Runs [work], which reports its progress, unless a download is running already. */
     fun start(first: Boolean = false, work: suspend (progress: (Float) -> Unit) -> Unit) {
         if (busy) return
         this.first = first
-        val me = Any()
-        current = me; busy = true; error = null; progress = null
+        val me = Attempt()
+        current = me; error = null
         // Undispatched: a tap is answered at once, also when there is nothing to download.
         job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try { work { if (current === me) progress = it } }
+            try { work { me.progress = it } }
             catch (e: CancellationException) { throw e }
             catch (e: Throwable) { if (current === me) error = failureText(e) }
-            finally { if (current === me) busy = false }
+            finally { if (current === me) current = null }
         }
     }
 
     /** Stops the download, and forgets an earlier failure. What has arrived is kept for the next one. */
-    fun cancel() { current = null; job?.cancel(); job = null; busy = false; progress = null; error = null }
+    fun cancel() { current = null; job?.cancel(); job = null; error = null }
 
     /** Studio found the plugin installed: the first install is over, however it went. An update is left alone. */
     fun installed() { if (first) reset() }

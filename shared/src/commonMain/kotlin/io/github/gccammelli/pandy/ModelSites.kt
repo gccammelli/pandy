@@ -112,7 +112,8 @@ const val SITE_DOWNLOAD_JS = """
   document.addEventListener('click', e => {
     const button = e.target && e.target.closest && e.target.closest('button,a');
     if (!button || button.classList.contains('pandy-print-btn')) return;
-    const plain = /^download( all\b.*)?$/i.test((button.innerText || '').trim()) && !button.closest('dialog,[role="dialog"],[aria-modal="true"]');
+    const label = (button.innerText || '').trim();
+    const plain = /^download\b/i.test(label) && !/\bguest\b/i.test(label) && !button.closest('dialog,[role="dialog"],[aria-modal="true"]');
     if (button.__pandyModel || plain) window.__pandyPrintUntil = 0;
   }, true);
   const click = HTMLAnchorElement.prototype.click;
