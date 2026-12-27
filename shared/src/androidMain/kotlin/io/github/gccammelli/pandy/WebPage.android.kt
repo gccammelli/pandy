@@ -87,7 +87,8 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
             fun printPressed(asked: Boolean, then: (Boolean) -> Unit) {
                 if (asked) view!!.evaluateJavascript(PRINT_INTENT_JS) { then(it == "\"1\"") } else then(false)
             }
-            fun deliver(name: String, bytes: ByteArray?, printSheet: Boolean = false) = main.post {
+            fun deliver(given: String, bytes: ByteArray?, printSheet: Boolean = false) = main.post {
+                val name = withoutDirectionControls(given) // the page chose it
                 // A site's blob download has the page's own file name when it set one, else a random ".bin"; an STL is recognised by its content.
                 val fromSite = sitePage.get()
                 val named = if (fromSite && bytes != null && !isPrintableModel(name) && looksLikeStl(bytes)) name.substringBeforeLast('.') + ".stl" else name
@@ -155,7 +156,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
                 @JavascriptInterface fun nativeFile(name: String, url: String, token: String) {
                     if (!validToken(token) || !makerWorldPage() || !url.startsWith("https://") || !trustedFile(url)) return
                     clearTransfers()
-                    main.post { onDownload?.invoke(WebDownload(url, name, CookieManager.getInstance().getCookie(url), printSheet = true)) }
+                    main.post { onDownload?.invoke(WebDownload(url, withoutDirectionControls(name), CookieManager.getInstance().getCookie(url), printSheet = true)) }
                 }
                 @JavascriptInterface fun problem(message: String, token: String) {
                     if (validToken(token) && bridgePage()) {
@@ -208,7 +209,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
                             main.post { toast("MakerWorld provided an invalid file link") }
                             return true
                         }
-                        val name = Uri.parse(safeFile).lastPathSegment?.substringAfterLast('/') ?: "model.3mf"
+                        val name = Uri.parse(safeFile).lastPathSegment?.substringAfterLast('/')?.let(::withoutDirectionControls) ?: "model.3mf"
                         onDownload?.invoke(WebDownload(safeFile, name, CookieManager.getInstance().getCookie(safeFile), printSheet = true))
                     } else {
                         // MakerWorld's Handy menu sometimes emits only this deep link, without the file URL.
@@ -225,7 +226,7 @@ actual fun WebPage(url: String, modifier: Modifier, onDownload: ((WebDownload) -
                 val own = if (untyped) downloadName(URLUtil.guessFileName(u, disposition, null)) else ""
                 val name = if (isModelOrArchive(own)) own else downloadName(URLUtil.guessFileName(u, disposition, mime))
                 debugLog("download $name (${u.take(40)}…)")
-                if (u.startsWith("blob:") && !site.prints && !makerWorldPage()) {
+                if (u.startsWith("blob:") && !bridgePage()) { // the page that is open counts: a link can lead from one site to another
                     toast("Pandy can't save this download") // made in a page Pandy has no script in, so it can't be read
                 } else if (u.startsWith("blob:")) {
                     // Made in the page: read it there and pass the bytes back.

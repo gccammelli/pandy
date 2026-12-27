@@ -325,6 +325,38 @@ class WebPageTest {
             assertTrue(shadow.lastEvaluatedJavascript.contains("FileReader"))
         }
     }
+    @Test fun aCults3dPageReachedFromAnotherSiteSaysItsBlobsCantBeSaved() {
+        compose.setContent { WebPage(ModelSite.Thingiverse.home, Modifier, {}, WebState(), "X1C", ModelSite.Thingiverse) }
+        compose.runOnIdle {
+            val web = views(compose.activity.window.decorView).filterIsInstance<WebView>().single(); val shadow = shadowOf(web)
+            fun blob(page: String) { shadow.webViewClient.onPageFinished(web,page); shadow.downloadListener.onDownloadStart("blob:$page","","","application/octet-stream",3) }
+            blob("https://www.thingiverse.com/thing:1/files")
+            assertTrue(shadow.lastEvaluatedJavascript.contains("FileReader")); assertEquals(0,org.robolectric.shadows.ShadowToast.shownToastCount())
+            web.evaluateJavascript("none",null)
+            blob("https://cults3d.com/en/3d-model/tool/demo")
+            assertEquals("none",shadow.lastEvaluatedJavascript)
+            assertEquals("Pandy can't save this download",org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        }
+    }
+    @Test fun namesFromAPageCantHideTheirEndingEither() {
+        val downloads = mutableListOf<WebDownload>(); val state = WebState().apply { canPrint = false }
+        compose.setContent { WebPage(ModelSite.Thingiverse.home, Modifier, { downloads += it }, state, "X1C", ModelSite.Thingiverse) }
+        compose.runOnIdle {
+            val web = views(compose.activity.window.decorView).filterIsInstance<WebView>().single(); val shadow = shadowOf(web)
+            val bridge = shadow.getJavascriptInterface("PandyBridge"); val token = bridgeToken(bridge); val hidden = "model\u202Elts.apk"
+            shadow.webViewClient.onPageFinished(web,"https://www.thingiverse.com/thing:1/files")
+            bridgeCall(bridge,"blob",hidden,"AQID",token)
+            shadow.webViewClient.onPageFinished(web,"https://makerworld.com/en/models/1")
+            bridgeCall(bridge,"file",hidden,"https://cdn.bblmw.com/m.3mf",token)
+            org.robolectric.shadows.ShadowLooper.runUiThreadTasks()
+            bridgeCall(bridge,"blobChunk",pending(bridge).single(),hidden,0,1,"AQI=",token)
+            bridgeCall(bridge,"nativeFile",hidden,"https://cdn.bblmw.com/m.3mf",token)
+            state.canPrint = true
+            org.robolectric.shadows.ShadowLooper.runUiThreadTasks()
+            shadow.webViewClient.shouldOverrideUrlLoading(web,request("bambustudioopen://open?file=https%3A%2F%2Fcdn.bblmw.com%2Fmodel%25E2%2580%25AElts.apk"))
+            assertEquals(List(4) { "modellts.apk" },downloads.map { it.name })
+        }
+    }
     @Test fun printablesStlDownloadsAskAndOnlyItsOwnFilesCount() =
         siteDownloadsAsk(ModelSite.Printables,"https://www.printables.com","https://files.printables.com/media/prints/1/stls/benchy.stl","https://cdn.thingiverse.com/a.stl")
     @Test fun navigationAndDownloadsStayInsideMakerWorldTrustBoundary() {

@@ -66,6 +66,9 @@ fun asksPrintIntent(alreadyPrint: Boolean, fromSite: Boolean, name: String, canP
 /** Unicode's invisible text-direction controls: in a file name they can make "model\u202Elts.apk" read as "modelkpa.stl". */
 private val DIRECTION_CONTROLS = setOf('\u061C', '\u200E', '\u200F') + ('\u202A'..'\u202E') + ('\u2066'..'\u2069')
 
+/** [name] without the characters that can hide its real ending. */
+internal fun withoutDirectionControls(name: String) = name.filterNot { it in DIRECTION_CONTROLS }
+
 /**
  * A download's file name as the person should see it: percent escapes decoded ("Calibration%20Cube.stl"), no folder parts, no ";"
  * parameters and no text-direction controls.
@@ -82,7 +85,7 @@ fun downloadName(guessed: String): String {
         }
         bytes.toByteArray().decodeToString()
     } else plain
-    return decoded.filterNot { it in DIRECTION_CONTROLS }.substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
+    return withoutDirectionControls(decoded).substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
 }
 
 /** Whether [name] ends like a 3D model or an archive of them, so that it can be trusted over a server's missing file type. */
