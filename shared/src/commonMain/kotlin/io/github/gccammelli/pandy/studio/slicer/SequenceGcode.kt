@@ -93,6 +93,8 @@ object SequenceGcode {
     }
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
+    /** A number with an exponent or without. */
+    private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
     private val NUMBERED = setOf("G0", "G1", "G2", "G3", "G92")
     /** The M commands Pandy reads coordinates from; their words are checked like a G command's. */
@@ -328,11 +330,17 @@ object SequenceGcode {
                 val letter = t[i].uppercaseChar(); i++
                 val s0 = i
                 while (i < code && !t[i].isWhitespace()) i++
-                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !isNumber(t, s0, i))) odd = true
+                val plain = isNumber(t, s0, i)
+                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !plain)) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
-                if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
+                if (letter.isLetter()) {
+                    // Also "3e1", but not "0x1p3", "1f" or "Infinity", which some readers take for numbers and others for 0.
+                    val w = if (s0 == i) null else t.subSequence(s0, i).toString()
+                    if (w == null) args[letter] = Double.NaN else if (plain || DECIMAL.matches(w)) args[letter] = w.toDouble()
+                }
             }
-            if (odd && printing) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
+            // In the start sequence it isn't refused, which is the printer maker's; but there, too, material is laid nowhere unknown.
+            if (odd && (printing || cmd[0] == 'G' && cmd != "G92" && args.containsKey('E'))) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.

@@ -530,6 +530,15 @@ class SequenceGcodeTest {
         assertEquals(emptyList(), problems(finished("Bambu Lab X1 Carbon").replace("M83\n", "M83\nG1Z5\n")))
     }
 
+    @Test fun anOddMoveThatLaysMaterialIsRefusedInTheStartSequenceToo() {
+        val start = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER")
+        for (g in listOf("G0 Z0x1p3 E1", "G1 X10 Y1f E2", "G1Z5 E1", "G1 X5 X6 E1", "G1 ZInfinity E1"))
+            assertTrue(problems("$start$g\n; CHANGE_LAYER\n").single().contains("is not written as slicers write it"), g)
+        for (g in listOf("G0 Z0x1p3", "G1Z5", "G92 E", "G1 X10 Y1f")) assertEquals(emptyList(), problems("$start$g\n; CHANGE_LAYER\n"), g)
+        // Such a word is no number: the height stays unknown, however a reader of the file would take it.
+        for (g in listOf("G0 Z0x1p3", "G0 Z8d", "G0 ZInfinity")) assertTrue(problems("$start$g\n; CHANGE_LAYER\nG1 X20 Y20 E1\n").single().contains("from a height Pandy does not know"), g)
+    }
+
     @Test fun anOddMoveInTheStartSequenceLosesThePlace() {
         val header = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER") + "G90\nG1 X20 Y20 Z5\n"
         for (g in listOf("G1Z0", "G1 X100Z0", "G1 Z0 Z25", "N5G1 Z0")) {
