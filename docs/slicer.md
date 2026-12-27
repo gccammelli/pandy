@@ -89,3 +89,6 @@ On Thingiverse and Printables, **Print** appears when a printer is set up in Pan
 take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: Settings › Network, or WLAN on P1/A1).
 Otherwise Pandy shows "Watching only", leaves MakerWorld as it is, and its "Open in Bambu Handy" opens Handy. If the
 phone plugin is not installed and no server is set up, **Print** still opens a sheet with **Get the slicer**.
+
+If Thingiverse asks you to log in after **Print**, choose "Download as a guest" within ten minutes and the print sheet opens.
+If you close that question instead and press the site's own **Download**, the file is only saved.

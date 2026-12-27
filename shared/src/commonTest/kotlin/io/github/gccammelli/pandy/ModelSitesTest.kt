@@ -53,7 +53,10 @@ class ModelSitesTest {
 
     @Test fun siteFileRowsGetPandysOwnPrintButtonAndKeepTheSitesDownloadPlain() {
         assertTrue(SITE_DOWNLOAD_JS.contains("pandy-print-btn")) // the magenta Print button with the bear, beside the site's own buttons
-        assertTrue(SITE_DOWNLOAD_JS.contains("window.__pandyPrintUntil = Date.now()")) // it presses the site's Download and says so for the next few seconds
+        assertTrue(SITE_DOWNLOAD_JS.contains("window.__pandyPrintUntil = Date.now()")) // it presses the site's Download and says so
+        assertTrue(SITE_DOWNLOAD_JS.contains("window.__pandyPrintUntil = Date.now() + 600000")) // long enough to log in, or to choose to download as a guest
+        assertTrue(SITE_DOWNLOAD_JS.contains("if (button.__pandyModel || plain) window.__pandyPrintUntil = 0")) // but a press on the site's own Download is not that print
+        assertTrue(SITE_DOWNLOAD_JS.indexOf("button.click();") < SITE_DOWNLOAD_JS.indexOf("window.__pandyPrintUntil = Date.now()")) // Print's own press must not end it either
         assertFalse(SITE_DOWNLOAD_JS.contains("nodeValue = want")) // the site's own Download is no longer relabelled to Print
         assertTrue(PRINT_INTENT_JS.contains("__pandyPrintUntil")) // the platform asks the page the same thing when that download arrives
         assertTrue(PRINT_INTENT_JS.contains("__pandyPrintUntil = 0")) // and asking uses the mark up: a cancelled Print does not turn the next plain Download into a print

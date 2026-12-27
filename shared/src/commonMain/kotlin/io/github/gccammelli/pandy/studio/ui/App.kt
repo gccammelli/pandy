@@ -282,7 +282,7 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { SlicerDownload.reset(); cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**
@@ -394,7 +394,7 @@ fun StudioTab(p: Printer) {
     val host = ui.studio ?: return
     var installed by remember { mutableStateOf(ui.phoneSlicerAvailable()) }
     if (!installed) {
-        LaunchedEffect(Unit) { while (!ui.phoneSlicerAvailable()) delay(1000); installed = true }
+        LaunchedEffect(Unit) { while (!ui.phoneSlicerAvailable()) delay(1000); SlicerDownload.reset(); installed = true }
         GetSlicer()
         return
     }

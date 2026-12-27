@@ -99,14 +99,22 @@ fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it &
  * Thingiverse and Printables pages. Thingiverse makes its downloads in the page and saves them as an anonymous blob, so this
  * remembers the name the page gives the download link, for the blob that follows. While Pandy can print (window.__pandyCanPrint,
  * see [canPrintJs]) every STL or 3MF file row gets Pandy's own magenta "Print" button (with the Pandy bear) beside the site's
- * buttons. It presses the site's Download button and notes that for the next few seconds ([PRINT_INTENT_JS]), so that download
- * opens Pandy's print sheet; the site's own Download button stays a plain download that is saved.
+ * buttons. It presses the site's Download button and notes that ([PRINT_INTENT_JS]), so that download opens Pandy's print sheet;
+ * the site's own Download button stays a plain download that is saved. The note lasts ten minutes, as the site may first ask to log
+ * in or to download as a guest. Pressing a Download button ends it, so closing that question and then downloading only saves the file.
  */
 const val SITE_DOWNLOAD_JS = """
 (function(){
   if (window.__pandySite) return; window.__pandySite = true;
   const remember = a => { if (a && a.getAttribute && a.getAttribute('download')) window.__pandyDownloadName = a.getAttribute('download'); };
   document.addEventListener('click', e => remember(e.target && e.target.closest && e.target.closest('a[download]')), true);
+  // A plain Download is not the Print before it. One in a dialog may be that Print's own second step, unless it is a file's button too.
+  document.addEventListener('click', e => {
+    const button = e.target && e.target.closest && e.target.closest('button,a');
+    if (!button || button.classList.contains('pandy-print-btn')) return;
+    const plain = /^download( all\b.*)?$/i.test((button.innerText || '').trim()) && !button.closest('dialog,[role="dialog"],[aria-modal="true"]');
+    if (button.__pandyModel || plain) window.__pandyPrintUntil = 0;
+  }, true);
   const click = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function(){ remember(this); return click.apply(this, arguments); };
   // A file row names its model file (Thingiverse "3DBenchy.stl", Printables "STL" tag) and has a plain "Download" button.
@@ -146,8 +154,8 @@ const val SITE_DOWNLOAD_JS = """
       print.append(logo, document.createTextNode('Print'));
       print.addEventListener('click', e => {
         e.preventDefault(); e.stopPropagation();
-        window.__pandyPrintUntil = Date.now() + 20000;
-        button.click();
+        button.click(); // forgets an earlier Print, like any press of Download
+        window.__pandyPrintUntil = Date.now() + 600000;
       }, true);
       button.parentElement.insertBefore(print, button);
     }

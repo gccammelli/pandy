@@ -168,6 +168,59 @@ class StudioTabTest {
         compose.onAllNodesWithText("Devices").onLast().assertExists() // the tab bar stays on Studio's first screen
     }
 
+    @Test fun theSlicerDownloadGoesOnWhileAnotherTabIsOpen() {
+        downloadGate = kotlinx.coroutines.CompletableDeferred()
+        Nav.tab = STUDIO_TAB
+        show { Tabs(st, printer) }
+        compose.onNodeWithText("Download and install").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        evidence("get-slicer-downloading")
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Get the slicer").fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, installs)
+        // It fails while another tab is open: said when the user comes back.
+        compose.runOnIdle { Nav.tab = 1 }
+        compose.waitForIdle()
+        installError = ApiException("The slicer download failed (503).")
+        compose.runOnIdle { downloadGate!!.complete(Unit) }
+        compose.waitUntil(5000) { io.github.gccammelli.pandy.studio.ui.idleMain(); !io.github.gccammelli.pandy.studio.ui.SlicerDownload.busy }
+        compose.runOnIdle { Nav.tab = STUDIO_TAB }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("The slicer download failed (503).").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Download and install").assertExists()
+    }
+
+    @Test fun aSlicerDownloadCanBeCancelledAndStartedAgain() {
+        downloadGate = kotlinx.coroutines.CompletableDeferred()
+        Nav.tab = STUDIO_TAB
+        show { Tabs(st, printer) }
+        compose.onNodeWithText("Download and install").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Download and install").fetchSemanticsNodes().isNotEmpty() }
+        downloadGate!!.complete(Unit)
+        compose.waitForIdle()
+        compose.onNodeWithText("Install again").assertDoesNotExist()
+        compose.onNodeWithText("Download and install").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Install again").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(2, installs)
+    }
+
+    @Test fun notNowStopsTheUpdateBeingDownloaded() {
+        pluginVersion = "0.1.4"; StudioSession.pluginUpdate = v015; latestPlugin = Result.success(v015)
+        downloadGate = kotlinx.coroutines.CompletableDeferred()
+        var closed = 0
+        show { io.github.gccammelli.pandy.studio.ui.UpdateSlicer(onClose = { closed++ }) }
+        compose.onNodeWithText("Update slicer").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Downloading… 50%").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Not now").performClick()
+        compose.runOnIdle { assertEquals(1, closed); assertFalse(io.github.gccammelli.pandy.studio.ui.SlicerDownload.busy) }
+        downloadGate!!.complete(Unit)
+        compose.waitForIdle()
+        assertNull(StudioSession.pluginInstalling)
+    }
+
     @Test fun everyScreenOfTheTabWaitsForAFileBeingOpened() {
         pluginInstalled = true
         val s = loadedStudio()
