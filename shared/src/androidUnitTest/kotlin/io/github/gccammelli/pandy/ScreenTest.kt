@@ -2222,6 +2222,7 @@ class ScreenTest {
         assertTrue(Repo.acceptedPrint(serial, file, 1, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 1, reasons + "Another."))
         org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file.copy(modified = "2026-10-02T08:00"), 1, reasons))
         org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 2, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint("OTHER", file, 1, reasons))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file.copy(path = "TEST/prints/Test.3mf"), 1, reasons)) // of the same name in another folder
     }
 
     @Test fun anAnswerGivenBeforeIsNotAskedForAgain() {
@@ -2257,8 +2258,10 @@ class ScreenTest {
             compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); gate.complete(Unit)
             shown("Print this file anyway?"); assertEquals(0, starts())
             compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
-            // By now the note under the file has said so.
-            compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+            // The note under the file says so by now, but who has said no is asked again, as often as they say it.
+            repeat(2) { compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?"); compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts()) }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Print anyway").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
         } finally { gate.complete(Unit) }
     }
 
@@ -2325,6 +2328,27 @@ class ScreenTest {
             compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText("Checking this file", substring = true).fetchSemanticsNodes().isEmpty() }
             Thread.sleep(300); compose.waitForIdle(); assertEquals(0, starts())
         } finally { gate.complete(Unit) }
+    }
+
+    @Test fun anotherPrinterStartsAfresh() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); var checks = 0
+        fun other() { compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to "idle", serial = "OTHER") }; compose.waitForIdle() }
+        try {
+            reprint(CachedFile("Two.3mf", "TEST/prints/cache/Two.3mf", 10, "", null), gate) { checks++; "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            // The one Send was tapped for is gone: nothing is sent to the next one.
+            other(); compose.onNodeWithText("Send").assertExists(); gate.complete(Unit)
+            compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText("Checking this file", substring = true).fetchSemanticsNodes().isEmpty() }
+            Thread.sleep(300); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aQuestionAboutOnePrinterEndsWithIt() {
+        reprint(CachedFile("Three.3mf", "TEST/prints/cache/Three.3mf", 10, "", null)) { "G28\nM104 S400\n".toByteArray() }
+        shown("possible problem"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to "idle", serial = "OTHER") }; compose.waitForIdle()
+        compose.onNodeWithText("Print this file anyway?").assertDoesNotExist(); shown("possible problem"); assertEquals(0, starts())
+        compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
     }
 
     @Test fun aYesIsRememberedOnlyIfThePrintIsSent() {
@@ -2412,13 +2436,13 @@ class ScreenTest {
         compose.onNodeWithText("Remaining  ").assertExists()
     }
 
-    private fun changed(vararg entries: Pair<String,String>): Printer {
+    private fun changed(vararg entries: Pair<String,String>, serial: String = printer.serial): Printer {
         val states = snapshot.toMutableMap()
         for ((key,value) in entries) {
             val id = printer.info.ids.getValue(key)
             states[id] = Entity(id,value,states.getValue(id).attrs)
         }
-        return Printer(printer.info,states)
+        return Printer(printer.info.copy(serial = serial),states)
     }
 
     @Test fun finishedFailedAndOfflineDevicesRemainDistinct() {

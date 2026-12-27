@@ -215,17 +215,19 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val canSend = p.model != "H3C" && infoLoaded && info != null && !busy && !p.printing && !missingMapping
     // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it. Not while the printer
     // prints: nothing can be sent then, and it needs its file service itself.
-    var check by remember(f.path, info) { mutableStateOf<PrintFileCheck?>(null) }
-    LaunchedEffect(f.path, info, p.printing) {
+    // All of it is about this printer and this file: with another one, nothing found, asked or waited for holds any more.
+    var check by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) }
+    LaunchedEffect(p.serial, f.path, info, p.printing) {
         if (info != null && p.model != "H3C" && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
     }
     val drawn = check // what this drawing of the sheet says; a tap can come when the check has got further
     val problems = (drawn as? PrintFileCheck.Problems)?.reasons
     val plate = info?.plate ?: 1
     val accepted = problems != null && Repo.acceptedPrint(p.serial, f, plate, problems)
-    var waiting by remember { mutableStateOf(false) } // Send was tapped before the check was done
+    var waiting by remember(p.serial, f.path, info) { mutableStateOf(false) } // Send was tapped before the check was done
     var slow by remember { mutableStateOf(false) }
-    var asked by remember { mutableStateOf<PrintFileCheck?>(null) } // what "Print this file anyway?" is about
+    var asked by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) } // what "Print this file anyway?" is about
+    var declined by remember(p.serial, f.path, info) { mutableStateOf(false) } // that question was answered with Cancel
     /** [accepted]: the reasons the person has just said yes to, remembered once the print has really been sent. */
     fun send(accepted: List<String>? = null) {
         if (!busy && p.printing) err("The printer is busy")
@@ -238,23 +240,23 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; close(); Nav.stack.clear(); Nav.tab = 1 }
         }
     }
-    // Goes by what the check has found by now. [late]: Send was tapped before the note that the file can't be checked could
-    // be read, so that is asked about, too.
+    // Goes by what the check has found by now. A file that can't be checked is asked about if the note that says so could not
+    // be read before the tap ([late]), or if the question was answered with Cancel; otherwise the note is enough.
     fun decide(late: Boolean = drawn == null) {
         val now = check
         val found = (now as? PrintFileCheck.Problems)?.reasons
         if (now == null) waiting = true
-        else if (if (found == null) late && now == PrintFileCheck.Unknown else !Repo.acceptedPrint(p.serial, f, plate, found)) asked = now
+        else if (if (found == null) now == PrintFileCheck.Unknown && (late || declined) else !Repo.acceptedPrint(p.serial, f, plate, found)) asked = now
         else send()
     }
-    LaunchedEffect(waiting, check, p.printing) {
+    LaunchedEffect(p.serial, waiting, check, p.printing) {
         slow = false
         // Never on its own later: a print that began meanwhile can take hours.
         if (waiting && p.printing) { waiting = false; err("The printer is busy"); return@LaunchedEffect }
         if (waiting && check != null) { waiting = false; decide(late = true) } else if (waiting) { kotlinx.coroutines.delay(CHECK_PATIENCE_MS); slow = true }
     }
     asked?.let { about -> val reasons = (about as? PrintFileCheck.Problems)?.reasons; AlertDialog(
-        onDismissRequest = { asked = null },
+        onDismissRequest = { asked = null; declined = true },
         containerColor = C.Card,
         title = { T("Print this file anyway?", weight = FontWeight.Bold) },
         text = {
@@ -267,7 +269,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = { asked = null; send(reasons) }) { T("Print anyway", color = C.Accent, weight = FontWeight.Medium) } },
-        dismissButton = { TextButton(onClick = { asked = null }) { T("Cancel", color = C.Sub) } },
+        dismissButton = { TextButton(onClick = { asked = null; declined = true }) { T("Cancel", color = C.Sub) } },
     ) }
     if (waiting && slow) AlertDialog(
         onDismissRequest = { waiting = false },

@@ -217,7 +217,7 @@ object Repo {
     }
     private fun acceptedPrints() = store.settings.getString("accepted_prints").orEmpty().split('\n').filter { it.isNotEmpty() }
     private fun printKey(serial: String, f: CachedFile, plate: Int, reasons: List<String>) =
-        "$serial/$plate/${f.size}/${f.modified}/${reasons.hashCode()}/${f.name}".replace('\n', ' ')
+        "$serial/$plate/${f.size}/${f.modified}/${reasons.hashCode()}/${f.path}".replace('\n', ' ')
 
     fun setSlicer(url: String?, token: String?) {
         store.settings.putString("slicer_url", url?.trim()?.ifEmpty { null })

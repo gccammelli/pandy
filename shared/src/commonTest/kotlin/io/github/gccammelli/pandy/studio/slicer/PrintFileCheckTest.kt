@@ -169,9 +169,9 @@ class PrintFileCheckTest {
 
     @Test fun aTemperatureThatCantBeReadIsRefused() {
         val text = Plates.HEADER + "; CHANGE_LAYER\n"
-        for (odd in listOf("M104 S4\u0660" + "0", "M104 S4e2", "M190 S1,5", "m109 s", "M140 S0x60", "M104 S", "M104 S4_00"))
+        for (odd in listOf("M104 S4\u0660" + "0", "M104 S4e2", "M190 S1,5", "m109 s 400", "M140 S0x60", "M104 S -5", "M104 S4_00", "M104 S.4e3"))
             assertTrue(Safety.problems(text + odd + "\n").any { "to a temperature Pandy can't read" in it }, odd)
-        for (fine in listOf("M104 S220", "M104 S220.", "M109 S+220.5 T1", "M104 S220*71", "M190 D35", "M104 O-80 A", "M104 S220 ; S400", "M1002 Sx"))
+        for (fine in listOf("M104 S220", "M104 S", "M109 S T1", "M104 S*71", "M104 S220.", "M109 S+220.5 T1", "M104 S220*71", "M190 D35", "M104 O-80 A", "M104 S220 ; S400", "M1002 Sx"))
             assertEquals(emptyList(), Safety.problems(text + fine + "\n"), fine)
         assertTrue(Safety.problems(text + "M104 S400.\n").single().contains("beyond the printer's limit"))
     }

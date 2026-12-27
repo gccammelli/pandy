@@ -59,6 +59,14 @@ actual suspend fun cacheFile(name: String, bytes: ByteArray): String = withConte
  */
 internal const val FTPS_UNAVAILABLE = "The printer's file service is not answering. Wait a minute and try again; if it keeps failing, restart the printer."
 
+/** The sockets of one operation. After [cut] they are closed, and so is any that is added then: its connect fails at once and holds up nobody. */
+internal class Sockets {
+    private val open = ArrayList<Socket>()
+    private var over = false
+    fun add(s: Socket) { synchronized(this) { open += s; if (over) runCatching { s.close() } } }
+    fun cut() { synchronized(this) { over = true; open.forEach { runCatching { it.close() } } } }
+}
+
 internal class FtpsStorage(
     private val c: LanConfig,
     /** Called once per operation; must return a factory whose session cache holds nothing for this printer (see [BambuTls.ftpFactory]). */
@@ -68,7 +76,7 @@ internal class FtpsStorage(
 ) : PrinterStorage {
     private val lock = locks.getOrPut(c.serial) { Mutex() }
 
-    private class Session(val sock: SSLSocket, val factory: SSLSocketFactory, val host: String, val controlPort: Int, val opened: MutableCollection<Socket>) {
+    private class Session(val sock: SSLSocket, val factory: SSLSocketFactory, val host: String, val controlPort: Int, val opened: Sockets) {
         val r = BufferedReader(InputStreamReader(sock.inputStream, Charsets.UTF_8))
         val w = sock.outputStream
 
@@ -94,7 +102,7 @@ internal class FtpsStorage(
             val pasv = cmd("PASV")
             val n = Regex("""(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)""").find(pasv)!!.groupValues.drop(1).map { it.toInt() }
             // Android's TLS finds the session to resume by the socket's own port, so this one reports the control port.
-            val plain = object : Socket() { override fun getPort() = controlPort }.also { opened += it }.apply { connect(InetSocketAddress(host, n[4] * 256 + n[5]), 10_000); soTimeout = 30_000 }
+            val plain = object : Socket() { override fun getPort() = controlPort }.also(opened::add).apply { connect(InetSocketAddress(host, n[4] * 256 + n[5]), 10_000); soTimeout = 30_000 }
             try {
                 if (rest > 0) cmd("REST $rest", 300..399)
                 cmd(command, 100..199)
@@ -110,20 +118,20 @@ internal class FtpsStorage(
 
     /** A session that only reads: one nobody waits for any more is cut off, where a blocked read would go on for up to 30 s. */
     private suspend fun <T> reading(block: Session.() -> T): T {
-        val opened = java.util.concurrent.CopyOnWriteArrayList<Socket>()
+        val opened = Sockets()
         return coroutineScope {
-            val cut = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { opened.forEach { runCatching { it.close() } } } }
+            val cut = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { opened.cut() } }
             try { session(opened, block) } catch (e: Exception) { ensureActive(); throw e } finally { cut.cancel() }
         }
     }
 
-    private suspend fun <T> session(opened: MutableCollection<Socket> = ArrayList(), block: Session.() -> T): T = lock.withLock {
+    private suspend fun <T> session(opened: Sockets = Sockets(), block: Session.() -> T): T = lock.withLock {
         withContext(Dispatchers.IO) {
             val f = socketFactory(c.serial)
             // Connected with host and port known, so the session is cached under ip:990 for the data connections to resume.
             // [f] is new for this operation, so that session is the only one cached there.
             // TLS 1.2: its session-ID resumption is what the printer's FTP server checks reliably.
-            val plain = Socket().also { opened += it }
+            val plain = Socket().also(opened::add)
             val sock = try {
                 ensureActive()
                 plain.connect(InetSocketAddress(c.ip, controlPort), 5_000)

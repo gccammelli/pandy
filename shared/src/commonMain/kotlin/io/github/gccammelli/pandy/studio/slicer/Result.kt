@@ -32,18 +32,19 @@ object Safety {
     const val MAX_BED = 120
     const val MAX_CHAMBER = 65
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
-    private val temperature = Regex("\\bS(\\S*)", RegexOption.IGNORE_CASE)
+    private val temperature = Regex("\\bS(\\S*)(?:\\s*([^\\sA-Za-z*]))?", RegexOption.IGNORE_CASE)
     private val degrees = Regex("[+-]?[0-9]+(?:\\.[0-9]*)?")
 
     /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
     fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
         val out = mutableListOf<String>()
-        val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
-        val head = gcode.substring(0, firstLayer)
-        val commands = head.lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toList()
-        val homes = "G28" in commands
-        val levels = "G29" in commands || "M1002" in commands
-        if (ownSlice && (!homes || !levels)) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
+        if (ownSlice) {
+            val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
+            val commands = gcode.substring(0, firstLayer).lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toSet()
+            val homes = "G28" in commands
+            val levels = "G29" in commands || "M1002" in commands
+            if (!homes || !levels) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
+        }
         for (line in gcode.lineSequence()) {
             // Only these set a temperature ("M104" to "M191"). Patterns are slow on a phone, and a file has a million lines.
             val first = line.indexOfFirst { !it.isWhitespace() }
@@ -51,8 +52,10 @@ object Safety {
             val code = line.substringBefore(';').trim()
             val cmd = command.find(code)?.groupValues?.get(1)?.uppercase() ?: continue
             val limit = when (cmd) { "M104", "M109" -> MAX_NOZZLE; "M140", "M190" -> MAX_BED; "M141", "M191" -> MAX_CHAMBER; else -> continue }
-            // Without an S it sets none. One that isn't plainly a number may be read as anything.
-            val written = temperature.find(code)?.groupValues?.get(1)?.substringBefore('*') ?: continue
+            // Without an S, or with one that nothing follows, it sets none. "S 400" and what isn't plainly a number may be read as anything.
+            val (word, next) = temperature.find(code)?.destructured ?: continue
+            val written = word.substringBefore('*')
+            if (written.isEmpty() && next.isEmpty()) continue
             val s = written.takeIf { degrees.matches(it) }?.toDoubleOrNull()
             if (s == null) out += "The sliced file sets $cmd to a temperature Pandy can't read."
             else if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
