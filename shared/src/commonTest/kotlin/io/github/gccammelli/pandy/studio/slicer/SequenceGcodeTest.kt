@@ -539,6 +539,42 @@ class SequenceGcodeTest {
         for (g in listOf("G0 Z0x1p3", "G0 Z8d", "G0 ZInfinity")) assertTrue(problems("$start$g\n; CHANGE_LAYER\nG1 X20 Y20 E1\n").single().contains("from a height Pandy does not know"), g)
     }
 
+    @Test fun materialLaidAfterAnOddLineInTheStartSequenceIsRefusedForGood() {
+        val start = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER") + "G90\nM83\nG1 X20 Y20 Z2\n"
+        // The height or place is named again before the print begins, as if nothing had been laid.
+        val then = "G1 X20 Y20 Z5\n; CHANGE_LAYER\nG1 X30 Y20 Z0.2\nG1 X40 E1\n"; val nines = "9".repeat(400)
+        for (odd in listOf("G92 Z", "G92 X", "G1Z9", "G1 Z$nines", "G1 X$nines", "G92 Z$nines", "G1 Z1e9999", "G1 X5 X6", "G92 E", "G2 X25 Y25 I$nines J0"))
+            for (laid in listOf("G1 X30 Y20 E1", "G1 E5", "G1 X30 E1\nG1 Z2\nG1 X35 E1", "G2 X30 Y20 I5 J0 E1"))
+                assertTrue(problems("$start$odd\n$laid\n$then").any { "from a height Pandy does not know" in it }, "${odd.take(20)}, $laid")
+        // Once moves have named all of it, and where nothing is laid on the plate, it goes on as before.
+        for (odd in listOf("G92 Z", "G1Z9", "G1 Z$nines")) for (g in listOf("", "G1 X30 Y20 Z3\nG1 X30 E1\n", "G1 Z3\nG1 X30\nG1 Y20\nG1 X25 E1\n", "G1 X-20 E5\n"))
+            assertTrue(problems("$start$odd\n$g$then").none { "from a height" in it }, "${odd.take(20)}, $g")
+        // The makers' start codes lay material before a move names the height after homing.
+        assertTrue(problems(start + "G28\nG1 X20 Y20\nG1 X30 E1\n" + then).none { "from a height" in it })
+    }
+
+    @Test fun numbersBeyondAnyPlaceAreRefused() {
+        val print = finished("Bambu Lab X1 Carbon"); val nines = "9".repeat(400)
+        for (g in listOf("G1 X$nines", "G1 E$nines", "G1 X20 Y20 E-$nines", "G1 F$nines", "G2 X30 Y30 I$nines J1 E1", "G3 X30 Y30 R$nines E1", "G1 Z2000000000", "G92 E$nines", "M206 X$nines"))
+            assertTrue(problems("$print$g\n").any { "is not written as slicers write it" in it }, g.take(20))
+        for (g in listOf("G1 E12345678.9 F84000", "G1 X100 Y100 E999999", "M73 P1 S$nines", "M204 S1000000", "G4 P4000000", "G4 S999999999")) assertTrue(problems("$print$g\n").none { "is not written" in it }, g.take(30))
+        // In the start sequence as well where it lays material.
+        assertTrue(problems(print.substringBefore("; CHANGE_LAYER") + "G1 X20 Y20 Z3\nG1 X30 E$nines\n; CHANGE_LAYER\n").any { "is not written as slicers write it" in it })
+    }
+
+    @Test fun aLetterWithoutItsNumberIsRefused() {
+        val print = finished("Bambu Lab X1 Carbon"); val start = print.substringBefore("; CHANGE_LAYER")
+        for (g in listOf("M 104 S400", "G 1 Z0", "T 1", "m", "N5 G 1 Z0")) for (file in listOf("$print$g\n", "$start$g\n; CHANGE_LAYER\n")) assertTrue(problems(file).any { "is not written as slicers write it" in it }, g)
+    }
+
+    @Test fun settingsAreReadAsStrictlyAsMoves() {
+        for (v in listOf("5f", "5d", "0x1p3", "Infinity", "NaN", "5\u0000", "1_0", "\u0665")) {
+            assertEquals(0.0, SequenceGcode.hop(mapOf("z_hop" to v)), v); assertEquals(null, SequenceGcode.number(v), v)
+            assertEquals(Clearance.of("Bambu Lab X1 Carbon") { null }, Clearance.of("Bambu Lab X1 Carbon") { v }, v)
+        }
+        assertEquals(0.4, SequenceGcode.hop(mapOf("z_hop" to "0.4,.2"))); assertEquals(200.0, Clearance.of("Bambu Lab X1 Carbon") { if (it == "extruder_clearance_max_radius") " 2e2 " else null }.radius)
+    }
+
     @Test fun anOddMoveInTheStartSequenceLosesThePlace() {
         val header = finished("Bambu Lab X1 Carbon").substringBefore("; CHANGE_LAYER") + "G90\nG1 X20 Y20 Z5\n"
         for (g in listOf("G1Z0", "G1 X100Z0", "G1 Z0 Z25", "N5G1 Z0")) {

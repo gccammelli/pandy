@@ -66,7 +66,7 @@ class SequenceEdgeTest {
     @Test fun commandWords() {
         val at = column + "G1 Z21\nG1 X200 Y200\nG1 Z10\n" // far from the column, below its top
         // "T" alone and "Tx" are no tool changes; "M620.1 E" moves nothing; "G0" and "G00" are the same.
-        assertTrue(problems(at + "T\n").one().contains("T may move")) // unknown word
+        problems(at + "T\n").let { p -> assertEquals(2, p.size); assertTrue("not written as slicers write it" in p[0] && "T may move" in p[1]) } // unknown word
         assertTrue(problems(at + "M620.1 E F300\n").isEmpty())
         assertTrue(problems(at + "M620.1 Y100\n").one().contains("M620.1"))
         assertEquals(problems(column + "G1 Z25\nG0 X60 Y20 Z1\n"), problems(column + "G1 Z25\nG00 X60 Y20 Z1\n"))

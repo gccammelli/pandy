@@ -93,6 +93,10 @@ object SequenceGcode {
     }
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
+    /** Beyond any place, length or speed a slicer writes, and far below what a sum of such numbers can't hold. */
+    private const val HUGE = 1e9
+    /** The number in [text] if it is written as one, for the settings: "1f" or "0x1p3" is one to some readers only. */
+    internal fun number(text: String): Double? = text.trim().takeIf { DECIMAL.matches(it) }?.toDouble()?.takeIf { it.isFinite() }
     /** A number with an exponent or without. */
     private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
@@ -171,8 +175,8 @@ object SequenceGcode {
         val c = Clearance.of(model) { values[it] }
         // Any point that is not two finite numbers makes the whole area unknown: the plane is the plate then.
         val parts = values["printable_area"]?.split(',').orEmpty()
-        val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
-            .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
+        val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> number(a)?.let { x -> number(b)?.let { y -> P2(x, y) } } } }
+            .takeIf { pts -> pts.all { it != null } }?.filterNotNull().orEmpty()
         val smooth = values["timelapse_type"] == "1"
         val scrapes = model in SIDE_SCRAPE && values["prime_tower_side_scrape"] == "1"
         return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model, hop(values), smooth, scrapes)
@@ -185,7 +189,7 @@ object SequenceGcode {
      * without naming the height: if the printer skips the block, one short pass is laid that far up.
      */
     fun hop(values: Map<String, String>): Double {
-        fun numbers(key: String) = values[key]?.split(',').orEmpty().map { v -> v.trim().trim('"').toDoubleOrNull()?.takeIf { it.isFinite() } }
+        fun numbers(key: String) = values[key]?.split(',').orEmpty().map { v -> number(v.trim().trim('"')) }
         val printer = numbers("z_hop").filterNotNull().maxOrNull() ?: 0.0
         // A filament's own hop replaces the printer's; "nil" is a filament without its own.
         return (numbers("filament_z_hop").map { it ?: printer }.maxOrNull() ?: printer).coerceIn(0.0, MAX_HOP)
@@ -252,6 +256,12 @@ object SequenceGcode {
         private var awayTo: Double? = null
         /** After homing, a G380 (which may stop early) or a skippable block that moved further than a hop in Z, until a move names a height: material laid there has no known top. */
         private var heightLost: Lost? = null
+        /**
+         * Whether a line in the start sequence that isn't written as slicers write it has left the head no known place, until
+         * moves have named all of it. The printer makers' own start codes lay material before they name the height again after
+         * homing, so that alone is not refused there; after such a line it is, and a height named later doesn't make up for it.
+         */
+        private var astray = false
         /** The highest the nozzle can be: [z] is the lowest. They differ after a G380 and after blocks that may be skipped. */
         private var zHigh = Double.POSITIVE_INFINITY
 
@@ -323,9 +333,11 @@ object SequenceGcode {
             val cmd = canonical(written)
             // A control character, or a letter, digit or space outside ASCII, is read one way here and another by a printer:
             // what follows it may be a command of its own. Only a message for the display may have one.
-            val strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) })
+            // The same goes for a letter without its number: "M 104 S400".
+            val strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written == "G" || written == "M" || written == "T"
             if (strange) odd = true
             args.clear()
+            var lays = false
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
                 if (i >= code) break
@@ -335,19 +347,26 @@ object SequenceGcode {
                 val plain = isNumber(t, s0, i)
                 if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !plain)) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
+                if (letter == 'E') lays = true
                 if (letter.isLetter()) {
                     // Also "3e1", but not "0x1p3", "1f" or "Infinity", which some readers take for numbers and others for 0.
                     val w = if (s0 == i) null else t.subSequence(s0, i).toString()
-                    if (w == null) args[letter] = Double.NaN else if (plain || DECIMAL.matches(w)) args[letter] = w.toDouble()
+                    if (w == null) args[letter] = Double.NaN else if (plain || DECIMAL.matches(w)) {
+                        val v = w.toDouble()
+                        if (abs(v) <= HUGE) args[letter] = v else if (cmd[0] == 'G' || cmd in M_WITH_AXES) odd = true
+                    }
                 }
             }
             // In the start sequence, which is the printer maker's, it isn't refused; but there, too, material is laid nowhere
             // unknown, and nothing is written with strange characters.
-            if (odd && (printing || strange || cmd[0] == 'G' && cmd != "G92" && args.containsKey('E'))) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
+            if (odd && (printing || strange || cmd[0] == 'G' && cmd != "G92" && lays)) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
-            if (odd && !printing) { kx = false; ky = false; kz = false; eKnown = false; z = min(z, 0.0); heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY }
+            if (odd && !printing) {
+                if (!x.isFinite()) x = 0.0; if (!y.isFinite()) y = 0.0; z = if (z < 0) z else 0.0 // also where "G92 Z" has left no number
+                kx = false; ky = false; kz = false; eKnown = false; heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY; astray = true
+            }
         }
 
         private fun isForeign(ch: Char) = ch !in ' '..'~' && ch != '\t'
@@ -583,11 +602,13 @@ object SequenceGcode {
                 // The outline of a straight extrusion is its ends; only one crossing the plate's edge needs the part on it.
                 // The path counts also from a height that isn't known; only without a start there is but its end.
                 val points = if (!fromX || !fromY) listOf(P2(nx, ny)) else if (path.all(::onPlate)) path else densify(path)
+                if (astray && points.any(::onPlate)) report("height", "", Lost.MOVED.text)
                 // The start sequence's low purge lines are left out altogether: only its tall deposits count.
                 if (printing || topZ > PURGE_HEIGHT) for (p in points) if (p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY) {
                     b.add(topZ, p); if (topZ > top) top = topZ
                 }
             }
+            if (kx && ky && kz && heightLost == null) astray = false
             x = nx; y = ny; z = nz
             // Relative E moves the extruder's coordinate on too, for a later switch to absolute E.
             if (ev != null) e = if (eAbsolute) ev else e + ev

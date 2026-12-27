@@ -62,7 +62,7 @@ data class Clearance(
          */
         fun of(printerModel: String?, values: (String) -> String?): Clearance {
             val base = KNOWN[printerModel?.trim()] ?: CAUTIOUS
-            fun v(key: String) = values(key)?.split(',', ';')?.firstOrNull()?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            fun v(key: String) = values(key)?.split(',', ';')?.firstOrNull()?.let(SequenceGcode::number)?.takeIf { it.isFinite() && it > 0.0 }
             val declared = Clearance(
                 // OrcaSlicer writes the reach as extruder_clearance_radius; Bambu Studio's of that name is a smaller,
                 // inner figure, so the wider of the two counts.
