@@ -545,6 +545,25 @@ class SequenceGcodeTest {
         }
     }
 
+    @Test fun onlyThePartOfALineOnThePlateIsMapped() {
+        fun map(vararg p: Double) = SequenceGcode.Heights(0.0, 10.0, 30.0, 40.0).also { it.add(P2(p[0], p[1]), P2(p[2], p[3]), 3.0) }
+        fun clear(h: SequenceGcode.Heights, x: Double, y: Double) = h.clear(P2(x, y), P2(x, y), 1.0)
+        // Across the whole plate from far outside, both ways, straight and slanting, and in from one side.
+        for (far in listOf(50.0, 1e4, 999_000.0)) {
+            for (h in listOf(map(-far, 25.0, far, 25.0), map(far, 25.0, -far, 25.0))) for (x in 0..30) { assertEquals(false, clear(h, x.toDouble(), 25.4), "$far $x"); assertEquals(true, clear(h, x.toDouble(), 32.0), "$far $x") }
+            for (h in listOf(map(15 - far, 25 - far, 15 + far, 25 + far), map(15 + far, 25 + far, 15 - far, 25 - far))) for (x in 0..30) assertEquals(false, clear(h, x.toDouble(), x + 10.4), "$far $x")
+            val h = map(15.0, 25.0, 15.0, far + 25); for (y in 25..40) assertEquals(false, clear(h, 15.4, y.toDouble())); assertEquals(true, clear(h, 15.0, 19.0))
+        }
+        // Wholly outside: beside, beyond a corner, and as a spot.
+        for (h in listOf(map(-1e5, 5.0, 1e5, 5.0), map(-20.0, 20.0, 10.0, 0.0), map(40.0, 0.0, 40.0, 100.0), map(-3.0, 9.0, -3.0, 9.0))) for (x in 0..30 step 3) for (y in 10..40 step 3) assertEquals(true, clear(h, x.toDouble(), y.toDouble()))
+        // Too far to tell where it crosses: nothing is clear of it any more.
+        for (far in listOf(1e9, 1e300, Double.POSITIVE_INFINITY, Double.NaN)) assertEquals(false, clear(map(15.0, 25.0, far, 25.0), 3.0, 12.0), "$far")
+        val g = scraping + layers(prime to ring(17.0, 220.0, 25.0, 240.0)); val began = kotlin.time.TimeSource.Monotonic.markNow()
+        assertTrue(dipped(g + wall + "G1 X1000000000 Y100 E1\n".repeat(50) + "G1 X-1000000000 E1\n" + scrape(21.0, 217.8)))
+        assertEquals(emptyList(), problems(g + wall + "G1 X100 Y100\nG1 X100000 Y100 E1\nG1 X100 Y100\n".repeat(50) + scrape(21.0, 217.8)))
+        assertTrue(began.elapsedNow().inWholeSeconds < 20, "${began.elapsedNow()}")
+    }
+
     @Test fun aScrapeComesFromOutsideTheTower() {
         val square = scraping + layers(prime to ring(17.0, 220.0, 25.0, 240.0))
         // From any side, and as often as the filament changes.

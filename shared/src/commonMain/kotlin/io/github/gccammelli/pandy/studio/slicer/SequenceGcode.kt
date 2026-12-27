@@ -111,6 +111,8 @@ object SequenceGcode {
     /** How far the scrape's way down and up stays from the middle of the tower's lines, and its way out: see [Walker.beside]. */
     private const val WAY_UP = 0.1
     private const val WAY_OUT = 1.0
+    /** Further than any move goes, in mm: from here on numbers are too coarse to cut a line to the plate. */
+    private const val ASTRAY = 1e6
     /** Past any plate, in mm. */
     private const val FAR = 1000.0
     /** Commands that may fall into a scrape: the acceleration, the progress and a fan. */
@@ -178,13 +180,23 @@ object SequenceGcode {
     internal class Heights(private val x0: Double, private val y0: Double, x1: Double, y1: Double) {
         private val w = (x1 - x0).toInt() + 1; private val h = (y1 - y0).toInt() + 1
         private val tops = FloatArray(w * h) { Float.NEGATIVE_INFINITY }
+        /** Whether a line went so far that it can't be told where it crosses the plate; no slicer writes one. */
+        private var astray = false
 
         fun add(a: P2, b: P2, top: Double) {
+            if (!(max(max(abs(a.x), abs(a.y)), max(abs(b.x), abs(b.y))) <= ASTRAY)) { astray = true; return } // also what is no number
+            // Only the part on the plate, however far the line goes: from the share [from] of it to [to].
+            var from = 0.0; var to = 1.0
+            for ((p, d, end) in listOf(Triple(a.x - x0, b.x - a.x, w), Triple(a.y - y0, b.y - a.y, h))) {
+                if (d == 0.0) { if (p < 0 || p > end) return; continue }
+                from = max(from, min(-p / d, (end - p) / d)); to = min(to, max(-p / d, (end - p) / d))
+            }
+            if (from > to) return
             // Rounded up, so that a height never counts as lower than it is.
             val t = (top + 0.001).toFloat()
-            val n = ceil(Planar.distance(a, b) * 2).toInt()
+            val n = ceil(Planar.distance(a, b) * (to - from) * 2).toInt()
             for (k in 0..n) {
-                val f = if (n == 0) 0.0 else k.toDouble() / n
+                val f = if (n == 0) from else from + (to - from) * k / n
                 val i = floor(a.x + (b.x - a.x) * f - x0).toInt(); val j = floor(a.y + (b.y - a.y) * f - y0).toInt()
                 if (i in 0 until w && j in 0 until h && tops[j * w + i] < t) tops[j * w + i] = t
             }
@@ -192,6 +204,7 @@ object SequenceGcode {
 
         /** Whether the nozzle, moved from [a] to [b] with its tip at [z], stays as far from everything as its taper asks. */
         fun clear(a: P2, b: P2, z: Double): Boolean {
+            if (astray) return false
             val reach = TAPER.last().second + 1
             for (j in floor(min(a.y, b.y) - reach - y0).toInt().coerceAtLeast(0)..floor(max(a.y, b.y) + reach - y0).toInt().coerceAtMost(h - 1))
                 for (i in floor(min(a.x, b.x) - reach - x0).toInt().coerceAtLeast(0)..floor(max(a.x, b.x) + reach - x0).toInt().coerceAtMost(w - 1)) {
