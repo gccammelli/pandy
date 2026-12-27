@@ -1019,9 +1019,9 @@ class ScreenTest {
         val realDownload=downloadModel
         downloadModel={ _,_ -> byteArrayOf(1,2,3) }
         try {
-            for (name in listOf("model.zip","part.stl")) {
+            for ((name,type) in listOf("model.zip" to "application/octet-stream","pack.zip" to "application/zip","part.stl" to "application/octet-stream")) {
                 savedFiles.clear()
-                compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://files.cults3d.com/a/$name","","attachment; filename=\"$name\"","application/octet-stream",3) }
+                compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://downloader.cults3d.com/a/$name","","attachment; filename=\"$name\"",type,3) }
                 compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }
                 assertEquals(name,savedFiles.single().first)
                 compose.onNodeWithText("Select a Print Profile").assertDoesNotExist()

@@ -2,8 +2,8 @@ package io.github.gccammelli.pandy
 
 /**
  * The model sites Pandy browses. MakerWorld hands over complete Bambu projects; Thingiverse and Printables mostly offer
- * plain STL (or 3MF) files, which Pandy wraps into a 3MF (see [stlTo3mf]) for Pandy Slicer. Cults3D mostly packs a model's
- * files into a ZIP, which Pandy can't print, so it is there to browse and save files from ([prints] is false).
+ * plain STL (or 3MF) files, which Pandy wraps into a 3MF (see [stlTo3mf]) for Pandy Slicer. Cults3D is
+ * there to browse and save files from ([prints] is false): a model there can be an STL or a ZIP, which Pandy can't print.
  */
 enum class ModelSite(val label: String, val home: String, private val hosts: List<String>, private val fileHosts: List<String> = hosts, val prints: Boolean = true) {
     MakerWorld("MakerWorld", "https://makerworld.com/en", listOf("makerworld.com"), listOf("makerworld.com", "bblmw.com")),

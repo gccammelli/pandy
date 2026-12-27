@@ -80,8 +80,8 @@ editor are not available here.
 
 ## When Print doesn't show
 
-On Cults3D there is no **Print**: downloads there are usually ZIP files, which Pandy saves to the phone. Unpack the ZIP and
-open its STL or 3MF in Studio.
+On Cults3D there is no **Print**: Pandy saves the files you download there to the phone (you need a Cults3D
+account). Open the STL or 3MF in Studio; if you got a ZIP, unpack it first.
 
 On Thingiverse and Printables, **Print** appears when a printer is set up in Pandy. On MakerWorld, the printer must
 take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: Settings › Network, or WLAN on P1/A1).

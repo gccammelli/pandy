@@ -39,9 +39,9 @@ class ModelSitesTest {
         assertEquals("https://cults3d.com/en", ModelSite.Cults3D.home)
         assertTrue(ModelSite.Cults3D.ownsPage("cults3d.com"))
         assertFalse(ModelSite.Cults3D.ownsPage("cults3d.com.evil.example"))
-        assertTrue(ModelSite.Cults3D.ownsFile("https://files.cults3d.com/a/model.zip?x=1"))
+        assertTrue(ModelSite.Cults3D.ownsFile("https://downloader.cults3d.com/a/model.zip?x=1"))
         assertFalse(ModelSite.Cults3D.ownsFile("https://notcults3d.com/model.zip"))
-        // Its downloads are mostly ZIPs: no Print button, whatever the printer does.
+        // Its downloads are only saved: no Print button, whatever the printer does.
         for (p in PrinterAvailability.entries) assertFalse(canPrintFromPage(ModelSite.Cults3D, p), p.name)
         assertEquals(listOf(ModelSite.Cults3D), ModelSite.entries.filter { !it.prints })
     }
