@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
@@ -5230,7 +5231,7 @@ class ScreenTest {
         present.set(true)
         state.set("PAUSE")
         // Until the file is found, not only looked for again: a tap before that leaves the button for a later one.
-        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (direct.loadJobMesh(1) == null) kotlinx.coroutines.delay(20) } }
+        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (DirectPrinter::class.java.getDeclaredField("job").apply { isAccessible = true }.get(direct)?.let { j -> j.javaClass.getDeclaredField("path").apply { isAccessible = true }.get(j) } == null) kotlinx.coroutines.delay(20) } }
         reports.value++
         compose.waitUntil(5000) {
             compose.waitForIdle()
@@ -5240,7 +5241,7 @@ class ScreenTest {
         compose.onNodeWithText("View 3D").performClick()
         compose.waitUntil(5000) {
             compose.waitForIdle()
-            compose.onAllNodesWithText("2D Photo").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("job_details_3d_preview").fetchSemanticsNodes().isNotEmpty()
         }
     }
 
