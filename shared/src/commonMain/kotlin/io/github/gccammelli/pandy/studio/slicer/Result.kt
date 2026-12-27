@@ -33,7 +33,7 @@ object Safety {
     const val MAX_CHAMBER = 65
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
     /** A command as the move check reads it, without its line number and leading zeros, and its words. */
-    private val heating = Regex("^(?:[Nn][0-9]+\\s*)?[Mm]0*([0-9]+)(\\.[0-9]+)?([^*]*)")
+    private val heating = Regex("^(?:[Nn][0-9]+\\s*)?[Mm]0*([0-9]+)(?:\\.0*([0-9]+))?([^*]*)")
     private val space = Regex("\\s+")
     /** A letter with a plain number or none, as slicers write them. */
     private val word = Regex("[A-Za-z](?:[+-]?[0-9]+(?:\\.[0-9]*)?)?")
@@ -53,8 +53,8 @@ object Safety {
             val first = line.indexOfFirst { !it.isWhitespace() }
             if (first < 0 || line[first] !in "MmNn" || line[first] in "Mm" && line.getOrNull(first + 1)?.let { it !in "016" } != false) continue
             val (number, part, rest) = heating.find(line.substringBefore(';').trim())?.destructured ?: continue
-            val cmd = "M$number$part"
-            val limit = when (number) { "104", "109" -> MAX_NOZZLE; "140", "190" -> MAX_BED; "141", "191" -> MAX_CHAMBER; "620" -> if (part == ".1" || part == ".10") MAX_NOZZLE else continue; else -> continue }
+            val cmd = if (part.isEmpty()) "M$number" else "M$number.$part"
+            val limit = when (number) { "104", "109" -> MAX_NOZZLE; "140", "190" -> MAX_BED; "141", "191" -> MAX_CHAMBER; "620" -> if (part == "1" || part == "10") MAX_NOZZLE else continue; else -> continue }
             // M620.1 and M620.10 flush at T. R is the S that also waits for cooling.
             val letters = if (number == "620") "T" else "SR"
             // "M104S400", "T0S400", "S 400" or "S4e2": who knows what a printer reads. Without such a word, or with a bare one, it sets none.

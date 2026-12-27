@@ -95,8 +95,15 @@ object SequenceGcode {
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
     /** Beyond any place, length or speed a slicer writes, and far below what a sum of such numbers can't hold. */
     private const val HUGE = 1e9
+    private fun finite(v: Double) = if (v.isFinite()) v else 0.0
     /** The number in [text] if it is written as one, for the settings: "1f" or "0x1p3" is one to some readers only. */
-    internal fun number(text: String): Double? = text.trim().takeIf { DECIMAL.matches(it) }?.toDouble()?.takeIf { it.isFinite() }
+    internal fun number(text: String): Double? {
+        val v = if (DECIMAL.matches(text.trim())) text.trim().toDouble() else Double.NaN
+        return if (v.isFinite()) v else null
+    }
+    private val BARE = setOf("G", "M", "T")
+    /** What follows the "*" of a line number's checksum. */
+    private val CHECKSUM = Regex("""[0-9]+\s*""")
     /** A number with an exponent or without. */
     private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
@@ -334,7 +341,9 @@ object SequenceGcode {
             // A control character, or a letter, digit or space outside ASCII, is read one way here and another by a printer:
             // what follows it may be a command of its own. Only a message for the display may have one.
             // The same goes for a letter without its number: "M 104 S400".
-            val strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written == "G" || written == "M" || written == "T"
+            // And for what follows a "*" without being a checksum: "M190*S351".
+            var strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written in BARE
+            if (code < semi && cmd != "M117" && !CHECKSUM.matches(t.subSequence(code + 1, semi).toString())) strange = true
             if (strange) odd = true
             args.clear()
             var lays = false
@@ -364,15 +373,18 @@ object SequenceGcode {
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
             if (odd && !printing) {
-                if (!x.isFinite()) x = 0.0; if (!y.isFinite()) y = 0.0; z = if (z < 0) z else 0.0 // also where "G92 Z" has left no number
+                // Also where "G92 Z" has left no number.
+                x = finite(x); y = finite(y); z = min(finite(z), 0.0)
                 kx = false; ky = false; kz = false; eKnown = false; heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY; astray = true
             }
         }
 
         private fun isForeign(ch: Char) = ch !in ' '..'~' && ch != '\t'
 
-        /** "G01" is "G1", "M620.10" stays as it is: leading zeros of the number go. */
-        fun canonical(w: String): String {
+        /** "G01" is "G1", "M620.01" is "M620.1", "M620.10" stays as it is: leading zeros of the numbers go. */
+        fun canonical(word: String): String {
+            val dot = word.indexOf(".0")
+            val w = if (dot < 0) word else word.substring(0, dot + 1) + word.substring(dot + 1).trimStart('0').ifEmpty { "0" }
             if (w.length < 3 || (w[0] != 'G' && w[0] != 'M') || w[1] != '0') return w
             val digits = w.drop(1).trimStart('0')
             return w[0] + (if (digits.isEmpty() || digits[0] == '.') "0$digits" else digits)
