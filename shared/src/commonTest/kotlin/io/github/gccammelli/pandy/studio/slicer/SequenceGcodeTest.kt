@@ -178,6 +178,35 @@ class SequenceGcodeTest {
         assertTrue(problems(print + "G380 S2 Z155 F900 P15000\nG28\n").single().contains("G28 drives the nozzle down"))
     }
 
+    @Test fun theP3CsG380OnlyEverGoesUp() {
+        val print = finished("Bambu Lab P3C")
+        fun away(z: Int) = "G380 S2 Z$z F900 P15000\n"
+        fun refused(g: String) = problems(print + g).any { "G380 drives the nozzle down to the bed" in it }
+        assertEquals(emptyList(), problems(print + away(30) + "G1 X100 Y200\n" + away(155)))
+        // It may be at the height the one before named, or where a block took it that the printer may skip.
+        assertTrue(refused(away(60) + away(30))); assertTrue(refused(away(60) + away(60)))
+        assertTrue(refused(away(60) + "G91\nG1 Z50\nG90\n" + away(100)))
+        assertTrue(refused("M622 J1\nG1 Z100\nM623\n" + away(30)))
+        assertTrue(refused("M622 J1\nG91\nG1 Z50\nG90\nM623\n" + away(60)))
+        assertTrue(refused(away(60) + "M622 J1\nG1 Z80\nM623\n" + away(70)))
+        // Just above the highest of these is enough.
+        assertEquals(emptyList(), problems(print + away(60) + away(61)))
+        assertEquals(emptyList(), problems(print + away(60) + "M622 J1\nG1 Z80\nM623\n" + away(81)))
+        // Once a move names the height it counts from there, also from a lower one above the print.
+        assertEquals(emptyList(), problems(print + away(60) + "G1 Z25\n" + away(30)))
+        assertEquals(emptyList(), problems(print + "M622 J1\nG1 Z100\nM623\nG1 Z25\n" + away(30)))
+        assertEquals(emptyList(), problems(print + away(60) + "G91\nG1 Z5\nG90\n" + away(70)))
+    }
+
+    @Test fun aP3CNamedOnlyByItsPresetIsKnown() {
+        // A user preset may leave printer_model blank: the system preset it inherits from names the printer.
+        val inherited = "\"0.20mm Standard @BBL P3C\";\"Bambu PLA Basic @BBL P3C\";\"Bambu Lab P3C 0.4 nozzle\""
+        assertEquals("Bambu Lab P3C", SequenceGcode.printerModel(mapOf("printer_model" to "", "inherits_group" to inherited)))
+        val print = finished("Bambu Lab P3C").replace("; printer_model = Bambu Lab P3C\n", "; printer_model = \n; inherits_group = $inherited\n")
+        assertEquals(emptyList(), problems(print + "G380 S2 Z30 F900 P15000\n"))
+        assertTrue(problems(print.replace("P3C", "H3C") + "G380 S2 Z30 F900 P15000\n").isNotEmpty())
+    }
+
     @Test fun nothingIsLaidAfterTheP3CsG380UntilAMoveNamesTheHeight() {
         val print = finished("Bambu Lab P3C"); val away = "G380 S2 Z60 F900 P15000\n"
         fun laid(g: String) = problems(print + g).any { "material is laid after a G380" in it }

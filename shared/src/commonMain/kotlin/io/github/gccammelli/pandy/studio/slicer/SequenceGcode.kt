@@ -143,7 +143,7 @@ object SequenceGcode {
     fun printerModel(values: Map<String, String>): String? {
         values["printer_model"]?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }?.let { return it }
         val machine = values["inherits_group"]?.split(';')?.lastOrNull()?.trim()?.trim('"') ?: return null
-        return Regex("^(.*?) [0-9.]+ nozzle$").find(machine)?.groupValues?.get(1)?.takeIf { it in Clearance.KNOWN }
+        return Regex("^(.*?) [0-9.]+ nozzle$").find(machine)?.groupValues?.get(1)?.takeIf { it in Clearance.KNOWN || it == G380_AWAY }
     }
 
     /** "; key = value" lines: the config block when there is one, otherwise the whole file. */
@@ -196,6 +196,8 @@ object SequenceGcode {
         private var awayTo: Double? = null
         /** After such a G380, which may stop early, until a move names a height: material laid there has no known top. */
         private var heightLost = false
+        /** The highest the nozzle can be: [z] is the lowest. They differ after such a G380 and after blocks that may be skipped. */
+        private var zHigh = Double.POSITIVE_INFINITY
 
         fun bucket(l: String) = buckets.getOrPut(l) { if (l != START) order.add(l); Bucket(l) }
 
@@ -320,7 +322,7 @@ object SequenceGcode {
                     anywhere(cmd); if (a.containsKey('X')) kx = false; if (a.containsKey('Y')) ky = false
                 }
                 // It may stop anywhere on its way, so the head counts as no higher than before, and as lost.
-                cmd == "G380" && printing && awayFromPrint() -> { kx = false; ky = false; kz = false; heightLost = true }
+                cmd == "G380" && printing && awayFromPrint() -> { kx = false; ky = false; kz = false; heightLost = true; zHigh = awayTo ?: zHigh }
                 cmd in TO_BED -> {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
@@ -339,12 +341,12 @@ object SequenceGcode {
 
         /**
          * Whether a G380 is the P3C's own at the end of a print, which takes the plate further from the nozzle: written
-         * as Bambu Studio writes it, in absolute coordinates, to a height above where the nozzle is, which is already
-         * above all that is printed. Any other (another printer or form, a block that may be skipped) is refused.
+         * as Bambu Studio writes it, in absolute coordinates, to a height above any the nozzle can be at, which is
+         * already above all that is printed. Any other (another printer or form, a block that may be skipped) is refused.
          */
         fun awayFromPrint(): Boolean {
             val target = awayTo ?: return false
-            return s.model == G380_AWAY && absolute && depth == 0 && target > z && top <= z + LEVEL
+            return s.model == G380_AWAY && absolute && depth == 0 && target > z && target > zHigh && top <= z + LEVEL
         }
 
         /** A move from a position Pandy lost track of (after homing or an unknown command), at height [zLow] or above. */
@@ -373,6 +375,10 @@ object SequenceGcode {
                 else if (arc != 0 && a.containsKey('R')) radiusArc(nx, ny, a['R'] ?: Double.NaN, arc)
                 else listOf(P2(x, y), P2(nx, ny))
             if (depth > 0) { if (nx != x || ny != y) blockXY = true; if (nz != z) blockZ = true; if (ev != null) blockE = true }
+            a['Z']?.takeIf { it.isFinite() }?.let {
+                val there = if (absolute) it else zHigh + it
+                zHigh = if (depth == 0) there else max(zHigh, there)
+            }
             if (heightLost) {
                 if (extruding) report("height", "", "material is laid after a G380, from a height Pandy does not know.")
                 // Not by a move in a block that may be skipped.
