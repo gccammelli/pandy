@@ -9,6 +9,7 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -105,8 +106,15 @@ object SequenceGcode {
     /** How far such a scrape dips, and over what distance it rises again, in Bambu Studio's settings. */
     private const val SCRAPE_DEPTH = 1.5
     private const val SCRAPE_LENGTH = 2.0
-    /** Rounding of the coordinates in the file. */
-    private const val ROUNDING = 0.001
+    /** Rounding of the coordinates in the file: the same place can be written 0.001 mm apart. */
+    private const val ROUNDING = 0.002
+    /** How far the scrape's way down and up stays from the middle of the tower's lines, and its way out: see [Walker.beside]. */
+    private const val WAY_UP = 0.1
+    private const val WAY_OUT = 1.0
+    /** Past any plate, in mm. */
+    private const val FAR = 1000.0
+    /** Commands that may fall into a scrape: the acceleration, the progress and a fan. */
+    private val DURING_SCRAPE = setOf("G1", "M73", "M106", "M204")
     /** The printer that changes filament from the plate's very edge ([Walker.followChange]). */
     private const val PURGE_AT_EDGE = "Bambu Lab A1 mini"
 
@@ -163,6 +171,39 @@ object SequenceGcode {
         }
     }
 
+    /**
+     * How high the plate is laid, square by square of 1 mm: enough to tell that the nozzle stays clear of something, and
+     * small however large the print is.
+     */
+    internal class Heights(private val x0: Double, private val y0: Double, x1: Double, y1: Double) {
+        private val w = (x1 - x0).toInt() + 1; private val h = (y1 - y0).toInt() + 1
+        private val tops = FloatArray(w * h) { Float.NEGATIVE_INFINITY }
+
+        fun add(a: P2, b: P2, top: Double) {
+            // Rounded up, so that a height never counts as lower than it is.
+            val t = (top + 0.001).toFloat()
+            val n = ceil(Planar.distance(a, b) * 2).toInt()
+            for (k in 0..n) {
+                val f = if (n == 0) 0.0 else k.toDouble() / n
+                val i = floor(a.x + (b.x - a.x) * f - x0).toInt(); val j = floor(a.y + (b.y - a.y) * f - y0).toInt()
+                if (i in 0 until w && j in 0 until h && tops[j * w + i] < t) tops[j * w + i] = t
+            }
+        }
+
+        /** Whether the nozzle, moved from [a] to [b] with its tip at [z], stays as far from everything as its taper asks. */
+        fun clear(a: P2, b: P2, z: Double): Boolean {
+            val reach = TAPER.last().second + 1
+            for (j in floor(min(a.y, b.y) - reach - y0).toInt().coerceAtLeast(0)..floor(max(a.y, b.y) + reach - y0).toInt().coerceAtMost(h - 1))
+                for (i in floor(min(a.x, b.x) - reach - x0).toInt().coerceAtLeast(0)..floor(max(a.x, b.x) + reach - x0).toInt().coerceAtMost(w - 1)) {
+                    val top = tops[j * w + i]; if (top <= z) continue
+                    // From the middle of the square to its corner, and what lies between two steps of [add].
+                    val d = Planar.pointSegment(P2(x0 + i + 0.5, y0 + j + 0.5), a, b) - 1.0
+                    if (TAPER.any { (up, r, allow) -> top > z + up && d < r - allow }) return false
+                }
+            return true
+        }
+    }
+
     /** The printer and plate settings the check needs, from the file's config block. [hop]: see the function of that name. [smooth]: whether it has a smooth time-lapse. [scrapes]: whether the prime tower is scraped, on a printer made for it. */
     class Settings(val clearance: Clearance, val minX: Double, val minY: Double, val maxX: Double, val maxY: Double, val sequence: String?, val model: String? = null, val hop: Double = 0.0, val smooth: Boolean = false, val scrapes: Boolean = false)
 
@@ -175,7 +216,9 @@ object SequenceGcode {
         val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
             .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
         val smooth = values["timelapse_type"] == "1"
-        val scrapes = model in SIDE_SCRAPE && values["prime_tower_side_scrape"] == "1"
+        // Without the plate's size, or with an odd one, there is no telling what a scrape comes near.
+        val sized = area.size >= 3 && area.maxOf { it.x } - area.minOf { it.x } < FAR && area.maxOf { it.y } - area.minOf { it.y } < FAR
+        val scrapes = sized && model in SIDE_SCRAPE && values["prime_tower_side_scrape"] == "1"
         return if (area.size >= 3) Settings(c, area.minOf { it.x }, area.minOf { it.y }, area.maxOf { it.x }, area.maxOf { it.y }, values["print_sequence"], model, hop(values), smooth, scrapes)
         else Settings(c, -1e9, -1e9, 1e9, 1e9, values["print_sequence"], model, hop(values), smooth, scrapes)
     }
@@ -378,26 +421,49 @@ object SequenceGcode {
             // Speed alone, or the place it is at.
             if (!now.dipped && !lays && far <= ROUNDING && abs(nz - now.z0) <= ROUNDING) return false
             if (!lays && !now.dipped && far <= ROUNDING && nz < now.z0 && nz >= now.z0 - SCRAPE_DEPTH - ROUNDING && beside(from, to, nz)) { now.dipped = true; now.low = nz; return true }
-            if (!lays && now.dipped && far <= SCRAPE_LENGTH + ROUNDING && abs(nz - now.z0) <= ROUNDING && beside(from, to, now.low)) return true
+            if (!lays && now.dipped && far > ROUNDING && far <= SCRAPE_LENGTH + ROUNDING && abs(nz - now.z0) <= ROUNDING && beside(from, to, now.low)) return true
             endScrape()
             return false
         }
 
-        /** What is laid without a label, on a printer that scrapes: the prime tower, as the slicer names it, and the rest. */
-        private val towerOutline = Bucket(""); private val restOutline = Bucket(""); private var onTower = false
-        /** Laid on the spot, as when the filament comes forward again, which the slicer does before it says what comes next: they go with the next line. */
-        private val spots = ArrayList<Pair<Double, P2>>()
-        private fun outline() = (if (onTower) towerOutline else restOutline).also { o -> spots.forEach { (top, p) -> o.add(top, p) }; spots.clear() }
+        /** Whether the slicer has said that it lays the prime tower. */
+        private var onTower = false
+        /** The lines of the prime tower a scrape can reach: x and y from, x and y to, top. */
+        private val towerLines = ArrayList<DoubleArray>()
+        private var towerTop = Double.NEGATIVE_INFINITY
+        /** Everything else without a label, on a printer that scrapes. */
+        private val rest by lazy { Heights(s.minX, s.minY, s.maxX, s.maxY) }
+        /** Laid on the spot, as when the filament comes forward again, which the slicer does before it says what comes next: it goes with the next line. */
+        private val spots = ArrayList<DoubleArray>()
+
+        /** Notes what is laid along [path] up to [top] without a label, for [beside]. */
+        private fun laid(path: List<P2>, top: Double) {
+            if (path.all { it == path[0] }) { spots += doubleArrayOf(path[0].x, path[0].y, path[0].x, path[0].y, top); return }
+            settle()
+            for (k in 1 until path.size) lay(doubleArrayOf(path[k - 1].x, path[k - 1].y, path[k].x, path[k].y, top))
+            // No scrape begins lower than what is laid ([check]), so what lies further below than it dips is out of reach.
+            if (onTower && top > towerTop + 0.5) { towerTop = top; towerLines.removeAll { it[4] < top - SCRAPE_DEPTH - 0.5 } }
+        }
+        private fun lay(l: DoubleArray) { if (onTower) towerLines += l else rest.add(P2(l[0], l[1]), P2(l[2], l[3]), l[4]) }
+        private fun settle() { spots.forEach(::lay); spots.clear() }
 
         /**
-         * Whether the scrape's way from [a] to [b], down to [z], is one beside the prime tower: it begins outside the
-         * tower's outline, and keeps outside that of everything else without a label, which in a file without labels is all
-         * of the print. Only what is higher than [z] counts, so not the brim. The two outlines are kept apart because one
-         * round both also holds the place between them; neither shows a hollow, so a place in one counts as inside.
+         * Whether the scrape's way from [a] to [b], down to [z], is one in front of the prime tower. No line of the tower
+         * that is higher than [z] lies on it, nor on the straight way out from [a] past the plate, away from [b]: the nozzle
+         * then comes from outside, also into the gap between two ribs, and not from inside the tower. The middle of a
+         * real tower's lines is at least 0.12 mm from the way up and 1.2 mm from the way out. What else has no label, which in a file without
+         * labels is all of the print, stays as far from the nozzle as anywhere ([Heights.clear]). Where [b] is [a] the
+         * direction isn't known yet, and only the place counts.
          */
         private fun beside(a: P2, b: P2, z: Double): Boolean {
-            outline() // with what was just laid on the spot
-            return Planar.pointHull(a, towerOutline.above(z)) > ROUNDING && Planar.segmentHull(a, b, restOutline.above(z)) > ROUNDING
+            settle()
+            val far = Planar.distance(a, b)
+            val out = if (far > ROUNDING) P2(a.x - (b.x - a.x) / far * FAR, a.y - (b.y - a.y) / far * FAR) else a
+            for (l in towerLines) if (l[4] > z) {
+                val c = P2(l[0], l[1]); val d = P2(l[2], l[3])
+                if (Planar.segmentSegment(a, b, c, d) <= WAY_UP || Planar.segmentSegment(a, out, c, d) <= WAY_OUT) return false
+            }
+            return rest.clear(a, b, z)
         }
 
         /** The scrape is over: a dip that didn't end as one is refused as any other move would have been. */
@@ -432,7 +498,7 @@ object SequenceGcode {
 
         fun command(cmd: String, a: Map<Char, Double>) {
             followChange(cmd, a)
-            if (cmd != "G1" && cmd != "M204" && cmd != "M73") endScrape()
+            if (cmd !in DURING_SCRAPE) endScrape()
             when {
                 cmd == "G0" || cmd == "G1" -> move(a, arc = 0)
                 cmd == "G2" || cmd == "G3" -> if (xyPlane) move(a, arc = if (cmd == "G2") -1 else 1) else {
@@ -581,6 +647,7 @@ object SequenceGcode {
             if (scrapes && nz > z) scrape = null
             if (extruding && change != Change.DONE) {
                 val topZ = max(z, nz)
+                if (s.scrapes && label.isEmpty() && printing) laid(path, topZ)
                 val b = bucket(if (printing) label else START)
                 // Only what lands on the plate: purge lines in front of it and the chute behind it are not.
                 fun onPlate(p: P2) = p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY
@@ -590,7 +657,6 @@ object SequenceGcode {
                 // The start sequence's low purge lines are left out altogether: only its tall deposits count.
                 if (printing || topZ > PURGE_HEIGHT) for (p in points) if (p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY) {
                     b.add(topZ, p); if (topZ > top) top = topZ
-                    if (s.scrapes && label.isEmpty()) { if (path.all { it == path[0] }) spots += topZ to p else outline().add(topZ, p) }
                 }
             }
             x = nx; y = ny; z = nz

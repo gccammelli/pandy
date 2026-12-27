@@ -447,30 +447,32 @@ class SequenceGcodeTest {
         }
     }
 
-    /** A prime tower 10 mm tall at X 17 to 25.9, Y 220 to 240, on a P3C whose settings scrape it, with the nozzle beside its corner. */
+    /** A prime tower 10 mm tall at X 17 to 25.9, Y 220 to 240, on a P3C whose settings scrape it, with the nozzle in front of it. */
     private fun tower(model: String = "Bambu Lab P3C", setting: String = "1") = Plates.HEADER.replace("Bambu Lab X1 Carbon", model).replace("; print_sequence", "; prime_tower_side_scrape = $setting\n; print_sequence") +
-        "G90\nG1 Z5\n" + (1..50).joinToString("") { "; CHANGE_LAYER\n; FEATURE: Prime tower\nG1 Z${it * 0.2}\nG1 X17 Y220\nG1 X25.9 Y220 E1\nG1 X25.9 Y240 E1\nG1 X17 Y240 E1\nG1 X17 Y220 E1\n" } + "G1 X25.980 Y219.910\n"
+        "G90\nG1 Z5\n" + (1..50).joinToString("") { "; CHANGE_LAYER\n; FEATURE: Prime tower\nG1 Z${it * 0.2}\nG1 X17 Y220\nG1 X25.9 Y220 E1\nG1 X25.9 Y240 E1\nG1 X17 Y240 E1\nG1 X17 Y220 E1\n" } + "G1 X21.000 Y217.800\n"
 
     @Test fun theP3CsScrapeOfThePrimeTowerIsLetPast() {
         // As Bambu Studio 02.09.02.65 writes it after a change of filament, with a progress line where one may fall.
-        val comment = "; CP TOOLCHANGE SIDE SCRAPE\n"; val dip = "G1 Z8.500\n"; val rise = "G1  Y221.910  Z10.000\n"
-        val scrape = comment + "M204 S25000\nG1  X25.980 Y219.910  \n" + dip + "M73 P30 R27\n" + rise
+        val comment = "; CP TOOLCHANGE SIDE SCRAPE\n"; val dip = "G1 Z8.500\n"; val rise = "G1  Y219.800  Z10.000\n"
+        val scrape = comment + "M204 S25000\nG1  X21.000 Y217.800  \n" + dip + "M73 P30 R27\n" + rise
         fun refused(g: String, file: String = tower()) = problems(file + g).any { "the nozzle, at Z " in it }
-        for (model in listOf("Bambu Lab P3C", "Bambu Lab H3C")) assertEquals(emptyList(), problems(tower(model) + scrape + "G1  X25.234 \nG1 X100 Y100\n"), model)
-        assertEquals(emptyList(), problems(tower() + scrape.replace("Y221.910", "Y217.910"))); assertEquals(emptyList(), problems(tower() + scrape.replace("Z8.500", "Z9.8")))
+        for (model in listOf("Bambu Lab P3C", "Bambu Lab H3C")) assertEquals(emptyList(), problems(tower(model) + scrape + "G1  X20.254 \nG1 X100 Y100\n"), model)
+        assertEquals(emptyList(), problems(tower() + scrape.replace("Z8.500", "Z9.8")))
+        // With a fan command on the way, and with the place written 0.001 mm apart.
+        assertEquals(emptyList(), problems(tower() + scrape.replace(dip, "M106 S20\n${dip}M106 S255\n"))); assertEquals(emptyList(), problems(tower() + scrape.replace("X21.000", "X21.001")))
         // Not without its comment or setting, nor on a printer not made for it.
         assertTrue(refused(scrape.replace(comment, ""))); assertTrue(refused(scrape, tower(setting = "0"))); assertTrue(refused(scrape, tower("Bambu Lab X1 Carbon")))
         // Too deep, too long, not back up, or not all the way; the line named is the dip's.
-        assertTrue(refused(scrape.replace("Z8.500", "Z8.4"))); assertTrue(refused(scrape.replace("Y221.910", "Y222"))); assertTrue(refused(scrape.replace("  Z10.000", "")))
+        assertTrue(refused(scrape.replace("Z8.500", "Z8.4"))); assertTrue(refused(scrape.replace("Y219.800", "Y219.88 X21.3"))); assertTrue(refused(scrape.replace("  Z10.000", "")))
         assertTrue(refused(scrape.replace("Z10.000", "Z9.8"))); assertTrue(refused(scrape.replace("Z10.000", "Z10.2")))
         val lines = (tower() + comment + dip).count { it == '\n' }
         for (end in listOf("", "G1 X100 Y100 Z30\n", "M400\n", "T1\n", "; start printing object, unique label id: 1\n", scrape))
             assertTrue(problems(tower() + comment + dip + end).first().startsWith("Line $lines: the nozzle, at Z 8.5 mm"), end)
         // Laying material on the way, a dip that also moves aside, a second dip, one begun somewhere else or by another command.
         assertTrue(refused(scrape.replace("Z8.500", "Z8.500 E1"))); assertTrue(refused(scrape.replace("Z10.000", "Z10.000 E1")))
-        assertTrue(refused(scrape.replace(dip, "G1 Y221\nG1 Y219.910\n" + dip))); assertTrue(refused(scrape.replace(dip, "G1 Z9\n" + dip))); assertTrue(refused(scrape.replace(dip, dip + "; start printing object, unique label id: 1\n")))
-        assertTrue(refused(scrape.replace("Z8.500", "Y221 Z8.500"))); assertTrue(refused(scrape + dip + "G1 Y223.9 Z10\n"))
-        assertTrue(refused(scrape.replace("X25.980 Y219.910", "X25.980 Y225"))); assertTrue(refused(scrape.replace("G1  Y221.910", "G3 I0 J1 Y221.910")))
+        assertTrue(refused(scrape.replace(dip, "G1 Y218.5\nG1 Y217.800\n" + dip))); assertTrue(refused(scrape.replace(dip, "G1 Z9\n" + dip))); assertTrue(refused(scrape.replace(dip, dip + "; start printing object, unique label id: 1\n")))
+        assertTrue(refused(scrape.replace("Z8.500", "Y218 Z8.500"))); assertTrue(refused(scrape + dip + "G1 Y221.8 Z10\n"))
+        assertTrue(refused(scrape.replace("X21.000 Y217.800", "X21.000 Y218.5"))); assertTrue(refused(scrape.replace("G1  Y219.800", "G3 I0 J1 Y219.800")))
         // Relative, in a block the printer may skip, in an object, or from a height or place that isn't known.
         assertTrue(refused("G91\n" + comment + "G1 Z-1.5\nG1 Y2 Z1.5\nG90\n")); assertTrue(refused("M622 J1\n$scrape" + "M623\n"))
         assertTrue(refused("; start printing object, unique label id: 1\n$scrape"))
@@ -482,16 +484,27 @@ class SequenceGcodeTest {
     }
 
     @Test fun theScrapeCountsOnlyAgainstTheTowerItBeganAbove() {
-        val scrape = "; CP TOOLCHANGE SIDE SCRAPE\nG1 Z8.500\nG1  Y221.910  Z10.000\n"
+        val scrape = "; CP TOOLCHANGE SIDE SCRAPE\nG1 Z8.500\nG1  Y219.800  Z10.000\n"
         // An object in the same place, or taller than where the scrape began; the tower too.
-        val object1 = "; start printing object, unique label id: 1\nG1 X25 Y219\nG1 X27 Y219 E1\n; stop printing object, unique label id: 1\nG1 X25.98 Y219.91\n"
+        val object1 = "; start printing object, unique label id: 1\nG1 X20 Y217\nG1 X22 Y217 E1\n; stop printing object, unique label id: 1\nG1 X21 Y217.8\n"
         assertTrue(problems(tower() + object1 + scrape).any { "the nozzle, at Z 8.5 mm" in it && "object printed" in it })
-        val taller = "G1 Z10.2\nG1 X17 Y239\nG1 X18 Y239 E1\nG1 X25.98 Y219.91\nG1 Z10\n"
+        val taller = "G1 Z10.2\nG1 X17 Y239\nG1 X18 Y239 E1\nG1 X21 Y217.8\nG1 Z10\n"
         assertTrue(problems(tower() + taller + scrape).any { "the nozzle, at Z 8.5 mm" in it })
         // The toolhead round the nozzle is checked as ever.
-        val post = "; start printing object, unique label id: 1\n" + (51..65).joinToString("") { "G1 Z${it * 0.2}\nG1 X70 Y219\nG1 X71 Y219 E1\n" } + "; stop printing object, unique label id: 1\nG1 Z20\nG1 X25.98 Y219.91\nG1 Z10\n"
+        val post = "; start printing object, unique label id: 1\n" + (51..65).joinToString("") { "G1 Z${it * 0.2}\nG1 X70 Y219\nG1 X71 Y219 E1\n" } + "; stop printing object, unique label id: 1\nG1 Z20\nG1 X21 Y217.8\nG1 Z10\n"
         assertEquals(emptyList(), problems(tower() + post)); assertTrue(problems(tower() + post + scrape).single().let { "the toolhead" in it && "at Z 8.5 mm" in it })
     }
+
+    /** Layers [from] to [to] of 0.2 mm, each with every one of [lines]: a name for the slicer's comment, and the points. */
+    private fun layers(vararg lines: Pair<String, List<Pair<Double, Double>>>, from: Int = 1, to: Int = 50) = (from..to).joinToString("") { k ->
+        "G1 Z${k * 0.2}\n" + lines.joinToString("") { (name, points) -> name + "G1 X${points[0].first} Y${points[0].second}\n" + points.drop(1).joinToString("") { (x, y) -> "G1 X$x Y$y E1\n" } } }
+    private fun ring(x0: Double, y0: Double, x1: Double, y1: Double) = listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y0)
+    private val prime = "; FEATURE: Prime tower\n"
+    private val wall = "; FEATURE: Outer wall\n"
+    /** The start of a P3C's print whose settings scrape the tower. */
+    private val scraping = tower().substringBefore("; CHANGE_LAYER") + "; CHANGE_LAYER\n"
+    private fun scrape(x: Double, y: Double, dx: Double = 0.0, dy: Double = 2.0, z: Double = 10.0, dip: Double = 8.5) = "G1 Z${z + 5}\nG1 X$x Y$y\nG1 Z$z\n; CP TOOLCHANGE SIDE SCRAPE\nG1 Z$dip\nG1 X${x + dx} Y${y + dy} Z$z\n"
+    private fun dipped(g: String, text: String = "the nozzle, at Z 8.5 mm") = problems(g).any { text in it }
 
     /** Outlines are kept, and built only as far down as they are asked for: they must be the ones built anew from everything laid. */
     @Test fun keptOutlinesAreTheNewlyBuiltOnes() {
@@ -513,53 +526,86 @@ class SequenceGcodeTest {
         }
     }
 
-    @Test fun aScrapeStaysBesideTheTower() {
-        val low = "the nozzle, at Z 8.5 mm"
-        fun scrape(x: Double, y: Double, x2: Double = x, y2: Double = y + 2, z: Double = 10.0, dip: Double = 8.5) = "G1 X$x Y$y Z$z\n; CP TOOLCHANGE SIDE SCRAPE\nG1 Z$dip\nG1 X$x2 Y$y2 Z$z\n"
-        fun refused(g: String, text: String = low) = problems(g).any { text in it }
-        assertEquals(emptyList(), problems(tower() + scrape(25.98, 219.91))); assertEquals(emptyList(), problems(tower() + scrape(25.98, 219.91).repeat(10)))
-        // Bambu Studio's own way is from in front of the tower up over its edge.
-        assertEquals(emptyList(), problems(tower() + scrape(21.0, 219.9)))
-        // Not down into the middle of the tower, once or again and again, nor on its wall.
-        assertTrue(refused(tower() + scrape(21.0, 230.0))); assertTrue(refused(tower() + scrape(21.0, 230.0).repeat(10)))
-        assertTrue(refused(tower() + scrape(25.9, 230.0)))
-        // Without labels an object is only what isn't the tower: never dipped into, nor passed over on the way up.
-        fun box(label: Boolean) = (if (label) "; start printing object, unique label id: 1\n" else "") + (1..50).joinToString("") { "G1 Z${it * 0.2}\nG1 X100 Y100\nG1 X120 Y100 E1\nG1 X120 Y120 E1\nG1 X100 Y120 E1\nG1 X100 Y100 E1\n" } +
-            (if (label) "; stop printing object, unique label id: 1\n" else "")
-        val start = tower().substringBefore("; CHANGE_LAYER") + "; CHANGE_LAYER\n; FEATURE: Outer wall\n"
-        for (label in listOf(false, true)) {
-            assertEquals(emptyList(), problems(start + box(label)), "$label")
-            assertTrue(refused(start + box(label) + scrape(110.0, 110.0)), "$label"); assertTrue(refused(start + box(label) + scrape(110.0, 110.0).repeat(10)), "$label")
-            assertTrue(refused(start + box(label) + scrape(110.0, 99.9)), "$label")
-            // The tower's own scrape goes on beside an object of the same height, though it lies between the two.
-            assertEquals(emptyList(), problems(tower() + "; FEATURE: Outer wall\n" + box(label).replace("G1 Z0.2\n", "G1 Z10\nG1 X100 Y100\nG1 Z0.2\n") + "G1 Z12\n" + scrape(25.98, 219.91)), "$label")
+    @Test fun heightsAreNeverTakenForLowerThanLaid() {
+        val r = Random(1840)
+        repeat(3000) {
+            // Some of it past the plate's edges, which are not at 0; the taper asks for 0.55 mm at the tip and 3.9 mm from 1.75 mm up.
+            fun p() = P2(r.nextDouble(-6.0, 36.0), r.nextDouble(4.0, 46.0))
+            val h = SequenceGcode.Heights(0.0, 10.0, 30.0, 40.0); val lines = List(1 + r.nextInt(3)) { Triple(p(), p(), if (r.nextBoolean()) 1.2 else r.nextInt(1, 30) / 10.0) }
+            lines.forEach { (a, b, top) -> h.add(a, b, top) }
+            // Often right beside one of the lines, anywhere along it.
+            val a = if (r.nextBoolean()) p() else lines[0].let { (c, d, _) -> val f = r.nextDouble(); P2(c.x + (d.x - c.x) * f + r.nextDouble(-0.38, 0.38), c.y + (d.y - c.y) * f + r.nextDouble(-0.38, 0.38)) }
+            val b = if (r.nextInt(4) == 0) a else P2(a.x + r.nextDouble(-2.0, 2.0), a.y + r.nextDouble(-2.0, 2.0))
+            fun onPlate(q: P2) = q.x in 0.0..30.0 && q.y in 10.0..40.0
+            val near = lines.filter { (c, d, _) -> onPlate(c) && onPlate(d) }.minOfOrNull { (c, d, top) -> if (top <= 1.1) Double.POSITIVE_INFINITY else Planar.segmentSegment(a, b, c, d) } ?: Double.POSITIVE_INFINITY
+            if (near < 0.55) assertEquals(false, h.clear(a, b, 1.0), "$lines from $a to $b")
+            if (lines.all { (c, d, _) -> Planar.segmentSegment(a, b, c, d) > 6.0 }) assertEquals(true, h.clear(a, b, 1.0), "$lines from $a to $b")
+            // What is no higher than the nozzle is never in its way.
+            assertEquals(true, h.clear(a, b, 3.1))
         }
-        // A tower that is named changes nothing for an object without a label beside it.
-        val both = tower() + "; FEATURE: Outer wall\n" + box(false).replace("G1 Z0.2\n", "G1 Z10\nG1 X100 Y100\nG1 Z0.2\n") + "G1 Z12\n; FEATURE: Prime tower\n"
-        assertEquals(emptyList(), problems(both + scrape(25.98, 219.91)))
-        assertTrue(refused(both + scrape(110.0, 110.0))); assertTrue(refused(both + scrape(110.0, 99.9)))
-        // An object that is named as the tower counts as one: not dipped into, but its edge can be scraped like the tower's.
-        val wrong = "$start; FEATURE: Prime tower\n" + box(false)
-        assertTrue(refused(wrong + scrape(110.0, 110.0))); assertEquals(emptyList(), problems(wrong + scrape(110.0, 99.9)))
-        // With a label it is an object, whatever it is named.
-        assertTrue(refused(box(true).let { "$start; FEATURE: Prime tower\n$it" } + scrape(110.0, 99.9)))
-        // Filament that comes forward before the slicer says what comes next belongs to that, and a pile where the scrape begins is in its way.
-        val between = "G1 X21 Y230\nG1 Z10\nG1 E1\n; FEATURE: Prime tower\nG1 X21 Y231 E1\nG1 X100 Y100\nG1 E1\n; FEATURE: Outer wall\nG1 X120 Y100 E1\n"
-        assertEquals(emptyList(), problems(tower() + "; FEATURE: Outer wall\n$between; FEATURE: Prime tower\n" + scrape(25.98, 219.91)))
-        assertTrue(refused(tower() + "G1 X25.98 Y219.91\nG1 Z10\nG1 E1\n" + scrape(25.98, 219.91)))
-        // A file that doesn't say what its tower is gets no more than one without: the way up has to stay clear of it.
-        val unnamed = tower().replace("; FEATURE: Prime tower\n", "")
-        assertEquals(emptyList(), problems(unnamed + scrape(25.98, 219.91))); assertTrue(refused(unnamed + scrape(21.0, 219.9)))
-        // In the hollow of a tower like an L, which its outline doesn't show: refused, too.
-        val bent = (1..50).joinToString("") { "G1 Z${it * 0.2}\nG1 X100 Y100\nG1 X120 Y100 E1\nG1 X100 Y100\nG1 X100 Y120 E1\n" }
-        val named = "$start; FEATURE: Prime tower\n$bent"
-        assertTrue(refused(named + scrape(105.0, 105.0))); assertEquals(emptyList(), problems(named + scrape(99.9, 105.0)))
+    }
+
+    @Test fun aScrapeComesFromOutsideTheTower() {
+        val square = scraping + layers(prime to ring(17.0, 220.0, 25.0, 240.0))
+        // From any side, and as often as the filament changes.
+        for (g in listOf(scrape(21.0, 217.8), scrape(21.0, 217.8).repeat(10), scrape(21.0, 242.2, dy = -2.0), scrape(14.8, 230.0, dx = 2.0, dy = 0.0), scrape(27.2, 230.0, dx = -2.0, dy = 0.0)))
+            assertEquals(emptyList(), problems(square + g), g)
+        // Not down inside the tower, whichever way it then goes, nor on its wall, nor across it, nor straight up again.
+        for (g in listOf(scrape(21.0, 230.0), scrape(21.0, 230.0).repeat(10), scrape(21.0, 222.2, dy = -2.0), scrape(25.0, 230.0), scrape(21.0, 218.5), scrape(21.0, 217.8, dy = 0.0), scrape(21.0, 217.8, dy = -2.0)))
+            assertTrue(dipped(square + g), g)
+        // Real ones end 0.12 mm or more before the middle of the wall.
+        assertEquals(emptyList(), problems(square + scrape(21.0, 217.88))); assertTrue(dipped(square + scrape(21.0, 217.92)))
+        // Nor in a lane of the infill, whose ends the wall closes.
+        val filled = scraping + layers(prime to ring(100.0, 100.0, 120.0, 120.0), *(0..4).map { prime to listOf(103.0 to 102.0 + 4 * it, 117.0 to 102.0 + 4 * it) }.toTypedArray())
+        assertTrue(dipped(filled + scrape(106.0, 108.0, dx = 2.0, dy = 0.0))); assertTrue(dipped(filled + scrape(101.5, 104.0, dx = 1.0, dy = 0.0)))
+    }
+
+    @Test fun aScrapeMayBeginBetweenTheRibsOfATallTower() {
+        // A tall tower's ribs reach far beyond its walls: a star, whose outline without hollows holds the place in front of the wall.
+        val star = listOf(60.0 to 90.0, 80.0 to 107.0, 100.0 to 90.0, 104.0 to 94.0, 90.0 to 112.0, 104.0 to 130.0, 100.0 to 134.0, 80.0 to 117.0, 60.0 to 134.0, 56.0 to 130.0, 70.0 to 112.0, 56.0 to 94.0, 60.0 to 90.0)
+        val g = scraping + layers(prime to star)
+        assertEquals(emptyList(), problems(g + scrape(80.0, 104.8))); assertEquals(emptyList(), problems(g + scrape(92.2, 112.0, dx = -2.0, dy = 0.0)))
+        // From there over the wall, to a rib, or out of the star's middle.
+        assertTrue(dipped(g + scrape(80.0, 105.5))); assertTrue(dipped(g + scrape(77.0, 101.8, dx = -1.6, dy = 1.2))); assertTrue(dipped(g + scrape(80.0, 112.0)))
+        // Along the gap the way out leads through a rib.
+        assertTrue(dipped(g + scrape(80.0, 100.0, dx = 1.5, dy = 0.0)))
+        // Nor out through the gap that every wall has where its line begins and ends: the way out is as wide as the nozzle.
+        val seam = { w: Double -> scraping + layers(prime to listOf(110.0 + w / 2 to 100.0, 120.0 to 100.0, 120.0 to 120.0, 100.0 to 120.0, 100.0 to 100.0, 110.0 - w / 2 to 100.0)) }
+        assertTrue(dipped(seam(1.0) + scrape(110.0, 110.0))); assertEquals(emptyList(), problems(seam(3.0) + scrape(110.0, 110.0)))
+        // An open tower lets it in where it is open: there is no line in the nozzle's way.
+        val open = scraping + layers(prime to listOf(100.0 to 100.0, 100.0 to 120.0, 120.0 to 120.0, 120.0 to 100.0))
+        assertEquals(emptyList(), problems(open + scrape(110.0, 110.0))); assertTrue(dipped(open + scrape(110.0, 110.0, dy = -2.0)))
+    }
+
+    @Test fun aScrapeKeepsClearOfWhatIsNotTheTower() {
+        val tower = prime to ring(17.0, 220.0, 25.0, 240.0); val square = scraping + layers(tower)
+        // Without labels: an object in front, or a shield round it all, no nearer than the nozzle's taper is wide.
+        for ((near, ok) in listOf(5.0 to true, 2.0 to false, 0.5 to false, -1.0 to false))
+            assertEquals(ok, problems(scraping + layers(tower, wall to ring(19.0, 200.0, 23.0, 217.8 - near)) + scrape(21.0, 217.8)).isEmpty(), "$near")
+        for ((near, ok) in listOf(5.0 to true, 2.0 to false)) assertEquals(ok, problems(scraping + layers(tower, wall to ring(17.0 - near, 217.8 - near, 25.0 + near, 240.0 + near)) + scrape(21.0, 217.8)).isEmpty(), "$near")
+        // A dip into an object or over its edge, with a label or without, also where a tower is named.
+        val box = ring(100.0, 100.0, 120.0, 120.0) + (0..4).flatMap { listOf(120.0 to 102.0 + 4 * it, 100.0 to 102.0 + 4 * it, 100.0 to 104.0 + 4 * it) }; val label = "; start printing object, unique label id: 1\n" to "; stop printing object, unique label id: 1\n"
+        for (g in listOf(scrape(110.0, 110.0), scrape(110.0, 110.0).repeat(10), scrape(110.0, 97.8), scrape(110.0, 99.0)))
+            for (start in listOf(scraping + layers(wall to box), scraping + layers(tower, wall to box), scraping + label.first + layers(wall to box) + label.second)) {
+                assertEquals(emptyList(), problems(start), g); assertTrue(dipped(start + g), g)
+            }
+        // Nor into a pocket narrower than the nozzle's taper; into a wide one it goes without meeting anything.
+        val pocket = { w: Double -> scraping + layers(wall to ring(110.0 - w, 110.0 - w, 110.0 + w, 110.0 + w)) }
+        assertTrue(dipped(pocket(3.0) + scrape(110.0, 109.0))); assertEquals(emptyList(), problems(pocket(8.0) + scrape(110.0, 109.0)))
+        // An object that is named as the tower is scraped like one: never dipped into. With a label it is an object, whatever it is named.
+        assertEquals(emptyList(), problems(scraping + layers(prime to box) + scrape(110.0, 97.8))); assertTrue(dipped(scraping + layers(prime to box) + scrape(110.0, 110.0)))
+        assertTrue(dipped(scraping + label.first + layers(prime to box) + label.second + scrape(110.0, 97.8)))
+        // A file that doesn't say what its tower is has none.
+        assertTrue(dipped((square + scrape(21.0, 217.8)).replace(prime, "")))
         // Over a brim, down to above it but not into it.
-        val brim = start + "; FEATURE: Prime tower\nG1 Z0.2\nG1 X10 Y210\nG1 X35 Y210 E1\nG1 X35 Y250 E1\nG1 X10 Y250 E1\nG1 X10 Y210 E1\n" + (2..8).joinToString("") { "G1 Z${it * 0.2}\nG1 X17 Y220\nG1 X25.9 Y220 E1\nG1 X25.9 Y240 E1\nG1 X17 Y240 E1\nG1 X17 Y220 E1\n" }
-        assertEquals(emptyList(), problems(brim + scrape(25.98, 219.91, z = 1.6, dip = 0.2)))
-        assertTrue(refused(brim + scrape(25.98, 219.91, z = 1.6, dip = 0.1), "the nozzle, at Z 0.1 mm"))
-        // Nothing without a label is there, or nothing as high: the dip meets nothing.
-        assertEquals(emptyList(), problems(start + box(true) + scrape(60.0, 200.0)))
+        val brim = scraping + layers(prime to ring(10.0, 210.0, 35.0, 250.0), to = 1) + layers(tower, from = 2, to = 8)
+        assertEquals(emptyList(), problems(brim + scrape(21.0, 217.8, z = 1.6, dip = 0.2))); assertTrue(dipped(brim + scrape(21.0, 217.8, z = 1.6, dip = 0.1), "the nozzle, at Z 0.1 mm"))
+        // Filament that comes forward before the slicer says what comes next belongs to that; a pile where the scrape begins is in its way.
+        val between = "G1 X21 Y220\nG1 Z10\nG1 E1\n${prime}G1 X25 Y220 E1\nG1 X100 Y100\nG1 E1\n${wall}G1 X120 Y100 E1\n"
+        assertEquals(emptyList(), problems(square + wall + between + prime + scrape(21.0, 217.8)))
+        for (name in listOf(prime, wall)) assertTrue(dipped(square + name + "G1 X21 Y217.8\nG1 Z10\nG1 E1\n" + scrape(21.0, 217.8)), name)
+        // Without the plate's size there is no telling what is near.
+        assertTrue(dipped((square + scrape(21.0, 217.8)).replace("; printable_area", "; area"))); assertTrue(dipped((square + scrape(21.0, 217.8)).replace("256x0", "2560x0")))
     }
 
     @Test fun theA1MinisPurgeAtTheEdgeIsNotOnThePlate() {
