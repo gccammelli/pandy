@@ -141,12 +141,39 @@ class PrintFileCheckTest {
 
     @Test fun aCommandOutsideAsciiIsRefusedHoweverItIsRead() {
         val text = Plates.HEADER + "; CHANGE_LAYER\nG1 X20 Y20 Z0.2\nG1 X30 Y20 E1\n"
-        for (odd in listOf("G1\u00a0X40", "\u0085G1 X40", "\u2003G1 X40", "G\u0661 X40", "M\u00b2", "\uff271 X40", "\u00c4 X40"))
+        for (odd in listOf("G1\u00a0X40", "\u0085G1 X40", "\u2003G1 X40", "G\u0661 X40", "M\u00b2", "\uff271 X40", "\u00c4 X40",
+                "M400\u00a0G1 X40", "M400 \u00a0G1 X40", "M73 P1\u2003G1", "\u0000G1 X40", "\u0008G1 X40", "G1\u001b X40", "G1 X40\u007f", "M400 \u000bG1 X40", "\u0001M117 a"))
             for (g in listOf<CharSequence>(text + odd + "\n", GcodeText((text + odd + "\n").encodeToByteArray())))
                 assertTrue(Safety.problems(g).any { "is not written as slicers write it" in it }, "$odd ${g::class.simpleName}: ${Safety.problems(g)}")
+        // Bytes that are no UTF-8 at all.
+        for (raw in listOf(0xA0, 0x85, 0xFF)) {
+            val bytes = (text + "M400").encodeToByteArray() + raw.toByte() + "G1 Z0.2\n".encodeToByteArray()
+            assertTrue(Safety.problems(GcodeText(bytes)).any { "is not written as slicers write it" in it }, "$raw")
+        }
         // In a comment or a message for the display it means nothing.
         for (fine in listOf("; \u00c4\u2003\u0661", "M117 Gr\u00f6\u00dfe", "G1 X40 ; \u00c4"))
             for (g in listOf<CharSequence>(text + fine + "\n", GcodeText((text + fine + "\n").encodeToByteArray()))) assertEquals(emptyList(), Safety.problems(g), fine)
+    }
+
+    @Test fun aCrAloneEndsALineToo() {
+        val lines = crash.split('\n')
+        for (end in listOf("\r\n", "\r")) for (g in listOf<CharSequence>(lines.joinToString(end), GcodeText(lines.joinToString(end).encodeToByteArray()))) {
+            // The settings are read line by line at LF only, so they stay as they are.
+            val config = Plates.HEADER.count { it == '\n' }
+            val mixed = lines.take(config).joinToString("\n") + "\n" + lines.drop(config).joinToString(end)
+            assertEquals(Safety.problems(crash), Safety.problems(if (g is GcodeText) GcodeText(mixed.encodeToByteArray()) else mixed))
+        }
+        val text = Plates.HEADER + "; CHANGE_LAYER\nG1 X20 Y20 Z10\nG1 X30 Y20 E1\n; hello\rG1 Z0.2\rG1 X20\n"
+        assertTrue(Safety.problems(text).any { it.startsWith("Line ") && "the nozzle, at Z 0.2 mm" in it }, "${Safety.problems(text)}")
+    }
+
+    @Test fun aTemperatureThatCantBeReadIsRefused() {
+        val text = Plates.HEADER + "; CHANGE_LAYER\n"
+        for (odd in listOf("M104 S4\u0660" + "0", "M104 S4e2", "M190 S1,5", "m109 s", "M140 S0x60", "M104 S", "M104 S4_00"))
+            assertTrue(Safety.problems(text + odd + "\n").any { "to a temperature Pandy can't read" in it }, odd)
+        for (fine in listOf("M104 S220", "M104 S220.", "M109 S+220.5 T1", "M104 S220*71", "M190 D35", "M104 O-80 A", "M104 S220 ; S400", "M1002 Sx"))
+            assertEquals(emptyList(), Safety.problems(text + fine + "\n"), fine)
+        assertTrue(Safety.problems(text + "M104 S400.\n").single().contains("beyond the printer's limit"))
     }
 
     @Test fun aLookThatBlocksIsGivenUpInTime() = runBlocking<Unit> {

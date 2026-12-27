@@ -266,10 +266,11 @@ object SequenceGcode {
             var start = 0
             val n = gcode.length
             while (start < n && out.size < MAX_PROBLEMS) {
-                var end = start; while (end < n && gcode[end] != '\n') end++
+                // A CR alone ends a line, too: printers and the temperature check read it so.
+                var end = start; while (end < n) { val ch = gcode[end]; if (ch <= '\r' && (ch == '\n' || ch == '\r')) break; end++ }
                 lineNo++
                 line(gcode, start, end)
-                start = end + 1
+                start = if (end + 1 < n && gcode[end] == '\r' && gcode[end + 1] == '\n') end + 2 else end + 1
             }
             endScrape()
             return out
@@ -297,8 +298,8 @@ object SequenceGcode {
             for (i in from until to) if (t[i] == ';') { semi = i; break }
             // A checksum ("*71") ends the command: what follows it is not part of it.
             var code = semi
-            var foreign = false // whether the command has a character outside ASCII
-            for (i in from until semi) { val ch = t[i]; if (ch == '*') { code = i; break }; if (ch > '\u007F') foreign = true }
+            var foreign = false // whether the command has a character that isn't printable ASCII
+            for (i in from until semi) { val ch = t[i]; if (ch == '*') { code = i; break }; if (isForeign(ch)) foreign = true }
             if (semi < to) comment(t.subSequence(semi + 1, to).toString().trim())
             var i = from
             while (i < code && t[i].isWhitespace()) i++
@@ -317,9 +318,9 @@ object SequenceGcode {
             // So may "N5G1", whose line number isn't apart from its command.
             var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && (written.last() == '.' || !isNumber(written, 1, written.length)))
             val cmd = canonical(written)
-            // A letter, digit or space outside ASCII is read one way here and another by a printer. Only what a command that
-            // moves nothing says, such as a message for the display, may have one.
-            if (foreign && (cmd[0] == 'G' || cmd in M_WITH_AXES || (from until i).any { t[it] > '\u007F' })) odd = true
+            // A control character, or a letter, digit or space outside ASCII, is read one way here and another by a printer:
+            // what follows it may be a command of its own. Only a message for the display may have one.
+            if (foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) })) odd = true
             args.clear()
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
@@ -337,6 +338,8 @@ object SequenceGcode {
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
             if (odd && !printing) { kx = false; ky = false; kz = false; eKnown = false; z = min(z, 0.0); heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY }
         }
+
+        private fun isForeign(ch: Char) = ch !in ' '..'~' && ch != '\t'
 
         /** "G01" is "G1", "M620.10" stays as it is: leading zeros of the number go. */
         fun canonical(w: String): String {

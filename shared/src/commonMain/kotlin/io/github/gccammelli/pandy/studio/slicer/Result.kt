@@ -32,7 +32,8 @@ object Safety {
     const val MAX_BED = 120
     const val MAX_CHAMBER = 65
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
-    private val temperature = Regex("\\bS(-?[0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
+    private val temperature = Regex("\\bS(\\S*)", RegexOption.IGNORE_CASE)
+    private val degrees = Regex("[+-]?[0-9]+(?:\\.[0-9]*)?")
 
     /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
     fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
@@ -50,8 +51,11 @@ object Safety {
             val code = line.substringBefore(';').trim()
             val cmd = command.find(code)?.groupValues?.get(1)?.uppercase() ?: continue
             val limit = when (cmd) { "M104", "M109" -> MAX_NOZZLE; "M140", "M190" -> MAX_BED; "M141", "M191" -> MAX_CHAMBER; else -> continue }
-            val s = temperature.find(code)?.groupValues?.get(1)?.toDoubleOrNull() ?: continue
-            if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
+            // Without an S it sets none. One that isn't plainly a number may be read as anything.
+            val written = temperature.find(code)?.groupValues?.get(1)?.substringBefore('*') ?: continue
+            val s = written.takeIf { degrees.matches(it) }?.toDoubleOrNull()
+            if (s == null) out += "The sliced file sets $cmd to a temperature Pandy can't read."
+            else if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
         }
         out += SequenceGcode.problems(gcode)
         return out.distinct()
