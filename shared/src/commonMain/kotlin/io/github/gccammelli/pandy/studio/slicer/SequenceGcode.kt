@@ -328,8 +328,8 @@ object SequenceGcode {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
                     kx = false; ky = false; kz = false
-                    // Reported only where something is printed: before that, no height it leaves the head at is known.
-                    if (cmd == "G380" && printing) { heightLost = true; zHigh = Double.POSITIVE_INFINITY }
+                    // Reported only where something is printed; also before that, the height it leaves the head at isn't known.
+                    if (cmd == "G380") { heightLost = true; zHigh = Double.POSITIVE_INFINITY }
                 }
                 // A tool change, the AMS's travel points and the first-layer scan move the head themselves: afterwards
                 // it is not known in X and Y until a move names them.
@@ -383,7 +383,7 @@ object SequenceGcode {
                 zHigh = if (depth == 0) there else max(zHigh, there)
             }
             if (heightLost) {
-                if (extruding) report("height", "", "material is laid after a G380, from a height Pandy does not know.")
+                if (extruding && printing) report("height", "", "material is laid after a G380, from a height Pandy does not know.")
                 // Not by a move in a block that may be skipped.
                 if (absolute && depth == 0 && a['Z']?.isFinite() == true) heightLost = false
             }

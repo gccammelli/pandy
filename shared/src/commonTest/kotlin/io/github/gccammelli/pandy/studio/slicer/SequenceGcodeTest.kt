@@ -205,6 +205,10 @@ class SequenceGcodeTest {
         val lost = "M622 J1\nG1 Z155\nM623\n" + away(61) + "G1 X80 Y20 E2\n"
         assertTrue(problems(begun + lost + "G1 Z25\nG1 X150 Y150\nG1 X20 Y20\n").any { "material is laid after a G380" in it })
         assertEquals(emptyList(), problems(begun + "M622 J1\nG1 Z155\nM623\n" + away(61) + "G1 Z0.2\nG1 X80 Y20 E2\n"))
+        // Nor does the start sequence's own G380 leave a known height, until the print's first move names one.
+        val start = finished("Bambu Lab P3C").substringBefore("; CHANGE_LAYER") + "G28\nG29\nG90\nM83\nG1 Z2\n" + away(60) + "G1 X60 Y-1 E5\n; CHANGE_LAYER\n"
+        assertTrue(problems(start + "G1 X20 Y20 E1\n").single().contains("material is laid after a G380"))
+        assertEquals(emptyList(), problems(start + "G1 X20 Y20 Z0.2\nG1 X30 Y20 E1\n"))
         // G92 names the height the next G380 has to be above; in a block that may be skipped, none is known.
         val low = begun + "G1 X80 Y20 Z0.2\nG1 X90 Y20 E2\n"
         fun refused(g: String) = problems(low + g).any { "G380 drives the nozzle down to the bed" in it }
