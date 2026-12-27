@@ -201,8 +201,8 @@ object StudioSession {
      * nothing any more would look like a Cancel that was ignored. Waits until that has been drawn, but not for long: an
      * app in the background draws nothing. Up to the end of this, Cancel still counts.
      */
-    private suspend fun lastCall() {
-        if (cardShows) {
+    private suspend fun lastCall(somethingToAdd: Boolean) {
+        if (cardShows && somethingToAdd) {
             val drawn = CompletableDeferred<Unit>().also { cardDrawn = it }
             adding = true
             withTimeoutOrNull(CARD_DRAWN_WITHIN) { drawn.await() }
@@ -246,7 +246,7 @@ object StudioSession {
                     failed += openFailure(name, e)
                 }
             }
-            lastCall()
+            lastCall(read.isNotEmpty())
             // From here to the end nothing waits, so no Cancel comes in between. What is in the editor is let go of here.
             if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }); read.clear() }
             while (read.isNotEmpty()) {

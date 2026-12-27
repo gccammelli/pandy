@@ -524,8 +524,6 @@ class OpeningTest {
         }
     }
 
-    private fun idleMain() = org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
-
     /** An opening that takes long enough for the card, read to the end; the clock then stands still. */
     private fun readWithTheCard(): Unit = with(compose) {
         runOnIdle { offer("big.stl") }

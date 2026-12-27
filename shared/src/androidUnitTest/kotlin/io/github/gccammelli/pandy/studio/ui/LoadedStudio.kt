@@ -35,7 +35,13 @@ internal fun loadedStudio(host: Platform, printer: String? = null): Studio {
 }
 
 /**
+ * Runs what waits for the main thread, and then lets Compose see the state it changed. In the app a dispatcher passes such
+ * changes on; Robolectric's reset between two tests can throw its message away, and then it never runs again.
+ */
+internal fun idleMain() { shadowOf(Looper.getMainLooper()).idle(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+
+/**
  * Waits for [condition] while work that comes back to the main thread from another one gets to run there: Compose's own
  * wait only moves its clock.
  */
-internal fun ComposeTestRule.waitForMain(condition: () -> Boolean) = waitUntil(5000) { shadowOf(Looper.getMainLooper()).idle(); condition() }
+internal fun ComposeTestRule.waitForMain(condition: () -> Boolean) = waitUntil(5000) { idleMain(); condition() }

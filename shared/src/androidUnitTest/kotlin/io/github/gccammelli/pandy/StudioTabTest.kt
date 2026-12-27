@@ -188,7 +188,7 @@ class StudioTabTest {
             compose.mainClock.advanceTimeBy(1000)
             assertTrue(shown("Opening") && shown("bad.stl"), "$screen"); assertFalse(shown(text), "$screen can still be used")
             reads.remove().run()
-            compose.waitUntil(5000) { org.robolectric.shadows.ShadowLooper.idleMainLooper(); StudioSession.opening == null }
+            compose.waitUntil(5000) { io.github.gccammelli.pandy.studio.ui.idleMain(); StudioSession.opening == null }
             compose.mainClock.advanceTimeBy(1000)
             assertTrue(shown(text), "$screen"); assertFalse(shown("Opening"), "$screen")
         }
