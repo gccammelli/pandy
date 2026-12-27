@@ -440,4 +440,68 @@ class OpeningTest {
         gate.step(); compose.waitForMain { names() == listOf("old", "other") }
         compose.runOnIdle { assertTrue(StudioSession.asking != null) }
     }
+
+    /** A file that can't be read ends with its own error, also when Cancel came first: the good one before it must not go in then. */
+    @Test fun cancelWinsOverAFileThatFailsAtTheSameMoment() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        picked = listOf("good.stl" to cube, "bad.stl" to byteArrayOf(1, 2, 3))
+        for (cancel in listOf(true, false)) {
+            compose.runOnIdle { mainScope().launch { openProject(host, studio, nav) } }
+            gate.step(); compose.waitForMain { StudioSession.opening == "bad.stl" }
+            gate.step(); if (cancel) StudioSession.cancelOpening() // the error is on its way to the main thread
+            compose.waitForMain { StudioSession.opening == null }
+            compose.runOnIdle {
+                assertEquals(listOf(if (cancel) "old" else "good"), names())
+                if (cancel) assertNull(StudioSession.notice) else assertTrue(StudioSession.notice!!.startsWith("Couldn't open bad.stl"))
+            }
+        }
+    }
+
+    @Test fun cancelWinsOverARecentCopyThatFailsAtTheSameMoment() {
+        val phone = object : Platform by host { override fun readFile(id: String) = if (id == "index.json") null else error("EIO") }
+        compose.runOnIdle { StudioSession.recents = Recents(phone, gate) }
+        for (cancel in listOf(true, false)) {
+            compose.runOnIdle { mainScope().launch { openRecent(studio, nav, RecentFile("1-a", "a.stl", 1, 3)) } }
+            gate.step(); if (cancel) StudioSession.cancelOpening()
+            compose.waitForMain { StudioSession.opening == null }
+            compose.runOnIdle { if (cancel) assertNull(StudioSession.notice) else assertEquals("Couldn't open a.stl: EIO", StudioSession.notice) }
+        }
+    }
+
+    /** One answer goes for all files that waited for it, so Cancel during any of them leaves the project. */
+    @Test fun filesThatWaitForTheSameAnswerGoInTogether() {
+        studio.addSample("old", Shapes.box(10f, 10f, 10f))
+        for (cancel in listOf(true, false)) {
+            compose.runOnIdle { offer("one.stl"); offer("two.stl"); assertEquals(listOf("one.stl", "two.stl"), StudioSession.asking!!.files.map { it.first }); StudioSession.answer(true) }
+            gate.step(); compose.waitForMain { StudioSession.opening == "two.stl" }
+            compose.runOnIdle { assertEquals(listOf("old"), names()); if (cancel) StudioSession.cancelOpening() }
+            gate.step(); compose.waitForMain { StudioSession.opening == null }
+            compose.runOnIdle { assertEquals(if (cancel) listOf("old") else listOf("one", "two"), names()); assertEquals(if (cancel) StudioScreen.Home else StudioScreen.Plate, nav.current) }
+        }
+    }
+
+    /** Agreeing to replace a project, or opening a file with none, says nothing about a model that comes in while the file is read. */
+    @Test fun aModelThatCameMeanwhileIsNotReplacedUnasked() {
+        val phone = object : Platform by host { override suspend fun pickModels() = picked; override fun readFile(id: String) = if (id == "index.json") null else cube }
+        picked = listOf("big.stl" to cube)
+        val box = Shapes.box(10f, 10f, 10f)
+        val ways = listOf<Pair<Int, suspend () -> Unit>>(1 to { openProject(phone, studio, nav) }, 2 to { openRecent(studio, nav, RecentFile("1-a", "big.stl", 1, 3)) }, 1 to { offer("big.stl"); StudioSession.answer(true) })
+        for ((reads, way) in ways) for (before in listOf(emptyList(), listOf("old"))) {
+            if (before.isEmpty() && way === ways.last().second) continue // nothing to ask about then
+            compose.runOnIdle {
+                studio.scene.replacePlates(listOf(io.github.gccammelli.pandy.studio.studio.ScenePlate())); before.forEach { studio.addSample(it, box) }; nav.stack.clear(); nav.stack += StudioScreen.Home
+                StudioSession.recents = Recents(phone, gate); mainScope().launch { way() }
+            }
+            repeat(reads - 1) { gate.step(); compose.waitForMain { gate.waits() } }
+            compose.runOnIdle { studio.addSample("sample", box) }
+            gate.step(); compose.waitForMain { StudioSession.opening == null }
+            compose.runOnIdle {
+                assertEquals(before + "sample", names()); assertEquals(StudioScreen.Home, nav.current)
+                assertEquals(listOf("big.stl"), StudioSession.asking?.files?.map { it.first })
+                StudioSession.answer(true) // now they know
+            }
+            gate.step(); compose.waitForMain { names() == listOf("big") }
+            gate.step(); compose.waitForIdle() // its copy
+        }
+    }
 }

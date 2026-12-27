@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -83,10 +84,8 @@ internal fun SlicerWarnings(warnings: List<String>) {
 object StudioSession {
     val nav = StudioNav()
     var studio by mutableStateOf<Studio?>(null); private set
-    /** Models another app handed to Pandy, waiting for the slicer's profiles (or the slicer itself). */
-    val pending = mutableStateListOf<Pair<String, ByteArray>>()
-    /** The plate to open a pending project on, by file name (plate 1 otherwise). */
-    private val pendingPlates = mutableMapOf<String, Int>()
+    /** Models another app handed to Pandy (name, content, the plate to edit of a project), waiting for the slicer's profiles (or the slicer itself). */
+    val pending = mutableStateListOf<Triple<String, ByteArray, Int>>()
     /** The sliced plate the print sheet is showing. */
     var print by mutableStateOf<StudioPrint?>(null)
     /** A newer slicer plugin than the installed one, found when Studio opened ([checkPluginUpdate]). */
@@ -136,8 +135,7 @@ object StudioSession {
             debugDownload.value = WebDownload(null, name, null, bytes, printSheet = true)
         } else {
             Nav.tab = STUDIO_TAB
-            pending += name to bytes
-            if (plate != 1) pendingPlates[name] = plate else pendingPlates.remove(name)
+            pending += Triple(name, bytes, plate)
         }
         return true
     }
@@ -150,28 +148,27 @@ object StudioSession {
         if (opening != null) return
         val s = studio?.takeIf { it.library != null } ?: return
         if (pending.isEmpty()) return
-        val files = pending.map { (name, bytes) -> Triple(name, bytes, pendingPlates.remove(name) ?: 1) }; pending.clear()
+        val files = pending.toList(); pending.clear()
         offer(s, nav, files)
     }
 
-    /**
-     * What to do with models opened while the editor already holds some: null when there is nothing to ask. Called with
-     * true they take the place of what is in the editor, with false they join the plate being edited.
-     */
-    var asking by mutableStateOf<(suspend (replace: Boolean) -> Unit)?>(null); private set
+    /** Files that wait for the user to say what they do to the project that is open. */
+    class Question(val studio: Studio, val nav: StudioNav, val files: List<Triple<String, ByteArray, Int>>)
+
+    /** Files opened while the editor already holds some: null when there is nothing to ask. Answered with [answer]. */
+    var asking by mutableStateOf<Question?>(null); private set
+
+    /** Asks about [files], together with those already asked about: one answer goes for all of them. */
+    private fun ask(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) { asking = Question(s, nav, asking?.files.orEmpty() + files) }
 
     /**
-     * Opens something in the editor through [put] (true when it opened anything), then shows the plate. An empty editor
-     * just takes it; one with models in it asks first whether they are replaced or joined ([asking]), as opening is not
-     * adding. Models opened while a question waits go with its answer.
+     * Opens files that arrived from outside the tab, where nothing says whether they are a new project or join this one,
+     * then shows the plate. An empty editor just takes them; one with models in it asks first whether they are replaced
+     * or joined ([asking]), as opening is not adding. Files that arrive while a question waits go with its answer.
      */
-    fun offer(s: Studio, nav: StudioNav, put: suspend (replace: Boolean) -> Boolean) {
-        val open: suspend (Boolean) -> Unit = { replace -> if (put(replace)) showPlate(nav) }
-        val before = asking
-        val both: suspend (Boolean) -> Unit = { replace -> before?.invoke(replace); open(false) }
-        if (before != null) asking = both
-        else if (s.scene.allObjects.isNotEmpty()) asking = open
-        else startOpening { open(false) }
+    fun offer(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) {
+        if (asking != null || s.scene.allObjects.isNotEmpty()) ask(s, nav, files)
+        else startOpening { if (put(s, nav, files, null)) showPlate(nav) }
     }
 
     /** Runs [work], which opens files, after what is being opened already. It starts at once when nothing is. */
@@ -188,23 +185,30 @@ object StudioSession {
      * Stops opening files: the one being read and those after it change nothing, and those from other apps that wait for
      * it ([pending]) are dropped, so none opens by itself afterwards. A file that arrives later opens as usual.
      */
-    fun cancelOpening() { pending.clear(); pendingPlates.clear(); openings.coroutineContext.cancelChildren() }
+    fun cancelOpening() { pending.clear(); openings.coroutineContext.cancelChildren() }
 
     /** The plate, with the tab's first screen behind it, wherever in the tab the user was. */
     fun showPlate(nav: StudioNav) {
         if (nav.current != StudioScreen.Plate) { nav.stack.clear(); nav.stack += listOf(StudioScreen.Home, StudioScreen.Plate) }
     }
 
+    /** The models in the editor: what the user agrees to give up by opening another project now ([put]). */
+    internal fun models(s: Studio): Set<Long> = s.scene.allObjects.mapTo(HashSet()) { it.id }
+
     /**
-     * Puts files (name, content, the plate to edit of a project) in the editor: as a new project with [replace], where
-     * the first file that opens takes the place of what was there and the others join it, else added to the project
-     * that is open. All are read first, off the main thread ([opening] says which), and then go in the editor together:
-     * cancelled before that, nothing has changed. One that can't be opened is reported and left out; true when any
-     * opened. Call it through [open] or [offer], so files open one at a time.
+     * Puts files (name, content, the plate to edit of a project) in the editor. Without [giveUp] they are added to the
+     * project that is open; with it they are a new project: the first file that opens takes the place of the models
+     * [giveUp] names, and the others join it. Is there another model by then, a sample or a file that came meanwhile,
+     * nobody agreed to lose that one, and the user is asked instead.
+     *
+     * All are read first, off the main thread ([opening] says which), and then go in the editor together: cancelled
+     * before that, nothing has changed. One that can't be opened is reported and left out; true when any opened. Call it
+     * through [open] or [offer], so files open one at a time.
      */
-    internal suspend fun put(s: Studio, files: List<Triple<String, ByteArray, Int>>, replace: Boolean): Boolean {
+    internal suspend fun put(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, giveUp: Set<Long>?): Boolean {
         val read = ArrayDeque<Pair<Triple<String, ByteArray, Int>, ModelFile>>()
         val opened = mutableListOf<Triple<String, ByteArray, Int>>()
+        var failed: String? = null
         try {
             files.forEach { file ->
                 val (name, bytes) = file
@@ -214,14 +218,18 @@ object StudioSession {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) { // also running out of memory, which only says that this file is too big
-                    notice = openFailure(name, e)
+                    failed = openFailure(name, e)
                 }
             }
+            // A file that fails after Cancel says so with its own error: without this, those before it would still go in.
+            currentCoroutineContext().ensureActive()
             // From here to the end nothing waits, so no Cancel comes in between. What is in the editor is let go of here.
+            if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }); read.clear() }
             while (read.isNotEmpty()) {
                 val (file, content) = read.removeFirst()
-                try { s.addFile(content, file.third, replace && opened.isEmpty()); opened += file } catch (e: Throwable) { notice = openFailure(file.first, e) }
+                try { s.addFile(content, file.third, giveUp != null && opened.isEmpty()); opened += file } catch (e: Throwable) { failed = openFailure(file.first, e) }
             }
+            failed?.let { notice = it }
         } finally {
             opening = null
         }
@@ -238,16 +246,19 @@ object StudioSession {
         copies.launch(start = CoroutineStart.UNDISPATCHED) { runCatching { list.remember(name, bytes) } }
     }
 
-    /** Offers files that arrived from outside the tab, where nothing says whether they are a new project or join this one. */
-    fun offer(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) = offer(s, nav) { replace -> put(s, files, replace) }
-
-    /** The user's answer to [asking]; null leaves the editor as it was and drops what was being opened. */
-    fun answer(replace: Boolean?) { val put = asking; asking = null; if (replace != null && put != null) startOpening { put(replace) } }
+    /** The user's answer to [asking]: the files replace the project, or join it; null leaves it as it was and drops them. */
+    fun answer(replace: Boolean?) {
+        val q = asking ?: return
+        asking = null
+        if (replace == null) return
+        val giveUp = if (replace) models(q.studio) else null
+        startOpening { if (put(q.studio, q.nav, q.files, giveUp)) showPlate(q.nav) }
+    }
 
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); pendingPlates.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**
@@ -258,7 +269,7 @@ suspend fun pickModels(platform: Platform, studio: Studio, opened: () -> Unit = 
     val files = picked(platform) ?: return false
     if (files.isEmpty()) return false
     StudioSession.notice = null
-    return StudioSession.open { StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = false).also { if (it) opened() } }
+    return StudioSession.open { StudioSession.put(studio, StudioSession.nav, files.map { (name, bytes) -> Triple(name, bytes, 1) }, null).also { if (it) opened() } }
 }
 
 /**
@@ -266,15 +277,16 @@ suspend fun pickModels(platform: Platform, studio: Studio, opened: () -> Unit = 
  * has opened (a closed picker or an unreadable file leaves it as it was). The plate is shown.
  */
 suspend fun openProject(platform: Platform, studio: Studio, nav: StudioNav) {
+    val giveUp = StudioSession.models(studio) // what is open now, before the picker: that is what the user agreed to
     val files = picked(platform) ?: return
     if (files.isEmpty()) return
     StudioSession.notice = null
-    StudioSession.open { replaceProject(studio, nav, files) }
+    StudioSession.open { replaceProject(studio, nav, files, giveUp) }
 }
 
-/** Puts [files] in place of the project and shows the plate, once one has opened. */
-private suspend fun replaceProject(studio: Studio, nav: StudioNav, files: List<Pair<String, ByteArray>>) {
-    if (!StudioSession.put(studio, files.map { (name, bytes) -> Triple(name, bytes, 1) }, replace = true)) return
+/** Puts [files] in place of the project (its models: [giveUp]) and shows the plate, once one has opened. */
+private suspend fun replaceProject(studio: Studio, nav: StudioNav, files: List<Pair<String, ByteArray>>, giveUp: Set<Long>) {
+    if (!StudioSession.put(studio, nav, files.map { (name, bytes) -> Triple(name, bytes, 1) }, giveUp)) return
     StudioSession.answer(null) // a question still waiting was about the project this one replaced
     StudioSession.showPlate(nav)
 }
@@ -296,18 +308,20 @@ private suspend fun picked(platform: Platform): List<Pair<String, ByteArray>>? =
  * Opens a recently opened file again as the project (replacing what is open). A copy that is gone is said so and leaves
  * the list; one that can't be read now stays in it.
  */
-suspend fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) = StudioSession.open {
-    StudioSession.opening(file.name) {
+suspend fun openRecent(studio: Studio, nav: StudioNav, file: RecentFile) {
+    val giveUp = StudioSession.models(studio)
+    StudioSession.open { StudioSession.opening(file.name) {
         val bytes = try {
             StudioSession.recents?.read(file)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive() // cancelled meanwhile: nobody waits for this error
             StudioSession.notice = openFailure(file.name, e); return@opening
         }
         if (bytes == null) StudioSession.notice = "${file.name} is no longer kept on this phone. Open it from its file again."
-        else { StudioSession.notice = null; replaceProject(studio, nav, listOf(file.name to bytes)) }
-    }
+        else { StudioSession.notice = null; replaceProject(studio, nav, listOf(file.name to bytes), giveUp) }
+    } }
 }
 
 /** Lets the user pick models and adds them to the open project, then shows the plate they went on. */

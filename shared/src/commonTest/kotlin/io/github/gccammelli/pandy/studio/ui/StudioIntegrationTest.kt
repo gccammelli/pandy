@@ -204,6 +204,10 @@ class StudioIntegrationTest {
         StudioSession.open("project.3mf", project, project = false, plate = 2); StudioSession.takePending(); StudioSession.answer(false) // added: its plates follow, on its plate 2
         assertEquals(listOf(listOf("one"), listOf("two", "cube"), listOf("one"), listOf("two")), s.scene.plates.map { p -> p.objects.map { it.name } })
         assertEquals(3, s.scene.current)
+        // Two waiting files with the same name each keep their own plate.
+        StudioSession.open("project.3mf", project, project = false, plate = 1); StudioSession.open("project.3mf", project, project = false, plate = 2)
+        StudioSession.takePending(); StudioSession.answer(true)
+        assertEquals(4, s.scene.plates.size); assertEquals(3, s.scene.current)
     }
 
     @Test fun openingAModelOverAnotherAsksAndReplacesIt() {
@@ -240,8 +244,8 @@ class StudioIntegrationTest {
         assertEquals(listOf("third", "fourth"), s.scene.allObjects.map { it.name })
         assertEquals(listOf(StudioScreen.Home, StudioScreen.Plate), StudioSession.nav.stack.toList())
 
-        // A sample is opened the same way.
-        StudioSession.offer(s, StudioSession.nav) { replace -> s.addSample("Cube", Shapes.box(10f, 10f, 10f), replace); true }
+        // Files offered directly are asked about the same way.
+        StudioSession.offer(s, StudioSession.nav, listOf(Triple("Cube.stl", stl, 1)))
         assertEquals(2, s.scene.allObjects.size)
         StudioSession.answer(true)
         assertEquals(listOf("Cube"), s.scene.allObjects.map { it.name })
