@@ -259,6 +259,21 @@ class SequenceGcodeTest {
         assertEquals(emptyList(), problems(print + "M622 J1\nG1 Z25\nM622 J1\nG1 Z50\nM623\nM623\nG1 X20 Y20\n"))
     }
 
+    @Test fun theH2DsSmoothTimelapseIsReadAtItsLowestHeight() {
+        // Bambu Studio 02.09.02.65's block for the H2D, from a sliced plate, with the heights it writes: 0.2 and 2.8 mm above the hop.
+        fun lapse(photo: String, up: String, m9711: Boolean = true) = "M622.1 S1\nM1002 judge_flag timelapse_record_flag\nM622 J1\n        M993 A2 B2 C2\n" +
+            "        M993 A0 B0 C0\n        M622.1 S0\n        M1002 set_flag smooth_safe_pos_suppoprt_flag=1\n        M1002 judge_flag smooth_safe_pos_suppoprt_flag\n" +
+            "        M622 J0\n                    M83\n                    G1 Z$photo F1200\n                    M400\n" +
+            (if (m9711) "                    M9711 M1 E1 Z$photo S11 C10 O0 T3000\n" else "") +
+            "                    G90\n                    G1 Z$up F1200\n                    G1 Y295 F30000\n                    G1 Y265 F18000\n                    M83\n        M623\n" +
+            "        M622 J1\n                M9711 M1 E1 U177 V238 Z$photo S11 C10 O0 T3000\n        M623\n        M993 A3 B3 C3\nM623\n"
+        val print = finished("Bambu Lab H2D") + "M83\n"
+        assertEquals(emptyList(), problems(print + lapse("20.6", "23.2") + "G1 Z20.4\nG1 X20 Y20\n"))
+        // Beside the print, 2 mm below its top: if the first inner block is skipped, the second starts down there.
+        val p = problems(print + "G1 X150 Y150\nG1 Z18\n" + lapse("18.2", "20.8", m9711 = false))
+        assertTrue(p.single().contains("M9711 may move the toolhead and starts with the nozzle at Z 18 mm"), "$p")
+    }
+
     @Test fun modesLeftUnsureByTheStartSequenceAreNoticed() {
         val print = finished("Bambu Lab X1 Carbon")
         fun start(g: String) = print.replace("; CHANGE_LAYER\n", "$g\n; CHANGE_LAYER\n").replace("G1 X20.5 Y20 E0.1\n", "G1 X20.5 Y20 E0.1\nG17\nG2 X20 Y20 I-0.25 J0 E0.1\n")
