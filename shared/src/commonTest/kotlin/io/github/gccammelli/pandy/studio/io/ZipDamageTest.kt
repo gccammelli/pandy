@@ -53,5 +53,56 @@ class ZipDamageTest {
 
     @Test fun anArchiveKnowsItsEntriesSizes() { val archive = Zip.open(file); assertEquals(listOf(3L, 5L, 0L), archive.names.map(archive::size)) }
 
+    /** An archive whose entry names are these bytes, holding their number each. [marked]: which are marked as UTF-8. */
+    private fun named(vararg names: ByteArray, marked: (Int) -> Boolean = { false }): ByteArray {
+        // Written under placeholders of the same length, which are then overwritten in both headers.
+        val zip = zipStored(names.mapIndexed { n, name -> "$n".padEnd(name.size, '#') to "$n".encodeToByteArray() })
+        var local = 0; var central = 0
+        for (i in 0..zip.size - 30) if (zip[i] == 'P'.code.toByte() && zip[i + 1] == 'K'.code.toByte()) {
+            val (n, header, flags) = when (zip[i + 2].toInt()) { 3 -> Triple(local++, 30, 6); 1 -> Triple(central++, 46, 8); else -> continue }
+            names[n].copyInto(zip, i + header); zip[i + flags + 1] = if (marked(n)) 8 else 0
+        }
+        return zip
+    }
+    private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
+
+    @Test fun namesFromOlderWindowsProgramsStayApartAndReadable() {
+        val archive = Zip.open(named(bytes(0x81, 0x2E, 0x61), bytes(0x84, 0x2E, 0x61), "b.a".encodeToByteArray())) // u and a with two dots, in code page 437
+        assertEquals(listOf("\u00FC.a", "\u00E4.a", "b.a"), archive.names.toList())
+        assertEquals(listOf("0", "1", "2"), archive.names.map { archive.read(it)!!.decodeToString() })
+        val all = Zip.open(named(*Array(128) { bytes(0x80 + it, 0xFF, 0x2E, 0x61) }))
+        assertEquals(128, all.names.size); assertTrue(all.names.none { '\uFFFD' in it })
+    }
+
+    @Test fun utf8NamesAreReadAsSuchMarkedOrNot() {
+        val name = "\u00FC\u4E2D.a"; val raw = name.encodeToByteArray()
+        assertEquals(setOf(name), Zip.open(named(raw)).names); assertEquals(setOf(name), Zip.open(named(raw) { true }).names)
+        // The mark counts beside names that aren't UTF-8, and names with a false mark are still told apart.
+        assertEquals(listOf(name, "\u00FC"), Zip.open(named(raw, bytes(0x81)) { it == 0 }).names.toList())
+        assertEquals(listOf("\u00FC", "\u00E4"), Zip.open(named(bytes(0x81), bytes(0x84)) { true }).names.toList())
+        // The same letter from both kinds of name: two files, so the second gets a number.
+        val both = Zip.open(named("d/\u00FC.a".encodeToByteArray(), "d/".encodeToByteArray() + bytes(0x81, 0x2E, 0x61)) { it == 0 })
+        assertEquals(listOf("d/\u00FC.a", "d/\u00FC (2).a"), both.names.toList())
+        assertEquals("1", both.read("d/\u00FC (2).a")!!.decodeToString())
+    }
+
+    @Test fun theSameBytesTwiceAreStillRefused() {
+        for (raw in listOf(bytes(0x81), "3D/3dmodel.model".encodeToByteArray())) assertTrue("appears twice" in msg(named(raw, raw)))
+    }
+
+    @Test fun tooManyEntriesAreRefusedBeforeTheyAreGoneThrough() {
+        var steps = 0
+        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(file, { steps++ }, 2) }.message); assertEquals(0, steps)
+        assertEquals(3, Zip.open(file, { steps++ }, 3).names.size); assertEquals(3, steps)
+        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(zip64("a" to "1", "b" to "2"), maxEntries = 1) }.message)
+    }
+
+    @Test fun goingThroughTheDirectoryCanBeStopped() { assertFailsWith<IllegalStateException> { Zip.open(file, { error("closed") }) } }
+
+    @Test fun aChineseWindowsArchiveKeepsItsFilesApart() {
+        val archive = Zip.open(named(bytes(0xD7, 0xF3, 0x2E, 0x61), bytes(0xD3, 0xD2, 0x2E, 0x61), "b.a".encodeToByteArray())) // left and right, in GBK
+        assertEquals(3, archive.names.size); assertEquals(listOf("0", "1", "2"), archive.names.map { archive.read(it)!!.decodeToString() })
+    }
+
     @Test fun aNameThatDiffersBetweenTheHeadersIsRefused() = assertTrue("X.txt is damaged" in msg(changed(listOf(places("a.txt").last()), 'X')))
 }

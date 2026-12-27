@@ -121,6 +121,7 @@ class ZipEdgeTest {
         assertEquals(0, Zip.read(byteArrayOf(0x50, 0x4b, 0x03, 0x04)).size)
         assertEquals(setOf("folder/", "folder/a.txt"), Zip.names(cut(Zip.write(listOf("folder/" to ByteArray(0), "folder/a.txt" to byteArrayOf(1))))))
         val many = Zip.write((0..0xffff).map { "$it" to byteArrayOf(it.toByte()) })
+        for (file in listOf(many, cut(many))) assertEquals(TOO_MANY, msg { Zip.open(file, maxEntries = 5000) })
         for (file in listOf(many, cut(many))) { val open = Zip.open(file); assertEquals(0x10000, open.names.size); assertContentEquals(byteArrayOf(-1), open.read("65535")); assertEquals(null, open.read("65536")) }
     }
 

@@ -18,33 +18,38 @@ actual object Zip {
 
     /** What a 32-bit field says when its number is in the ZIP64 fields. */
     private const val FULL = 0xffffffffL
-    private const val ENCRYPTED = -1
+    /** The flag of an entry whose name is UTF-8. */
+    private const val UTF8 = 0x800
 
     private fun bad(why: String): Nothing = throw IllegalArgumentException("Malformed ZIP archive: $why")
 
     actual fun read(bytes: ByteArray, wanted: (String) -> Boolean): Map<String, ByteArray> = open(bytes).read(wanted)
 
     /** An entry as the directory lists it: its [packed] bytes from [start] on. */
-    private class Listed(val method: Int, val crc: Long, val start: Int, val packed: Int, val size: Long)
+    private class Listed(val method: Int, val crc: Long, val start: Int, val packed: Int, val size: Long, val obstacle: ZipObstacle?)
 
     private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
         override val names get() = listed.keys
         override fun size(name: String) = listed.getValue(name).size
+        override fun obstacle(name: String) = listed.getValue(name).obstacle
         override fun read(name: String) = listed[name]?.let { e ->
+            if (e.obstacle != null) bad("$name can't be unpacked (${e.obstacle})")
             val raw = bytes.copyOfRange(e.start, e.start + e.packed)
             val data = when (e.method) {
                 0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
-                8 -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
-                ENCRYPTED -> bad("$name is encrypted")
-                else -> bad("unsupported compression")
+                else -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
             }
             if (crc32(data).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
             data
         }
     }
 
-    /** Goes through the central directory: stored and deflated entries, with ZIP64 fields where the usual ones are full (desktop slicers write them even in small projects). */
-    actual fun open(bytes: ByteArray, onStep: () -> Unit): ZipArchive {
+    /**
+     * Goes through the central directory: stored and deflated entries, with ZIP64 fields where the usual ones are full (desktop slicers write them even in small projects).
+     * Unlike Android's reader this one needs a sound directory: it refuses an archive without one, one with an end record inside its
+     * comment, and one that gives a wrong count or place for its entries.
+     */
+    actual fun open(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): ZipArchive {
         var e = bytes.size - 22
         while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
         if (e < 0) bad("missing ZIP signature")
@@ -53,13 +58,14 @@ actual object Zip {
         val long = if (e >= 20 && bytes.u32(e - 20) == 0x07064b50L) bytes.u64(e - 12) else -1
         if (long in 0..e - 76L && bytes.u32(long.toInt()) == 0x06064b50L) { count = bytes.u64(long.toInt() + 32); directory = bytes.u64(long.toInt() + 48) }
         if (directory !in 0..bytes.size.toLong() || count !in 0..(bytes.size - directory) / 46) bad("directory out of range")
+        require(count <= maxEntries) { TOO_MANY }
         var i = directory.toInt()
-        val listed = LinkedHashMap<String, Listed>()
+        val entries = ArrayList<Listed>(); val names = ArrayList<Pair<ByteArray, Boolean>>()
         var total = 0L
         repeat(count.toInt()) {
             onStep()
             if (i + 46 > bytes.size || bytes.u32(i) != 0x02014b50L) bad("broken directory")
-            val method = if (bytes.u16(i + 8) and 1 != 0) ENCRYPTED else bytes.u16(i + 10); val crc = bytes.u32(i + 16); var comp = bytes.u32(i + 20); var size = bytes.u32(i + 24)
+            val method = bytes.u16(i + 10); val crc = bytes.u32(i + 16); var comp = bytes.u32(i + 20); var size = bytes.u32(i + 24)
             val n = bytes.u16(i + 28); val x = bytes.u16(i + 30); val c = bytes.u16(i + 32); var local = bytes.u32(i + 42)
             if (i + 46L + n + x + c > bytes.size) bad("broken directory")
             if (size == FULL || comp == FULL || local == FULL) {
@@ -85,10 +91,12 @@ actual object Zip {
             if (start + comp > bytes.size) bad("entry out of range")
             // Both headers name the entry; a difference means that one of them is damaged.
             if (bytes.u16(l + 26) != n || (0 until n).any { bytes[l + 30 + it] != bytes[i + 46 + it] }) bad("$name is damaged")
+            entries += Listed(method, crc, start.toInt(), comp.toInt(), size, obstacle(bytes.u16(i + 8), method))
+            names += bytes.copyOfRange(i + 46, i + 46 + n) to (bytes.u16(i + 8) and UTF8 != 0)
             i += 46 + n + x + c
-            if (name in listed) bad("$name appears twice")
-            listed[name] = Listed(method, crc, start.toInt(), comp.toInt(), size)
         }
+        val listed = LinkedHashMap<String, Listed>()
+        entryNames(names).forEachIndexed { at, name -> if (listed.put(name, entries[at]) != null) bad("$name appears twice") }
         return Archive(bytes, listed)
     }
 

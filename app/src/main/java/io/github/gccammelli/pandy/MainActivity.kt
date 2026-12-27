@@ -88,7 +88,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
             val session = io.github.gccammelli.pandy.studio.ui.StudioSession
             // Reading and unpacking happen off the main thread; OutOfMemoryError included: the file comes from another app.
             runCatching { withContext(Dispatchers.IO) { readModel(uri).let { (name, bytes) -> Triple(name, bytes, session.isProject(name, bytes)) } } }
-                .onSuccess { (name, bytes, project) -> if (!session.open(name, bytes, project)) toast("Pandy opens STL and 3MF files.") }
+                .onSuccess { (name, bytes, project) -> if (!session.open(name, bytes, project, refused = ::toast)) toast("Pandy opens STL and 3MF files.") }
                 .onFailure { toast(sharedFailure(it)) }
         }
     }

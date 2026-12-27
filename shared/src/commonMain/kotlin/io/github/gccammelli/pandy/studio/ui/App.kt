@@ -134,15 +134,16 @@ object StudioSession {
     /**
      * A file opened with Pandy. A model goes to Studio's plate; a 3MF project (plates, profiles: what the editor can't
      * keep) goes to the print sheet MakerWorld models use, unless [project] is false: the print sheet's "Open in Studio"
-     * opens all its plates in the editor, on plate [plate]. False for anything else.
+     * opens all its plates in the editor, on plate [plate]. An open print sheet keeps its model: it is shown, and [refused] gets
+     * the reason. False for anything else.
      */
-    fun open(name: String, bytes: ByteArray, project: Boolean = isProject(name, bytes), plate: Int = 1): Boolean {
+    fun open(name: String, bytes: ByteArray, project: Boolean = isProject(name, bytes), plate: Int = 1, refused: (String) -> Unit = {}): Boolean {
         val lower = name.lowercase()
         if (!lower.endsWith(".stl") && !lower.endsWith(".3mf")) return false
         Nav.stack.clear()
         if (project) {
             Nav.tab = 0
-            debugDownload.value = WebDownload(null, name, null, bytes, printSheet = true)
+            if (!openPrintSheet(WebDownload(null, name, null, bytes, printSheet = true))) refused(PRINT_SHEET_BUSY)
         } else {
             Nav.tab = STUDIO_TAB
             pending += Triple(name, bytes, plate)

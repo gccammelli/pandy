@@ -44,8 +44,49 @@ class ModelArchiveTest {
         val models = many(pack)
         assertEquals(listOf(" top.stl", " up.stl", "b Box.3mf", "b lid.stl", "c name.stl", "win dows.stl"), models.map { "${it.folder} ${it.name}" })
         assertEquals(stl.size.toLong(), models.first().size)
-        val lid = models.single { it.name == "lid.stl" }.unpack(pack)
+        val lid = models.single { it.name == "lid.stl" }.unpack()
         assertEquals("lid.stl", lid.name); assertContentEquals(stl, lid.bytes)
+    }
+
+    @Test fun openingAModelFromTheListCanBeStopped() {
+        val pack = zip("a.3mf" to threeMf, "b.stl" to stl); val a = many(pack).single { it.name == "a.3mf" }
+        assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { a.unpack { throw kotlin.coroutines.cancellation.CancellationException("closed") } }
+        val crowded = zipStored(List(MAX_ARCHIVE_ENTRIES + 1) { "$it" to ByteArray(0) })
+        assertTrue("too many files" in why(zip("a.3mf" to crowded)))
+    }
+
+    /** [files] of which those in [special] have [flags] and packing [method] in both headers. */
+    private fun special(special: Set<String>, flags: Int, method: Int, vararg files: Pair<String, ByteArray>) = zipStored(files.toList()).also { b ->
+        for (i in 0..b.size - 30) if (b[i] == 'P'.code.toByte() && b[i + 1] == 'K'.code.toByte() && b[i + 2].toInt() in setOf(1, 3)) {
+            val (at, name) = if (b[i + 2].toInt() == 1) i + 8 to i + 46 else i + 6 to i + 30
+            if (special.none { n -> name + n.length <= b.size && b.decodeToString(name, name + n.length) == n }) continue
+            b[at] = flags.toByte(); b[at + 2] = method.toByte()
+        }
+    }
+
+    @Test fun oneEntryThatCantBeUnpackedLeavesTheOthersUsable() {
+        for ((flags, method, reason) in listOf(Triple(1, 0, "password"), Triple(0, 12, "packed in a way"), Triple(0, 14, "packed in a way"), Triple(0, 9, "packed in a way"))) {
+            val text = special(setOf("read.txt"), flags, method, "read.txt" to stl, "a.stl" to stl)
+            assertContentEquals(stl, one("p.zip", text).bytes)
+            val models = many(special(setOf("b.stl"), flags, method, "a.stl" to stl, "b.stl" to stl, "c.3mf" to threeMf))
+            assertContentEquals(stl, models[0].unpack().bytes); assertContentEquals(threeMf, models[2].unpack().bytes)
+            val message = assertFailsWith<ApiException> { models[1].unpack() }.message.orEmpty()
+            assertTrue(reason in message && "b.stl" in message, message)
+            assertTrue(reason in why(special(setOf("a.stl"), flags, method, "a.stl" to stl)))
+        }
+    }
+
+    @Test fun a3mfWithPartsThatCantBeUnpackedSaysSoStraightAway() {
+        val locked = special(setOf("3D/3dmodel.model"), 1, 0, "[Content_Types].xml" to stl, "3D/3dmodel.model" to stl)
+        assertTrue("password" in why(locked, "project.3mf"))
+        assertTrue("password" in why(zip("project.3mf" to locked)))
+        assertTrue("packed in a way" in why(special(setOf("Metadata/x"), 0, 12, "3D/3dmodel.model" to stl, "Metadata/x" to stl), "project.3mf"))
+    }
+
+    @Test fun modelsThatWouldLookTheSameInTheListGetANumber() {
+        val models = many(zip("a/x.stl" to stl, "a/x\u202E.stl" to threeMf, "a\\x.stl" to stl, "b/x.stl" to stl))
+        assertEquals(listOf("a x (2).stl", "a x (3).stl", "a x.stl", "b x.stl"), models.map { "${it.folder} ${it.name}" })
+        assertContentEquals(threeMf, models[0].unpack().bytes)
     }
 
     @Test fun oddFolderPartsAreLeftOutOfWhatIsShown() {
@@ -75,7 +116,7 @@ class ModelArchiveTest {
         assertTrue("damaged" in why("PK and nothing else that makes sense, long enough to look for a directory".encodeToByteArray()))
         assertTrue("damaged" in why(patched(zip("a.stl" to stl), 1, 16, 4, 12345))) // a wrong checksum
         val locked = patched(patched(zip("a.stl" to stl, "b.stl" to stl), 1, 8, 1, 1), 3, 6, 1, 1)
-        val message = runCatching { many(locked).first().unpack(locked) }.exceptionOrNull()
+        val message = runCatching { many(locked).first().unpack() }.exceptionOrNull()
         assertTrue(message is ApiException && "password" in message.message.orEmpty(), "$message")
     }
 

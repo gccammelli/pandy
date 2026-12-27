@@ -200,13 +200,18 @@ fun SpoolDot(color: Color, size: Dp = 18.dp, bordered: Boolean = true) =
 /** Whether the screen is locked while something with a card of its own goes on: a [Sheet] is a window above it all, and closes to let that be seen. */
 val LocalScreenLocked = compositionLocalOf { false }
 
+/** Tells whether a [Sheet] is open: no longer from the moment it starts to close (Back, a swipe), a little before it is gone. */
+class SheetOpen { internal var ask: () -> Boolean = { true }; val now get() = ask() }
+
 /** Handy's bottom sheet: centred title, close X top right, content, then an optional green button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, open: SheetOpen? = null, content: @Composable ColumnScope.() -> Unit) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    open?.ask = { state.targetValue != androidx.compose.material3.SheetValue.Hidden }
     val screenLocked = LocalScreenLocked.current
     LaunchedEffect(screenLocked) { if (screenLocked) onDismiss() }
-    ModalBottomSheet(onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = C.Card,
+    ModalBottomSheet(onDismiss, sheetState = state, containerColor = C.Card,
         dragHandle = null, shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp)) {
             Box(Modifier.fillMaxWidth().height(64.dp)) {

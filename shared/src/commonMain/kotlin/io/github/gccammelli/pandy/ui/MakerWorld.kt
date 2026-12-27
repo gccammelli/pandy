@@ -139,14 +139,19 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     Box(modifier) {
         WebPage(site.home, Modifier.fillMaxSize(), onDownload = { d ->
             if (d.printSheet) {
-                if (printDownload == null) printDownload = d else platform.toast("Finish or close the current print first")
+                if (!openPrintSheet(d)) platform.toast(PRINT_SHEET_BUSY)
             } else if (fileDownload != null || choice != null) platform.toast("A download is already in progress")
-            else if (io.github.gccammelli.pandy.asksToPrint(site, d.url, d.name, printer)) choice = d
-            else fileDownload = d
+            else if (io.github.gccammelli.pandy.asksToPrint(site, d.url, d.name, printer)) {
+                // An open print sheet keeps its model: this one would replace it, even while it is being sliced.
+                if (printDownload == null) choice = d else platform.toast(PRINT_SHEET_BUSY)
+            } else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
         printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }) { sheetBack = it } }
     }
-    choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = { choice = null; printDownload = it }) }
+    choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
+        choice = null
+        if (!openPrintSheet(it)) platform.toast(PRINT_SHEET_BUSY)
+    }) }
     fileDownload?.let { d ->
         LaunchedEffect(d) {
             try {
@@ -181,6 +186,18 @@ private fun downloadMime(name: String) = when (name.substringBefore('?').substri
 
 /** The file handed to the print sheet (also set by debug builds' launcher, for testing without a MakerWorld sign-in). */
 val debugDownload = mutableStateOf<WebDownload?>(null)
+
+const val PRINT_SHEET_BUSY = "Finish or close the current print first"
+
+/**
+ * Opens the print sheet with [d]. False while one is open, which keeps its model: it may be slicing or starting that one, and would
+ * go on with it while showing the other.
+ */
+fun openPrintSheet(d: WebDownload): Boolean {
+    if (debugDownload.value != null) return false
+    debugDownload.value = d
+    return true
+}
 
 /** Steps of printing a model, shown on the sheet's button. */
 private enum class Step(val label: String) { Download("Downloading…"), Ready("Print"), Slicing("Slicing…"), Review("Waiting for you…"), Starting("Starting…") }
@@ -293,7 +310,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 buildPlate = buildPlateLabel(it.plates.first().bedType) ?: printerBed ?: "Textured PEI Plate"
             }
             step = Step.Ready
-        }.onFailure { failed = it.message ?: it.toString() }
+        }.onFailure { failed = if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(it)) io.github.gccammelli.pandy.OUT_OF_MEMORY else it.message ?: it.toString() }
     }
 
     // The 3D meshes are slow to read on big models, so they load only once the preview is opened.
@@ -559,7 +576,7 @@ internal fun PrepareHeader(title: String, back: (() -> Unit)?) = Box(Modifier.fi
 private fun ProfileView(project: Project, name: String, close: () -> Unit, next: () -> Unit) = Column(Modifier.fillMaxSize().background(C.Bg)) {
     PrepareHeader("Select a Print Profile", close)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp)) {
-        T(name, 22.sp, weight = FontWeight.Bold, modifier = Modifier.padding(4.dp, 12.dp, 4.dp, 12.dp))
+        T(name, 22.sp, weight = FontWeight.Bold, modifier = Modifier.padding(4.dp, 12.dp, 4.dp, 12.dp), maxLines = 3)
         Card(Modifier.padding(vertical = 6.dp), radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(18.dp), onClick = next) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(24.dp).clip(CircleShape).background(C.Accent)) { T("✓", 16.sp, C.OnAccent, FontWeight.Bold, align = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxSize()) }

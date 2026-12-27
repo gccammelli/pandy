@@ -109,6 +109,15 @@ class StudioIntegrationTest {
         assertEquals(2, Nav.tab)
     }
 
+    @Test fun aProjectFromAnotherAppNeverReplacesAnOpenPrintSheet() {
+        val said = mutableListOf<String>()
+        assertTrue(StudioSession.open("first.3mf", project3mf, refused = said::add)); assertTrue(said.isEmpty())
+        Nav.tab = 2
+        assertTrue(StudioSession.open("second.3mf", project3mf, refused = said::add))
+        assertEquals("first.3mf", debugDownload.value!!.name); assertEquals(0, Nav.tab) // the open sheet is shown
+        assertEquals(listOf("Finish or close the current print first"), said)
+    }
+
     @Test fun sharedFilesWithoutAUsableNameAreNamedByTheirContent() {
         assertEquals("Cube.STL", sharedModelName("Cube.STL", plain3mf))
         assertEquals("part.3mf", sharedModelName("part.3mf", stl))

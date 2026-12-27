@@ -41,11 +41,17 @@ internal fun canPrintFromPage(site: ModelSite, printer: PrinterAvailability) =
 
 /**
  * Whether Pandy asks to print or save a file that [site] handed over: one of the site's own that could be printed, with a printer set
- * up. A name that says nothing (".bin", or no ending) counts: the content decides once it is here.
+ * up. Only a known ending of something else rules that out ("Vase v1.2" has none): the content decides once it is here.
  */
 internal fun asksToPrint(site: ModelSite, url: String?, name: String, printer: PrinterAvailability) =
     site.asksToPrint && printer != PrinterAvailability.None && url != null && site.ownsFile(url) &&
-        ('.' !in name || name.substringAfterLast('.').lowercase() in setOf("stl", "3mf", "zip", "bin"))
+        name.substringAfterLast('.', "").lowercase() !in NOT_PRINTABLE
+
+/** Endings of files that Pandy can't print and can't find a model in. */
+private val NOT_PRINTABLE = setOf("rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "obj", "step", "stp", "iges", "igs", "ply", "amf", "fbx", "glb", "gltf", "dae", "3ds", "off",
+    "blend", "f3d", "f3z", "scad", "fcstd", "skp", "sldprt", "sldasm", "ipt", "dwg", "dxf", "svg", "ai", "eps", "gcode", "ctb", "lys", "png", "jpg", "jpeg", "gif", "webp",
+    "bmp", "tif", "tiff", "heic", "pdf", "txt", "md", "rtf", "doc", "docx", "xls", "xlsx", "csv", "html", "htm", "xml", "json", "js", "mp4", "mov", "avi", "mkv", "webm", "mp3",
+    "apk", "exe", "msi", "dmg", "bat", "sh")
 
 /**
  * Whether a print is sliced by the plugin on this phone: when it is installed, and also when there is no other slicer
