@@ -194,9 +194,9 @@ object SequenceGcode {
         private var lineNo = 0
         /** The height in this line, if it is a G380 in the P3C's own form ([AWAY]). */
         private var awayTo: Double? = null
-        /** After such a G380, which may stop early, until a move names a height: material laid there has no known top. */
+        /** After a G380, which may stop early, until a move names a height: material laid there has no known top. */
         private var heightLost = false
-        /** The highest the nozzle can be: [z] is the lowest. They differ after such a G380 and after blocks that may be skipped. */
+        /** The highest the nozzle can be: [z] is the lowest. They differ after a G380 and after blocks that may be skipped. */
         private var zHigh = Double.POSITIVE_INFINITY
 
         fun bucket(l: String) = buckets.getOrPut(l) { if (l != START) order.add(l); Bucket(l) }
@@ -307,12 +307,13 @@ object SequenceGcode {
                 cmd == "G92" -> {
                     if ((a.containsKey('X') || a.containsKey('Y') || a.containsKey('Z')) && printing && top > PURGE_HEIGHT)
                         report("g92", "", "G92 moves the coordinates after ${mm(top)} of print is on it; Pandy cannot follow the print there.")
-                    a['E']?.let { e = it; if (depth == 0) eKnown = true else blockE = true }; a['X']?.let { x = it; kx = true }; a['Y']?.let { y = it; ky = true }; a['Z']?.let { z = it; kz = true }
+                    a['E']?.let { e = it; if (depth == 0) eKnown = true else blockE = true }; a['X']?.let { x = it; kx = true }; a['Y']?.let { y = it; ky = true }; a['Z']?.let { z = it; kz = true; zHigh = if (depth == 0) it else Double.POSITIVE_INFINITY }
                 }
                 cmd == "M622" -> { if (depth++ == 0) { blockXY = false; blockZ = false; blockE = false; preZ = z; preModes = Triple(absolute, eAbsolute, xyPlane) } }
                 cmd == "M623" -> if (depth > 0 && --depth == 0) {
                     if (blockE) eKnown = false
-                    if (Triple(absolute, eAbsolute, xyPlane) != preModes && printing && top > LEVEL)
+                    // G90 or G91 counts from the first layer on: a height read in the wrong one stays wrong.
+                    if (printing && (absolute != preModes.first || top > LEVEL && Triple(absolute, eAbsolute, xyPlane) != preModes))
                         report("modes", "", "a block the printer may skip changes the coordinate modes, which Pandy then does not know.")
                     if (blockXY) { kx = false; ky = false }
                     if (blockZ) { z = min(z, preZ); kz = false }
@@ -327,6 +328,8 @@ object SequenceGcode {
                     // Any print at all (a first layer too); the start sequence's purge lines only where tall.
                     if (printing && buckets.values.any { it.maxTop > LEVEL && counts(it) }) report("bed", "", "${cmd} drives the nozzle down to the bed after ${mm(top)} of print is on it.")
                     kx = false; ky = false; kz = false
+                    // Reported only where something is printed: before that, no height it leaves the head at is known.
+                    if (cmd == "G380" && printing) { heightLost = true; zHigh = Double.POSITIVE_INFINITY }
                 }
                 // A tool change, the AMS's travel points and the first-layer scan move the head themselves: afterwards
                 // it is not known in X and Y until a move names them.

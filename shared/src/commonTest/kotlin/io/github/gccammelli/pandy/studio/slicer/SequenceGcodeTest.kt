@@ -198,6 +198,25 @@ class SequenceGcodeTest {
         assertEquals(emptyList(), problems(print + away(60) + "G91\nG1 Z5\nG90\n" + away(70)))
     }
 
+    @Test fun theHeightIsAlsoFollowedBeforeAnythingIsPrinted() {
+        val begun = finished("Bambu Lab P3C").substringBefore("; CHANGE_LAYER") + "; CHANGE_LAYER\nG90\nM83\n"
+        fun away(z: Int) = "G380 S2 Z$z F900 P15000\n"
+        // Nothing is printed yet, so this G380 isn't reported, but it may go down: what is laid next has no known top.
+        val lost = "M622 J1\nG1 Z155\nM623\n" + away(61) + "G1 X80 Y20 E2\n"
+        assertTrue(problems(begun + lost + "G1 Z25\nG1 X150 Y150\nG1 X20 Y20\n").any { "material is laid after a G380" in it })
+        assertEquals(emptyList(), problems(begun + "M622 J1\nG1 Z155\nM623\n" + away(61) + "G1 Z0.2\nG1 X80 Y20 E2\n"))
+        // G92 names the height the next G380 has to be above; in a block that may be skipped, none is known.
+        val low = begun + "G1 X80 Y20 Z0.2\nG1 X90 Y20 E2\n"
+        fun refused(g: String) = problems(low + g).any { "G380 drives the nozzle down to the bed" in it }
+        assertTrue(refused("G92 Z100\nM622 J1\nG1 Z0.6\nM623\n" + away(50)))
+        assertTrue(refused("M622 J1\nG92 Z20\nM623\n" + away(50)))
+        assertEquals(emptyList(), problems(low + "G92 Z40\n" + away(50)))
+        // Whether heights are absolute has to be known from the first layer on.
+        fun modes(g: String) = problems(begun + g).any { "changes the coordinate modes" in it }
+        assertTrue(modes("G91\nM622 J1\nG90\nM623\n")); assertTrue(modes("M622 J1\nG91\nM623\n"))
+        assertEquals(emptyList(), problems(begun + "M622 J1\nG91\nG1 Z1\nG90\nM82\nM623\n"))
+    }
+
     @Test fun aP3CNamedOnlyByItsPresetIsKnown() {
         // A user preset may leave printer_model blank: the system preset it inherits from names the printer.
         val inherited = "\"0.20mm Standard @BBL P3C\";\"Bambu PLA Basic @BBL P3C\";\"Bambu Lab P3C 0.4 nozzle\""
