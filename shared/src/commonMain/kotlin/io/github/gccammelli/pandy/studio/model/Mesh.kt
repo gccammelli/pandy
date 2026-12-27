@@ -26,10 +26,16 @@ class Mesh(val positions: FloatArray, val indices: IntArray) {
         return Box(min,max)
     }
     fun transformed(matrix: Mat4): Mesh { val p=FloatArray(positions.size); for(i in 0 until vertexCount) { val v=matrix.transformPoint(vertex(i)); p[i*3]=v.x;p[i*3+1]=v.y;p[i*3+2]=v.z }; return Mesh(p,indices.copyOf()) }
-    fun toFlatShadedBuffers(): Pair<FloatArray,FloatArray> {
-        val p=FloatArray(indices.size*3); val n=FloatArray(indices.size*3)
-        for(t in 0 until triangleCount) { val a=vertex(indices[t*3]);val b=vertex(indices[t*3+1]);val c=vertex(indices[t*3+2]);val normal=(b-a).cross(c-a).normalized(); for(j in 0..2) { val v=listOf(a,b,c)[j];val k=t*9+j*3;p[k]=v.x;p[k+1]=v.y;p[k+2]=v.z;n[k]=normal.x;n[k+1]=normal.y;n[k+2]=normal.z } }
-        return p to n
+    /**
+     * The corners of [count] triangles from [first] on, as they are drawn: position and normal of each, six floats, into
+     * [out]. All of a big mesh at once takes several times the mesh's own memory.
+     */
+    fun flatShaded(first: Int, count: Int, out: FloatArray) {
+        var k = 0
+        for (t in first until first + count) {
+            val a = vertex(indices[t * 3]); val b = vertex(indices[t * 3 + 1]); val c = vertex(indices[t * 3 + 2]); val n = (b - a).cross(c - a).normalized()
+            for (j in 0..2) { val v = if (j == 0) a else if (j == 1) b else c; out[k++] = v.x; out[k++] = v.y; out[k++] = v.z; out[k++] = n.x; out[k++] = n.y; out[k++] = n.z }
+        }
     }
     fun flatNormals(): FloatArray { val out=FloatArray(triangleCount*3); for(t in 0 until triangleCount) { val a=vertex(indices[t*3]);val b=vertex(indices[t*3+1]);val c=vertex(indices[t*3+2]);val n=(b-a).cross(c-a).normalized();out[t*3]=n.x;out[t*3+1]=n.y;out[t*3+2]=n.z }; return out }
     fun volume(): Float { var sum=0.0; for(t in 0 until triangleCount) { val a=vertex(indices[t*3]);val b=vertex(indices[t*3+1]);val c=vertex(indices[t*3+2]);sum += a.dot(b.cross(c)).toDouble()/6.0 }; return sum.toFloat() }
