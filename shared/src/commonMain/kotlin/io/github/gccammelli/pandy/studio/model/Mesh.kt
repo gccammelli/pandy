@@ -45,7 +45,12 @@ class Mesh(val positions: FloatArray, val indices: IntArray) {
     /** This mesh without the triangles in [ranges], and without the vertices only they have: those would count in [bounds]. */
     fun without(ranges: List<IntRange>): Mesh {
         if (ranges.isEmpty()) return this
-        val kept = (0 until triangleCount).filter { t -> ranges.none { t in it } }
+        // Gone through once, side by side with the triangles: there can be many of both.
+        val sorted = ranges.sortedBy { it.first }; var next = 0
+        val kept = (0 until triangleCount).filter { t ->
+            while (next < sorted.size && sorted[next].last < t) next++
+            next == sorted.size || t < sorted[next].first
+        }
         val place = IntArray(vertexCount) { -1 }; val p = FloatArray(positions.size); var count = 0
         val ix = IntArray(kept.size * 3) { i ->
             val v = indices[kept[i / 3] * 3 + i % 3]

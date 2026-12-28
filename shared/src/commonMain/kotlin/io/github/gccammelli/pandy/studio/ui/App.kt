@@ -164,15 +164,15 @@ object StudioSession {
         offer(s, nav, files)
     }
 
-    /** Files that wait for the user to say what they do to the project that is open. [withoutHelpers]: as [put] was told. */
-    class Question(val studio: Studio, val nav: StudioNav, val files: List<Triple<String, ByteArray, Int>>, val withoutHelpers: List<Triple<String, ByteArray, Int>>)
+    /** Files that wait for the user to say what they do to the project that is open. [withoutHelpers]: as [put] was told. [from]: the batches they were opened in. */
+    class Question internal constructor(val studio: Studio, val nav: StudioNav, val files: List<Triple<String, ByteArray, Int>>, val withoutHelpers: List<Triple<String, ByteArray, Int>>, internal val from: List<Batch>)
 
     /** Files opened while the editor already holds some: null when there is nothing to ask. Answered with [answer]. */
     var asking by mutableStateOf<Question?>(null); private set
 
     /** Asks about [files], together with those already asked about: one answer goes for all of them. */
-    private fun ask(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, withoutHelpers: List<Triple<String, ByteArray, Int>> = emptyList()) {
-        asking = Question(s, nav, asking?.files.orEmpty() + files, asking?.withoutHelpers.orEmpty() + withoutHelpers)
+    private fun ask(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, withoutHelpers: List<Triple<String, ByteArray, Int>> = emptyList(), from: Batch? = null) {
+        asking = Question(s, nav, asking?.files.orEmpty() + files, asking?.withoutHelpers.orEmpty() + withoutHelpers, asking?.from.orEmpty() + listOfNotNull(from))
     }
 
     /**
@@ -185,8 +185,14 @@ object StudioSession {
         else startOpening { if (put(s, nav, files, null)) showPlate(nav) }
     }
 
-    /** Files opened together. [giveUp]: as [put] was told; null once one of them has opened, as the others join it. */
-    internal class Batch(var giveUp: Set<Long>?)
+    /**
+     * Files opened together. [giveUp]: as [put] was told; null once one of them has opened, as the others join it. [from]:
+     * the batches they came from, whose other files join it too.
+     */
+    internal class Batch(giveUp: Set<Long>?, private val from: List<Batch> = emptyList()) {
+        var giveUp = giveUp; private set
+        fun opened() { giveUp = null; from.forEach { it.opened() } }
+    }
 
     /** A file with parts that aren't solid ([helpers]), which waits for the user to say what becomes of it. */
     class HelperQuestion internal constructor(val studio: Studio, val nav: StudioNav, val file: Triple<String, ByteArray, Int>, val helpers: HelperParts, internal val batch: Batch)
@@ -283,10 +289,10 @@ object StudioSession {
             val held = read.filter { (file, content) -> !content.helpers.isEmpty && !(file in withoutHelpers && content.helpers.canBeLeftOut) }
             read.removeAll(held)
             held.forEach { (file, content) -> askingHelpers += HelperQuestion(s, nav, file, content.helpers, batch) }
-            if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }, withoutHelpers); read.clear() }
+            if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }, withoutHelpers, batch); read.clear() }
             while (read.isNotEmpty()) {
                 val (file, content) = read.removeFirst()
-                try { s.addFile(content, file.third, batch.giveUp != null, file in withoutHelpers); opened += file; batch.giveUp = null } catch (e: Throwable) { failed += openFailure(file.first, e) }
+                try { s.addFile(content, file.third, batch.giveUp != null, file in withoutHelpers); opened += file; batch.opened() } catch (e: Throwable) { failed += openFailure(file.first, e) }
             }
             if (failed.isNotEmpty()) notice = failed.joinToString("\n")
         } finally {
@@ -311,7 +317,7 @@ object StudioSession {
         asking = null
         if (replace == null) return
         val giveUp = if (replace) models(q.studio) else null
-        startOpening { if (put(q.studio, q.nav, q.files, giveUp, q.withoutHelpers)) showPlate(q.nav) }
+        startOpening { if (put(q.studio, q.nav, q.files, Batch(giveUp, q.from), q.withoutHelpers)) showPlate(q.nav) }
     }
 
     /** Back inside the tab; false at its first screen. */
@@ -414,7 +420,7 @@ fun OpenChoiceSheet(studio: Studio) {
 /** Asks what becomes of a file with parts that aren't solid, which the editor can't keep. One question at a time. */
 @Composable
 fun HelperPartsSheet() {
-    val q = StudioSession.askingHelpers.firstOrNull()?.takeIf { StudioSession.asking == null } ?: return
+    val q = StudioSession.askingHelpers.firstOrNull()?.takeIf { StudioSession.asking == null && StudioSession.opening == null } ?: return
     val print = q.helpers.workInPrint; val open = q.helpers.canBeLeftOut
     fun answer(a: StudioSession.HelperAnswer) = StudioSession.answerHelpers(a)
     Sheet({ answer(StudioSession.HelperAnswer.Cancel) }, "Studio can't use all of this project", confirm = if (print) "Print the whole project" else null,
