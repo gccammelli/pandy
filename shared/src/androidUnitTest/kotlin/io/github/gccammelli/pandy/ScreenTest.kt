@@ -372,6 +372,17 @@ class ScreenTest {
         compose.onNodeWithText("Use Bambu Studio to change AMS settings on the H3C.").assertExists()
     }
 
+    @Test fun h3cPrintSheetSaysWhereToPrintInstead() {
+        homeAssistantMode()
+        val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
+        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle)))
+        prepareModel(stlBytes(), name = "a.stl")
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        assertTrue(commands.none { "print_project_file" in it.first })
+    }
+
     @Test fun h3cReprintSaysWhereToPrintInstead() {
         show("Print") { ReprintSheet(h3cPrinter(), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
         compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
@@ -818,6 +829,7 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
+    private val nextDownload = androidx.compose.runtime.mutableStateOf<WebDownload?>(null) // takes the place of the sheet's file
     private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model")
@@ -861,7 +873,7 @@ class ScreenTest {
         val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val download = WebDownload(null,if(model==null) "Test model.3mf" else "Test model.stl",null,model ?: modelBytes(),true)
         compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
-            if (sheetShown.value) PrintModelSheet(download,{closed.set(true)},slicerClient=slicer,storage=storage)
+            if (sheetShown.value) PrintModelSheet(nextDownload.value ?: download,{closed.set(true)},slicerClient=slicer,storage=storage)
         } } }
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
@@ -3792,6 +3804,21 @@ class ScreenTest {
         compose.onNodeWithText("solid plastic",substring=true).assertDoesNotExist()
         compose.onNodeWithText("Print (demo)").assertIsEnabled()
         org.junit.Assert.assertTrue(commands.isEmpty())
+    }
+
+    /** A file that arrives while the sheet asks to start the one before it is refused too. */
+    @Test fun aPlateWithSolidPartsIsNotStartedFromAQuestionThatWasOpen() {
+        val requests=mutableListOf<io.ktor.http.Url>()
+        val withStudio=object : PlatformUi by platform { override val studio = io.github.gccammelli.pandy.studio.ui.StudioTestHost() }
+        val (uploads,closed)=prepareRealPrint("[]",requests=requests,ui=withStudio)
+        val seam="""<config><object id="1"><part id="1" subtype="precise_seam_center"/></object></config>""".toByteArray()
+        compose.runOnIdle { nextDownload.value=WebDownload(null,"Seam parts.3mf",null,modelBytes(mapOf("Metadata/model_settings.config" to seam)),true) }
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Seam parts").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.onNodeWithText("Next").performClick()
+        compose.onAllNodesWithText("Open it in Pandy Studio to print it without them",substring=true).onFirst().assertExists()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        org.junit.Assert.assertTrue(requests.none { it.encodedPath.endsWith("/slice") }); org.junit.Assert.assertTrue(uploads.isEmpty()); org.junit.Assert.assertFalse(closed.get())
     }
 
     @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
