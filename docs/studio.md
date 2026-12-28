@@ -95,6 +95,7 @@ slicer** again.
   which leaves out the Home Assistant features. The H2C's
   nozzle rack isn't handled yet: Studio slices it for Standard nozzles and the print sheet doesn't check them.
 * **Print** opens Pandy's print sheet: the printer, which loaded spool each filament uses, and the usual options.
+  When a spool holds another material than the plate was sliced for, Pandy names both and asks before it prints.
   Nothing is sent until you confirm there. The printer must be online, idle and reachable on the LAN
   ([LAN Only and Developer Mode](setup.md)), as for every other print Pandy starts.
 

@@ -1,0 +1,3 @@
+Prints in another material: when the spool you chose holds a different material than the model was prepared for, Pandy now says so, names both, and asks before printing. Before, a PLA model sent to a PETG spool was printed at PLA temperatures without a word.
+
+To print it properly, open it in Pandy Studio, choose the filament you loaded and slice it there.
