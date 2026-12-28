@@ -8,6 +8,9 @@ data class MaterialMismatch(val filament: Int, val slicedFor: String, val tray: 
 
 fun sameMaterial(a: String?, b: String?) = a.orEmpty().trim().equals(b.orEmpty().trim(), ignoreCase = true)
 
+/** Whether a filament the project calls [project] was sliced as itself: Bambu Studio adds "-S" to a support filament ("PLA-S"). */
+fun slicedAs(project: String?, sliced: String) = sameMaterial(project, sliced) || sameMaterial(project, sliced.trim().removeSuffix("-S"))
+
 /** The filaments (by index in [types]) whose tray in [trays] holds another material; see [unknownMaterials] for what can't be compared. */
 fun materialMismatches(p: Printer, types: List<String>, trays: List<Int>): List<MaterialMismatch> {
     val loaded = p.loadedSpools().toMap()

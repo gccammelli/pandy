@@ -104,6 +104,7 @@ import io.github.gccammelli.pandy.mismatchTitle
 import io.github.gccammelli.pandy.unknownMaterials
 import io.github.gccammelli.pandy.unknownText
 import io.github.gccammelli.pandy.sameMaterial
+import io.github.gccammelli.pandy.slicedAs
 import io.github.gccammelli.pandy.slotForTrayId
 import io.github.gccammelli.pandy.trayId
 import kotlinx.coroutines.ensureActive
@@ -423,7 +424,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     // The last look at what the file was sliced for: only a spool of another material the user agreed to may differ.
                     if (plainSpool == null) materialMismatches(livePrinter, sliced.filaments.map { it["type"].orEmpty() }, chosen).firstOrNull { m ->
                         val slot = ids[m.filament] - 1
-                        !sameMaterial(projectNow.filaments.getOrNull(slot)?.first, m.loaded) &&
+                        val planned = projectNow.filaments.getOrNull(slot)?.first
+                        !(sameMaterial(planned, m.loaded) && slicedAs(planned, m.slicedFor)) &&
                             accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) }
                     }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Review the print and try again.") }
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->

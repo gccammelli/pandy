@@ -1359,6 +1359,21 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    /** Starts a project made for the external spool's own material that comes back from the slicer as [sliced]; returns whether it printed. */
+    private fun printsWhenSlicedAs(sliced: (String) -> String): Boolean {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${sliced(spool.type)}","color":"#FFFFFF"}]""",
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["${spool.type}"],"filament_colour":["#FFFFFF"]}""".toByteArray())))
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("The file was sliced for") } || closed.get() }
+        assertEquals(if (closed.get()) 1 else 0,startedPrints())
+        return closed.get()
+    }
+
+    @Test fun aFileSlicedForAnotherMaterialThanItsProjectIsNotPrinted() = org.junit.Assert.assertFalse(printsWhenSlicedAs { "Other" })
+
+    @Test fun aSupportFilamentIsNotTakenForAnotherMaterial() = org.junit.Assert.assertTrue(printsWhenSlicedAs { "$it-S" })
+
     @Test fun aPlainModelSlicedForAnotherMaterialThanThePickedSpoolAsksBeforePrinting() {
         val spool = printer.loadedSpools().first().second
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"Other","color":"#FFFFFF"}]""",keepAms=true,model=stlBytes())
