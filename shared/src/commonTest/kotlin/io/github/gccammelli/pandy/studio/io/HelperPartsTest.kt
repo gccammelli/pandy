@@ -138,6 +138,10 @@ class HelperPartsTest {
         val twice = "<build>$item$item</build>"
         for (build in listOf("$twice<!--<build><item objectid='8'/>-->", "$twice<![CDATA[<build>]]>", "$twice<build/>", "<!-- objectid=' -->$twice", "<build>$item<item objectid='&#57;'/></build>", "<build>$item<item\nobjectid = '&#x39;'/></build>"))
             assertEquals(setOf("9"), copies(build), build)
+        // A file can end anywhere, and not everything that looks like an id has a value.
+        val cut = "<model objectid = '9' objectid = '9'"
+        for (end in cut.indices) assertEquals(if (end < cut.length - 1) emptySet() else setOf("9"), ThreeMf.splitCopies(cut.take(end).encodeToByteArray()), cut.take(end))
+        assertTrue(copies("<item objectid/><item objectid=9 objectid=9/><item object='9' object='9'/><item myobjectid='9' myobjectid='9'/>").isEmpty())
         val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
         assertTrue(copies(twice, own).isEmpty())
         for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>")) assertEquals(setOf("9"), copies(twice, head), head)
