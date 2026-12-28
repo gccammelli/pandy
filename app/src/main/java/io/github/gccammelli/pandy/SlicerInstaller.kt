@@ -146,7 +146,7 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
             val had = part.length()
             try { downloadRest(d, part, progress); break } catch (e: IOException) {
                 coroutineContext.ensureActive()
-                if (freeSpace(folder) < NO_ROOM) { // what has arrived only takes room the phone doesn't have
+                if (freeSpace(context.cacheDir) < NO_ROOM) { // [folder] may be gone; what has arrived only takes room the phone doesn't have
                     part.delete()
                     throw ApiException("There isn't enough free space on this phone for the slicer (about ${d.size / 1_000_000} MB).")
                 }
