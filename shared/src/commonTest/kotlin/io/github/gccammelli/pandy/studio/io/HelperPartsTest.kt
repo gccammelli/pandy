@@ -139,6 +139,10 @@ class HelperPartsTest {
         val twice = "<build>$item$item</build>"
         for (build in listOf("$twice<!--<build><item objectid='8'/>-->", "$twice<![CDATA[<build>]]>", "$twice<build/>", "<!-- objectid=' -->$twice", "<build>$item<item objectid='&#57;'/></build>", "<build>$item<item\nobjectid = '&#x39;'/></build>"))
             assertEquals(setOf("9"), copies(build), build)
+        // A file can end anywhere, and not everything that looks like an id has a value.
+        val cut = "<model objectid = '9' objectid = '9'"
+        for (end in cut.indices) assertEquals(if (end < cut.length - 1) emptySet() else setOf("9"), ThreeMf.splitCopies(cut.take(end).encodeToByteArray()), cut.take(end))
+        assertTrue(copies("<item objectid/><item objectid=9 objectid=9/><item object='9' object='9'/><item myobjectid='9' myobjectid='9'/>").isEmpty())
         val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
         assertTrue(copies(twice, own).isEmpty())
         for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>")) assertEquals(setOf("9"), copies(twice, head), head)
@@ -227,7 +231,17 @@ class HelperPartsTest {
             assertEquals("seam parts", helpers(seamed, model = odd).on(1).solidInPrint.toString(), odd)
         fun rels(target: String) = "_rels/.rels" to """<Relationships><Relationship Target="/a.png" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/><Other Target="/3D/3dmodel.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/3D/3dmodel.model" Type="3dmodel"/><Relationship Target="$target" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"""
         assertFalse(helpers(seamed, rels("/3D/3dmodel.model"), model = model).on(1).workInPrint)
+        assertFalse(helpers(seamed, rels("/3d/3DModel.model"), model = model).on(1).workInPrint) // the slicers find that one
+        assertTrue(helpers(seamed, rels("/3D/3dmodel.model")).on(1).workInPrint)
         assertFailsWith<IllegalArgumentException> { helpers(seamed, rels("/3D/other.model"), "3D/other.model" to model) }
+        assertContains(assertFailsWith<IllegalArgumentException> { helpers(seamed, "_rels/.rels" to "<Relationships>", model = model) }.message!!, "_rels/.rels can't be read")
+        // Without its usual name the root model is only known for sure when it is named.
+        fun elsewhere(model: String, vararg files: Pair<String, String>) = PlateHelpers.read(Zip.write((files.toList() + listOf(seamed, "3D/other.model" to model)).map { it.first to it.second.encodeToByteArray() })).on(1).workInPrint
+        val others = modelXml("", """<item objectid="1"/>""")
+        assertFalse(elsewhere(model)); assertFalse(elsewhere(others)); assertTrue(elsewhere(others, rels("/3D/other.model").let { (f, r) -> f to r.replace("/3D/3dmodel.model", "/3D/other.model") }))
+        // A mark for UTF-8 at the start changes nothing; and all kinds count when the ids of several objects aren't clear.
+        assertTrue(helpers(modifier, model = "\uFEFF$model").on(1).workInPrint)
+        assertEquals("negative parts and seam parts", helpers("Metadata/model_settings.config" to "<config>${objects.replace("object id=\"1\"", "object id=\"3\"").replace("normal_part", "negative_part")}</config>", model = modelXml("", """<item objectid=" 9"/>""")).on(1).solidInPrint.toString())
     }
 
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {

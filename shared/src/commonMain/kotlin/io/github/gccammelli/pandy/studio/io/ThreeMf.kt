@@ -199,15 +199,15 @@ object ThreeMf {
     const val ANY_OBJECT = "\u0000"
 
     /** The helper parts of each object (by its id) that is printed and has any, without reading the meshes. */
-    fun helperParts(archive: ZipArchive, onStep: () -> Unit = {}): Map<String, HelperParts> {
+    fun helperParts(archive: ZipArchive, onStep: () -> Unit): Map<String, HelperParts> {
         val types = partTypes(archive, onStep)
         if (types.isEmpty()) return emptyMap()
         val name = rootModel(archive); val model = zip { archive.read(name)!! }
         // The slicers go by this file to find the root model. With several, which no slicer writes, it isn't clear which one they take.
         val links = HashSet<String>()
-        fun collect(n: Node) { if (n.attrs["Type"].orEmpty().endsWith("3dmodel")) links += n.attrs["Target"].orEmpty().trimStart('/'); n.children.forEach(::collect) }
-        settings(archive, "_rels/.rels")?.let { collect(parseXml(it, onStep, levels = 5)) }
-        require(links.all { it == name }) { "It isn't clear which model of this project is printed." }
+        fun collect(n: Node) { if (n.attrs["Type"]?.endsWith("3dmodel") == true) links += n.attrs["Target"].orEmpty().trimStart('/'); n.children.forEach(::collect) }
+        settings(archive, "_rels/.rels")?.let { collect(parseSettings(it, "_rels/.rels", onStep)) }
+        require(links.all { it.equals(name, ignoreCase = true) }) { "It isn't clear which model of this project is printed." }
         val split = splitCopies(model); val ids = (idsIn(model, "id") + idsIn(model, "objectid")).toSet()
         // The slicers read an id that isn't a number as 0, and may find other parts by it than the file means, or none. In
         // UTF-16, which no slicer writes, none is found here.
@@ -225,6 +225,10 @@ object ThreeMf {
     private fun rootModel(archive: ZipArchive): String = ROOT.takeIf { it in archive.names } ?: archive.names.firstOrNull { it.endsWith(".model") }
         ?: throw IllegalArgumentException("3MF archive has no model document")
 
+    private fun parseSettings(text: String, file: String, onStep: () -> Unit): Node =
+        // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
+        try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
+
     /** The types of the parts of each object (by its id) that has any but solid ones. */
     private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
         // The slicers take these elements wherever they are in the file.
@@ -235,9 +239,7 @@ object ThreeMf {
         }
         fun objects(file: String): List<Node> {
             val text = settings(archive, file) ?: return emptyList()
-            // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
-            val root = try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
-            return Node("", emptyMap()).apply { children += root }.all("object")
+            return Node("", emptyMap()).apply { children += parseSettings(text, file, onStep) }.all("object")
         }
         fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
         val types = HashMap<String, PartTypes>()
