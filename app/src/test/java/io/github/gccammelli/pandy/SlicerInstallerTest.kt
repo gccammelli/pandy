@@ -191,6 +191,26 @@ class SlicerInstallerTest {
         assertEquals(Intent.ACTION_VIEW, started()!!.action)
     }
 
+    @Test fun cancellingBeforeTheConnectionIsUpDoesNotWaitForAnAnswer() = runBlocking {
+        archiveIs(plugin, "pandy developer")
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { full ->
+            // Nobody takes these connections: once the queue is full, the next one isn't answered.
+            val queue = generateSequence { runCatching { java.net.Socket().apply { connect(full.localSocketAddress, 300) } }.getOrNull() }.take(20).toList()
+            assertTrue(queue.size < 20)
+            val url = "http://127.0.0.1:${full.localPort}/plugin.apk"
+            val release = io.github.gccammelli.pandy.studio.ui.PluginDownload(url, sha(apk), apk.size.toLong(), "1.0.0")
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { SlicerInstaller(app, plugin).install(release) { progress += it } }
+            kotlinx.coroutines.delay(500) // now connecting
+            job.cancel()
+            kotlinx.coroutines.delay(100)
+            assertFalse(job.isCompleted, "it was not connecting any more")
+            repeat(queue.size) { full.accept() } // room again: the connection comes up, and nothing ever answers
+            kotlinx.coroutines.withTimeout(12_000) { job.join() } // the read would wait 30 s
+            queue.forEach { it.close() }
+        }
+        assertNull(started())
+    }
+
     @Test fun cancellingDoesNotWaitForASilentReleaseDescription() = runBlocking {
         archiveIs(plugin, "pandy developer")
         silentRelease = true
@@ -207,8 +227,9 @@ class SlicerInstallerTest {
         suspend fun loseItWhileAway() {
             SlicerInstaller.started.value = 0
             val job = launch(kotlinx.coroutines.Dispatchers.IO) { SlicerInstaller(app, plugin).install { progress += it } }
-            kotlinx.coroutines.withTimeout(20_000) { while (!file.isFile) kotlinx.coroutines.delay(20) }
-            kotlinx.coroutines.delay(500) // checked, now waiting for the screen
+            // Downloaded and checked, now waiting for the screen.
+            kotlinx.coroutines.withTimeout(20_000) { while (SlicerInstaller.started.subscriptionCount.value == 0) kotlinx.coroutines.delay(20) }
+            assertTrue(file.isFile)
             file.delete()
             SlicerInstaller.started.value = 1
             kotlinx.coroutines.withTimeout(20_000) { job.join() }

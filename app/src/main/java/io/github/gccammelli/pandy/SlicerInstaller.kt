@@ -165,7 +165,7 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
     /** Runs [read], which blocks on [c], and closes [c] after it or as soon as it is cancelled: a silent server isn't waited for. */
     private suspend fun <T> stoppable(c: HttpURLConnection, read: suspend () -> T): T = coroutineScope {
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { c.disconnect() } }
-        try { read() }
+        try { c.connect(); ensureActive(); read() } // closing it does nothing before it is up
         catch (e: IOException) { ensureActive(); throw e } // closed because it was cancelled: not a failure
         finally { watch.cancel() }
     }
@@ -175,8 +175,8 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         var total = part.length()
         if (total < d.size) {
             val c = open(d.url)
+            if (total > 0) c.setRequestProperty("Range", "bytes=$total-")
             stoppable(c) {
-                if (total > 0) c.setRequestProperty("Range", "bytes=$total-")
                 val code = c.responseCode
                 val continues = code == 206 && c.getHeaderField("Content-Range").orEmpty().startsWith("bytes $total-")
                 if (total > 0 && (code == 416 || code == 206 && !continues)) { part.delete(); throw IOException("The server can't continue the download.") }
