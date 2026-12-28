@@ -240,6 +240,7 @@ class HelperPartsTest {
         assertFalse(helpers(seamed, rels("/3d/3DModel.model"), model = model).on(1).workInPrint) // the slicers find that one
         assertTrue(helpers(seamed, rels("/3D/3dmodel.model")).on(1).workInPrint)
         assertFailsWith<IllegalArgumentException> { helpers(seamed, rels("/3D/other.model"), "3D/other.model" to model) }
+        for (other in listOf("3d/3DModel.model", "3D\\3dmodel.model")) assertContains(assertFailsWith<IllegalArgumentException>(other) { helpers(seamed, other to model) }.message!!, "which model")
         assertContains(assertFailsWith<IllegalArgumentException> { helpers(seamed, "_rels/.rels" to "<Relationships>", model = model) }.message!!, "_rels/.rels can't be read")
         // Without its usual name the root model is only known for sure when it is named.
         fun elsewhere(model: String, vararg files: Pair<String, String>) = PlateHelpers.read(Zip.write((files.toList() + listOf(seamed, "3D/other.model" to model)).map { it.first to it.second.encodeToByteArray() })).on(1).workInPrint

@@ -204,11 +204,11 @@ object ThreeMf {
         val types = partTypes(archive, onStep)
         if (types.isEmpty()) return emptyMap()
         val name = rootModel(archive); val model = zip { archive.read(name)!! }
-        // The slicers go by this file to find the root model. With several, which no slicer writes, it isn't clear which one they take.
+        // The slicers go by this file to find the root model, whatever its case. With several, which no slicer writes, it isn't clear which one they take.
         val links = HashSet<String>()
         fun collect(n: Node) { if (n.attrs["Type"]?.endsWith("3dmodel") == true) links += n.attrs["Target"].orEmpty().trimStart('/'); n.children.forEach(::collect) }
         settings(archive, "_rels/.rels")?.let { collect(parseSettings(it, "_rels/.rels", onStep)) }
-        require(links.all { it.equals(name, ignoreCase = true) }) { "It isn't clear which model of this project is printed." }
+        require(links.all { it.equals(name, ignoreCase = true) } && archive.names.count { it.replace('\\', '/').equals(name, ignoreCase = true) } < 2) { "It isn't clear which model of this project is printed." }
         val split = splitCopies(model); val ids = (idsIn(model, "id") + idsIn(model, "objectid")).toSet()
         // The slicers read an id that isn't a number as 0, and may find other parts by it than the file means, or none. In
         // UTF-16, which no slicer writes, none is found here.
