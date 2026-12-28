@@ -44,6 +44,9 @@ class MaterialsTest {
         assertEquals(emptyList(), materialMismatches(known, listOf(""), listOf(254)))
         assertEquals(emptyList(), materialMismatches(unset, listOf("PLA"), listOf(254)))
         assertEquals(emptyList(), unknownMaterials(known, listOf("PETG", "PLA"), listOf(254, -1)))
+        val notSetUp = loaded("""{"type":"?","color":"#FFFFFF"}""") // how Home Assistant names a spool without a set filament
+        assertEquals(emptyList(), materialMismatches(notSetUp, listOf("PLA"), listOf(254)))
+        assertEquals(unknownMaterials(unset, listOf("PLA"), listOf(254)), unknownMaterials(notSetUp, listOf("PLA"), listOf(254)))
         fun text(p: Printer, type: String) = unknownText(unknownMaterials(p, listOf(type), listOf(254))) { "Ext" }
         assertEquals("Pandy doesn't know what Ext holds. This print is prepared for PLA: check that it's loaded.", text(unset, "PLA"))
         assertEquals("The file doesn't say which material it's prepared for. Check that it's PETG, which Ext holds.", text(known, " "))
@@ -54,6 +57,7 @@ class MaterialsTest {
         val two = Project(emptyList(), null, listOf("PLA" to "#FFFFFF", "PETG" to "#000000"), false, nozzleTemps = listOf(220, 255), bedTemps = mapOf("textured_plate" to listOf(55, 70), "cool_plate" to listOf(35, 0)))
         assertEquals("255 °C nozzle, 70 °C bed", two.temperatures(1, "textured_plate"))
         assertEquals("255 °C nozzle", two.temperatures(1, "cool_plate"))
+        assertEquals("255 °C nozzle", two.temperatures(1, null))
         assertEquals(null, Project(emptyList(), null, listOf("PLA" to "#FFFFFF"), false).temperatures(0, "textured_plate"))
     }
 }

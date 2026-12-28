@@ -384,24 +384,26 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }
                     .let { it.copy(third = plainMaterialWarning(plainSpool?.second?.type, it.second) + it.third) }
-                // Pandy Slicer has already put the file on the printer; it only prints once it is started. The question can
-                // stay open for long, so the printer is checked again after it.
-                val asked = warnings.isNotEmpty()
+                // Pandy Slicer has already put the file on the printer; it only prints once it is started. Slicing takes minutes
+                // and the question can stay open for long, so the printer and its spools are always read again here.
                 if (!acceptsWarnings(warnings)) { step = Step.Ready; return@launch }
                 step = Step.Starting
-                if (asked) refreshPrinter()
-                val fresh = phone || asked
-                val livePrinter = if (fresh) requireReady(Repo.state.value.takeIf { it.live }?.printer()) else p // a lost connection keeps the old state
+                if (!phone || warnings.isNotEmpty()) refreshPrinter() // the phone's way has just done so, before the upload
+                val livePrinter = requireReady(Repo.state.value.takeIf { it.live }?.printer())
+                fun changed(): Nothing = throw ApiException("The selected filament has changed. Review the print and try again.")
                 /** [tray], when it still holds the spool it held when the user started the print; refuses the print otherwise. */
                 fun kept(tray: Int): Int {
                     fun loaded(printer: Printer) = printer.loadedSpools().firstOrNull { it.first == tray }?.second?.let { Triple(it.type, it.color, it.filamentId) }
                     val before = loaded(p)
-                    if (fresh && (before == null || before != loaded(livePrinter))) throw ApiException("The selected filament has changed. Review the print and try again.")
+                    if (before == null || before != loaded(livePrinter)) changed()
                     return tray
                 }
                 plainSpool?.let { kept(it.first) }
                 val mapping = if (sliced == null) {
                     if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
+                    // Without the slicer's details nothing tells what the file was sliced for: the spool must be the one that was shown.
+                    fun held(printer: Printer) = printer.loadedSpools().toMap()[printer.unmatchedFallbackTray()]?.type
+                    if (plainSpool == null && held(p) != held(livePrinter)) changed()
                     null
                 } else {
                     if (sliced.filaments.isEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
@@ -415,7 +417,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val ids = sliced.filaments.mapIndexed { i, filament -> filament["id"]?.toIntOrNull() ?: i + 1 }
                     val valid = livePrinter.loadedTrayIds()
                     // A plain model prints in the spool the user picked; a project's filaments are matched to the loaded ones.
-                    val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { !fresh || it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
+                    val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
                         (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]
                             ?.takeIf { slot -> slot in valid || slot in p.loadedTrayIds() }?.let(::kept) // never another one than the user picked
                             else null) ?: matched(i)
@@ -427,7 +429,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                         val planned = projectNow.filaments.getOrNull(slot)?.first
                         !(sameMaterial(planned, m.loaded) && slicedAs(planned, m.slicedFor)) &&
                             accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) }
-                    }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Review the print and try again.") }
+                    }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Load ${it.slicedFor}, or open the model in Pandy Studio, choose the ${it.loaded} there and slice it again.") }
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->
                         ids.indexOf(slot + 1).let { i -> if (i < 0) -1 else chosen[i] }
                     }
@@ -467,9 +469,14 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     val mismatches = materialMismatches(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
     val unknownNote = unknownMaterials(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
         .takeIf { it.isNotEmpty() }?.let { found -> unknownText(found) { chipLabel(p, it) } }
+        // A plain model is sliced for the picked spool; without one the slicer takes its default, PLA.
+        ?: "No loaded filament is known, so this model is sliced for PLA. Set the filament on the printer, or check that PLA is loaded.".takeIf { pr.filaments.isEmpty() && pickedSpool == null }
+        ?: pickedSpool?.takeIf { pr.filaments.isEmpty() && it.second.type.trim() == "?" }?.let {
+            "The printer doesn't say what ${chipLabel(p, it.first)} holds, so this model is sliced for PLA. Set the filament on the printer, or check that PLA is loaded."
+        }
     val canStudio = studioModel != null
     val mismatchNote = mismatches.takeIf { it.isNotEmpty() }?.let { found ->
-        mismatchText(found, p, { pr.temperatures(it, buildPlateCode(buildPlate)) }) { chipLabel(p, it) } + if (canStudio) " To print in ${if (found.map { it.loaded }.distinct().size == 1) found.first().loaded else "the loaded filaments"}, open it in Pandy Studio, choose that filament there and slice it again." else ""
+        mismatchText(found, p, { pr.temperatures(it, buildPlateCode(buildPlate).takeIf { (used ?: pr.filaments).size == 1 }) }) { chipLabel(p, it) } + if (canStudio) " To print in ${if (found.map { it.loaded }.distinct().size == 1) found.first().loaded else "the loaded filaments"}, open it in Pandy Studio, choose that filament there and slice it again." else ""
     }
     val setupNote = when {
         p.model == "H3C" -> H3C_PRINT_BLOCK
@@ -570,7 +577,10 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
 
 /** A plain model is sliced as PLA when the slicer has no profile for the picked spool's material: what to ask then, before it prints. */
 private fun plainMaterialWarning(spool: String?, sliced: io.github.gccammelli.pandy.SlicedPlate?): List<String> {
-    val other = sliced?.filaments?.firstNotNullOfOrNull { it["type"] }?.takeIf { spool != null && !sameMaterial(it, spool) } ?: return emptyList()
+    if (spool == null || spool.trim() == "?") return emptyList() // the start dialog has said so
+    val used = sliced?.filaments?.firstNotNullOfOrNull { it["type"] }
+        ?: return listOf("The slicer didn't say which filament settings it used. If it has no $spool profile for this printer, they are for PLA, which can ruin a print in another material or clog the nozzle.")
+    val other = used.takeIf { !sameMaterial(it, spool) } ?: return emptyList()
     return listOf("The slicer has no matching $spool profile for this printer, so it used $other settings and temperatures. Printing $spool that way can ruin the print or clog the nozzle.")
 }
 

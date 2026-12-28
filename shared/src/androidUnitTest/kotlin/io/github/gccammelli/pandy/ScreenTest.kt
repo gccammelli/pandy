@@ -867,6 +867,7 @@ class ScreenTest {
         beforePrint()
         compose.onNodeWithText("Print current plate",substring=false).performClick()
         compose.onNodeWithText(question).assertExists()
+        liveStatus("idle",loaded=!noSpools,ams=keepAms) // what the printer says when it is read again before the start
         return uploads to closed
     }
 
@@ -913,6 +914,7 @@ class ScreenTest {
             compose.onNodeWithText("Load a filament in the printer to choose it here.").performScrollTo().assertExists()
             compose.onNodeWithText("This model has no filament of its own",substring=true).assertDoesNotExist()
         })
+        compose.onNodeWithText("No loaded filament is known, so this model is sliced for PLA",substring=true).assertExists()
     }
 
     @Test fun longPressingMakerWorldOffersThingiverseAndPrintables() {
@@ -1072,11 +1074,11 @@ class ScreenTest {
     private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
 
     /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool, or without its [ams]. Without a [status] it never reports. */
-    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null, ams: Boolean = true) {
+    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null, ams: Boolean = true, swapped: Entity? = null) {
         val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
-        val backend = field.get(Repo) as HaBackend
+        val backend = (liveBackend ?: field.get(Repo) as HaBackend).also { liveBackend = it }
         val spools = printer.info.ams.flatMap { it.trays.values }.toSet() + printer.info.external
-        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
+        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) && it.id != swapped?.id } + listOfNotNull(swapped) + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
             .map { (role, state) -> Entity(printer.info.ids.getValue(role), state, JsonObject(emptyMap())) }
         field.set(Repo, object : HaBackend by backend {
             override suspend fun ws(commands: List<JsonObject>) = backend.ws(commands).let { all ->
@@ -1088,6 +1090,8 @@ class ScreenTest {
             }
         })
     }
+
+    private var liveBackend: HaBackend? = null
 
     private fun startAndWaitForTheWarnings(start: String = "Start") {
         compose.onNodeWithText(start,substring=false).performClick()
@@ -1191,6 +1195,22 @@ class ScreenTest {
         compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("didn't say") } }
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
+
+    /** The external spool is changed to PETG while the slicer works, which has no warnings to ask about: the usual case. */
+    private fun swapsWhileSlicing(details: (Spool) -> String?) {
+        val external = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint(details(external),model=modelBytes(mapOf("Metadata/project_settings.config" to
+            """{"filament_type":["${external.type}"],"filament_colour":["${colorHex(external.color)}"]}""".toByteArray())))
+        val other = if (external.type == "PETG") "ABS" else "PETG"
+        liveStatus("idle",ams=false,swapped=Entity(external.entityId,other,buildJsonObject { put("type",other); put("color",colorHex(external.color)) }))
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolSwappedWhileSlicingIsNotPrintedFrom() = swapsWhileSlicing { """[{"id":"1","type":"${it.type}","color":"${colorHex(it.color)}"}]""" }
+
+    @Test fun aSpoolSwappedWhileSlicingIsNoticedWithoutTheSlicersDetails() = swapsWhileSlicing { null }
 
     @Test fun aPlateWithoutWarningsStartsWithoutAQuestion() {
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=emptyList())
@@ -1373,6 +1393,14 @@ class ScreenTest {
     @Test fun aFileSlicedForAnotherMaterialThanItsProjectIsNotPrinted() = org.junit.Assert.assertFalse(printsWhenSlicedAs { "Other" })
 
     @Test fun aSupportFilamentIsNotTakenForAnotherMaterial() = org.junit.Assert.assertTrue(printsWhenSlicedAs { "$it-S" })
+
+    @Test fun aPlainModelWhoseSlicerSaysNothingAboutTheFilamentAsksBeforePrinting() {
+        val (_,closed) = prepareRealPrint(null,keepAms=true,model=stlBytes())
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("The slicer didn't say which filament settings it used",substring=true).assertExists()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
 
     @Test fun aPlainModelSlicedForAnotherMaterialThanThePickedSpoolAsksBeforePrinting() {
         val spool = printer.loadedSpools().first().second
@@ -4168,6 +4196,7 @@ class ScreenTest {
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
         compose.onNodeWithText("Printer access code").assertDoesNotExist()
+        liveStatus("idle",ams=false)
         compose.onNodeWithText("Print current plate",substring=false).performClick()
         compose.onNodeWithText("Start",substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }

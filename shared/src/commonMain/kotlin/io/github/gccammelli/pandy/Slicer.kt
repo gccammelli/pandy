@@ -284,9 +284,10 @@ data class PreviewMesh(val triangles: List<PreviewTriangle>)
 data class Project(val plates: List<ProjectPlate>, val printerModel: String?, val filaments: List<Pair<String, String>>, val sliced: Boolean,
                    val profileName: String? = null, val profileSummary: String? = null, val mesh: PreviewMesh? = null,
                    val meshes: Map<Int, PreviewMesh> = emptyMap(), val nozzleTemps: List<Int> = emptyList(), val bedTemps: Map<String, List<Int>> = emptyMap()) {
-    /** "220 °C nozzle, 55 °C bed": what the project's profile gives filament [i] on [plate] ("textured_plate"), as far as it says. */
-    fun temperatures(i: Int, plate: String): String? =
-        listOfNotNull(nozzleTemps.getOrNull(i)?.let { "$it °C nozzle" }, bedTemps[plate]?.getOrNull(i)?.takeIf { it > 0 }?.let { "$it °C bed" }).joinToString().ifEmpty { null }
+    /** "220 °C nozzle, 55 °C bed": what the project's profile gives filament [i] on [plate] ("textured_plate"), as far as it says.
+     *  Null for a plate that prints several filaments: its bed takes the hottest one's temperature. */
+    fun temperatures(i: Int, plate: String?): String? =
+        listOfNotNull(nozzleTemps.getOrNull(i)?.let { "$it °C nozzle" }, plate?.let(bedTemps::get)?.getOrNull(i)?.takeIf { it > 0 }?.let { "$it °C bed" }).joinToString().ifEmpty { null }
 }
 
 private suspend fun ByteArray.entry(vararg names: String) =

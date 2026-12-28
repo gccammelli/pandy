@@ -6,6 +6,9 @@ package io.github.gccammelli.pandy
  */
 data class MaterialMismatch(val filament: Int, val slicedFor: String, val tray: Int, val loaded: String)
 
+/** The material [type] names, or "" when it names none: "?" is Home Assistant's "spool present but not set up". */
+private fun material(type: String?) = type.orEmpty().trim().takeUnless { it == "?" }.orEmpty()
+
 fun sameMaterial(a: String?, b: String?) = a.orEmpty().trim().equals(b.orEmpty().trim(), ignoreCase = true)
 
 /** Whether a filament the project calls [project] was sliced as itself: Bambu Studio adds "-S" to a support filament ("PLA-S"). */
@@ -17,7 +20,7 @@ fun materialMismatches(p: Printer, types: List<String>, trays: List<Int>): List<
     return types.mapIndexedNotNull { i, type ->
         val tray = trays.getOrNull(i) ?: return@mapIndexedNotNull null
         val spool = loaded[tray] ?: return@mapIndexedNotNull null
-        if (type.isBlank() || sameMaterial(type, spool.type)) null else MaterialMismatch(i, type, tray, spool.type)
+        if (material(type).isEmpty() || material(spool.type).isEmpty() || sameMaterial(type, spool.type)) null else MaterialMismatch(i, type, tray, spool.type)
     }
 }
 
@@ -26,8 +29,8 @@ fun unknownMaterials(p: Printer, types: List<String>, trays: List<Int>): List<Ma
     val loaded = p.loadedSpools().toMap()
     return types.mapIndexedNotNull { i, type ->
         val tray = trays.getOrNull(i)?.takeIf { it >= 0 } ?: return@mapIndexedNotNull null
-        val holds = loaded[tray]?.type.orEmpty()
-        if (type.isNotBlank() && holds.isNotBlank()) null else MaterialMismatch(i, type.trim(), tray, holds)
+        val holds = material(loaded[tray]?.type)
+        if (material(type).isNotEmpty() && holds.isNotEmpty()) null else MaterialMismatch(i, material(type), tray, holds)
     }
 }
 
