@@ -70,6 +70,20 @@ class PrintersFromTest {
         assertEquals(listOf(0, 4), trays("a" to "AMS", "b" to "AMS"))
     }
 
+    /** Older integrations name the trays only by entity id; another device of the printer isn't an AMS. */
+    @Test fun aUnitIsRecognisedByItsTrays() {
+        val devices = array("""[{"id":"p","name":"P","model":"X1C","identifiers":[["bambu_lab","S"]]},{"id":"x","via_device_id":"p","model":"Buffer","identifiers":[["bambu_lab","x"]]},
+            {"id":"y","via_device_id":"p","model":"Dryer","identifiers":[["bambu_lab","y"]]},{"id":"a","via_device_id":"p","model":"AMS","identifiers":[["bambu_lab","0060a"]]}]""")
+        val ams = printersFrom(devices, array("[" + entity("sensor.x_temp", "x", "temp") + "," + entity("sensor.ams_tray_2", "a", null) + "]")).single().ams.single()
+        assertEquals("a", ams.haId); assertEquals(mapOf(2 to "sensor.ams_tray_2"), ams.trays); assertEquals(1, ams.trayId(1))
+    }
+
+    /** The H3C's unit has slots of another kind: without its number it isn't taken for the first AMS. */
+    @Test fun anAms3hWithoutANumberGetsNone() {
+        val devices = array("""[{"id":"p","name":"P","model":"H3C","identifiers":[["bambu_lab","S"]]},{"id":"a","via_device_id":"p","model":"AMS 3H","identifiers":[["bambu_lab","0060a"]]}]""")
+        assertNull(printersFrom(devices, array("[" + entity("sensor.a", "a", "tray", "S_a_tray_1") + "]")).single().ams.single().protocolId)
+    }
+
     @Test fun printersWithoutBambuDevicesOrEntitiesAreSkippedCleanly() {
         assertTrue(printersFrom(array("[]"), array("[]")).isEmpty())
         assertTrue(printersFrom(array("""[{"id":"x","identifiers":[["hue","a"]]}]"""), array("[]")).isEmpty())

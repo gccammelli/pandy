@@ -71,7 +71,7 @@ class SeveralFilamentsPrintTest {
         val picked = mapOf(1 to p.pick(254))
         assertEquals(listOf(0, 254), studioTrays(plate, p, picked))
         assertEquals("A plate with several filaments takes them all from an AMS, not from an external spool.", trayProblem(plate, p, 1, 254))
-        assertNull(studioMapping(plate, p, picked))
+        assertNull(studioMapping(plate, p, picked)); assertNull(trayProblem(plate, p, 1, -1), "no spool is another message")
         // A plate with one filament still prints from it.
         assertEquals(listOf(254), studioMapping(print(f(1, blue)), printer(Unit(0, listOf(petg)), ext = blue)))
         // No AMS at all: nothing to change filaments with.
@@ -105,14 +105,19 @@ class SeveralFilamentsPrintTest {
         fun nozzle(tray: Int) = p.spoolSource(tray, p.loadedSpools().first { it.first == tray }.second).nozzle
         assertEquals(listOf("left", null, null), listOf(0, 4, 8).map(::nozzle))
         assertEquals(setOf("left", "right"), p.trayNozzles(4)); assertNull(p.trayNozzles(254))
+        val silent = Printer(p.info.copy(ams = p.info.ams.map { it.copy(ids = emptyMap()) }), p.info.ams.flatMap { it.trays.values }.associateWith { entityOf(it, red) })
+        assertNull(silent.spoolSource(8, silent.loadedSpools().first { it.first == 8 }.second).nozzle, "no such sensor")
         val one = printer(Unit(0, listOf(red), "left"))
         assertNull(one.spoolSource(0, one.loadedSpools().single().second).nozzle)
     }
 
     @Test fun theAmsNozzleIsAssumedOnlyWhenThePrinterDoesNotReportIt() {
-        val report = json.parseToJsonElement("""{"print":{"ams":{"ams":[{"id":"0","info":"0x100","tray":[]},{"id":"1","tray":[]},{"id":"2","info":"0x000","tray":[]}]}}}""").jsonObject
+        val report = json.parseToJsonElement("""{"print":{"ams":{"ams":[{"id":"0","info":"0x100","tray":[]},{"id":"1","tray":[]},{"id":"2","info":"0x000","tray":[]},{"id":"3","info":"0xE00","tray":[]}]}}}""").jsonObject
         val sensors = lanEntities(LanConfig("192.0.2.9", "S1", "code", "X2D"), report, true).filter { it.first.key == "connected_nozzle" }.map { it.second }
-        assertEquals(listOf("left", "right", "right"), sensors.map { it.state })
-        assertEquals(listOf(null, JsonPrimitive(true), null), sensors.map { it.attrs["assumed"] })
+        assertEquals(listOf("left", "right", "right", "track_switch"), sensors.map { it.state })
+        assertEquals(listOf(null, JsonPrimitive(true), null, null), sensors.map { it.attrs["assumed"] })
+        // A number Pandy doesn't know says nothing either.
+        val other = json.parseToJsonElement("""{"print":{"ams":{"ams":[{"id":"0","info":"0x200","tray":[]}]}}}""").jsonObject
+        assertEquals(JsonPrimitive(true), lanEntities(LanConfig("192.0.2.9", "S1", "code", "X2D"), other, true).first { it.first.key == "connected_nozzle" }.second.attrs["assumed"])
     }
 }

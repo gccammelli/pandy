@@ -5,6 +5,7 @@ package io.github.gccammelli.pandy.studio.studio
 import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.slicer.EngineInfo
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceOutcome
@@ -50,7 +51,9 @@ class StudioFilamentsTest {
     /** The filaments the sliced file lists, whatever the job asked for; null lists what its objects use. */
     private var listed: List<Int>? = null
     private var maps: String? = null
+    private var engineId = "bambu"
     private val host = object : Platform by StudioTestHost(profiles) {
+        override suspend fun engineInfo() = EngineInfo("1", "e", "r", engineId, engineId)
         override suspend fun slice(job: SliceJob, onLog: (String) -> Unit): SliceRun {
             jobs += job
             fail?.let { throw IllegalStateException(it) }
@@ -101,7 +104,7 @@ class StudioFilamentsTest {
         assertEquals(listOf(SlicedFilament(1, null), SlicedFilament(3, null)), done.filaments)
         assertEquals(listOf("1", "3"), usedFilaments(done.filaments!!.map { it.id }).map { it["id"] })
         // A slot or an object that isn't there changes nothing.
-        chooseFilament(scene.objects[0].id, 3); chooseFilament(99, 1)
+        chooseFilament(scene.objects[0].id, 3); chooseFilament(scene.objects[0].id, -1); chooseFilament(99, 1)
         assertEquals(listOf(0, 2), scene.objects.map { it.filament }); assertIs<SliceState.Done>(state)
         chooseFilament(scene.objects[0].id, 1)
         assertIs<SliceState.Idle>(state)
@@ -113,7 +116,9 @@ class StudioFilamentsTest {
         setFilament(1, choice("PLA"), "#112233"); chooseFilament(scene.objects[1].id, 1)
         assertIs<SliceState.Done>(sliced())
         setColor(1, "#112233"); assertIs<SliceState.Done>(state)
+        chooseFilament(scene.objects[1].id, 1); assertIs<SliceState.Done>(state, "it has that one already")
         setColor(1, "#FFFFFF"); assertIs<SliceState.Idle>(state)
+        setColor(1, "white"); assertEquals("#808080", job()!!.filamentColors!![1], "the slicer only takes #RRGGBB")
     }
 
     @Test fun removingAFilamentMovesTheSettingsThatNameOneByNumber() = studio {
@@ -152,12 +157,23 @@ class StudioFilamentsTest {
         assertTrue(jobs.isEmpty())
         chooseFilament(scene.objects[0].id, 1)
         assertIs<SliceState.Done>(sliced())
+        set("wipe_tower_filament", Setting.One("9")); assertNull(filamentProblem(), "a filament that isn't there"); reset("wipe_tower_filament")
         // Only the supports in the other one is the same mix.
         set("enable_support", Setting.One("1")); set("support_interface_filament", Setting.One("1"))
         assertIs<SliceState.Failed>(sliced())
         // PLA and PETG only support each other badly: Bambu Studio allows them.
         setFilament(1, choice("PETG"), "#112233")
         assertIs<SliceState.Done>(sliced())
+    }
+
+    /** OrcaSlicer compares the filaments' temperatures itself, so Studio leaves the refusal to it. */
+    @Test fun orcaDecidesItselfWhatGoesTogether() {
+        engineId = "orca"
+        studio {
+            setFilament(1, choice("ABS"), "#112233"); chooseFilament(scene.objects[1].id, 1)
+            assertNull(filamentProblem())
+            assertIs<SliceState.Done>(sliced())
+        }
     }
 
     // ---------- Two nozzles ----------
@@ -183,6 +199,11 @@ class StudioFilamentsTest {
         // A removed slot takes its nozzle with it.
         chooseNozzle(0, "left"); removeFilament(0)
         assertEquals("right", chosenNozzle(0)); assertNull(chosenNozzle(1))
+        // The spools of the slots before a removed one stay theirs.
+        setFilament(0, choice("PLA"), "#112233", spool(0, "right")); setFilament(1, choice("PLA"), "#FFFFFF", spool(4, "left")); setFilament(2, choice("PLA"), "#FFFFFF", spool(5, "left"))
+        removeFilament(1)
+        assertEquals(listOf(0, 5), listOf(spoolOf(0)?.tray, spoolOf(1)?.tray))
+        removeFilament(1); setFilament(0, choice("PETG"), "#112233")
         // Unknown for all: the slicer chooses.
         chooseNozzle(0, null); setFilament(1, choice("PLA"), "#FFFFFF", spool(0, null))
         assertNull(job()!!.filamentMap)
@@ -198,6 +219,11 @@ class StudioFilamentsTest {
         assertEquals(listOf(SlicedFilament(3, null)), read("""<config><metadata key="nozzle_diameters" value="0.4,0.4"/><metadata key="filament_maps" value="1 1"/><filament id="3" type="PLA"/></config>"""))
     }
 
+    @Test fun beforeThePrintersLoadThereIsNothingToMap() = runBlocking {
+        val s = Studio(host, this)
+        assertFalse(s.twoNozzles); assertNull(s.filamentProblem())
+    }
+
     @Test fun aOneNozzlePrinterGetsNoNozzles() = studio {
         assertFalse(twoNozzles)
         setFilament(0, choice("PLA"), "#112233", spool(0, "right")); setFilament(1, choice("PLA"), "#112233", spool(1, "left"))
@@ -205,20 +231,33 @@ class StudioFilamentsTest {
     }
 
     @Test fun anotherPrinterKeepsTheFilamentsNumbers() = studio {
-        setFilament(1, choice("PETG"), "#112233"); setFilament(2, choice("ABS"), "#445566")
-        chooseFilament(scene.objects[1].id, 1)
+        setFilament(1, choice("PETG"), "#112233"); setFilament(2, choice("ABS"), "#445566", spool(3, null))
+        chooseFilament(scene.objects[1].id, 1); assertEquals(3, spoolOf(2)?.tray)
         choosePrinter(printers.flatMap { it.nozzles }.first { it.name == mini })
         // The A1 mini has no Bambu PETG here and no ABS at all.
         assertEquals(listOf("Bambu PLA Basic @BBL X1C", "Generic PETG @BBL A1M", "Bambu PLA Basic @BBL X1C"), filaments.map { it.first.name })
         assertEquals(listOf("#00AE42", "#112233", "#445566"), filaments.map { it.second })
         assertEquals(listOf(0, 1), scene.objects.map { it.filament })
+        assertNull(spoolOf(2), "a slot that became PLA doesn't print from the ABS spool")
+    }
+
+    @Test fun aPrinterWithoutADefaultFilamentStillKeepsTheSlots() {
+        val bare = "Bambu Lab A2 0.4 nozzle"
+        profiles["profiles/BBL.json"] = profiles.getValue("profiles/BBL.json").replace("""{"name":"$mini"""", """{"name":"$bare","sub_path":"machine/bare.json"},{"name":"$mini"""")
+        profiles["profiles/BBL/machine/bare.json"] = """{"type":"machine","name":"$bare","instantiation":"true","printer_model":"Bambu Lab A2","nozzle_diameter":["0.4"],"printable_height":"256"}"""
+        profiles["profiles/BBL/filament/gpetg.json"] = profiles.getValue("profiles/BBL/filament/gpetg.json").replace("[\"$mini\"]", "[\"$bare\"]")
+        studio {
+            setFilament(1, choice("ABS"), "#112233")
+            choosePrinter(printers.flatMap { it.nozzles }.first { it.name == bare })
+            assertEquals(listOf("Generic PETG @BBL A1M", "Generic PETG @BBL A1M"), filaments.map { it.first.name })
+        }
     }
 
     @Test fun aJobRefusesColoursAndNozzlesThatDontFitItsFilaments() {
         fun job(colors: List<String>?, map: List<Int>?) = SliceJob(byteArrayOf(1), "p", "q", listOf("a", "b"), filamentColors = colors, filamentMap = map)
         val good = job(listOf("#112233", "#AABBcc"), listOf(1, 2))
         assertEquals(good, job(listOf("#112233", "#AABBcc"), listOf(1, 2)))
-        assertFalse(good == job(listOf("#112233", "#AABBcd"), listOf(1, 2)) || good == job(listOf("#112233", "#AABBcc"), listOf(2, 2)))
+        assertFalse(good == job(listOf("#112233", "#AABBcd"), listOf(1, 2)) || good == job(listOf("#112233", "#AABBcc"), listOf(2, 2)) || good == good.copy(nozzleVolumeTypes = listOf("Standard", "Standard")))
         for (bad in listOf(listOf("#112233"), listOf("#112233", "red"), listOf("#112233", "#1122334"), listOf("#112233", "#112233;"))) assertFailsWith<IllegalArgumentException> { job(bad, null) }
         for (bad in listOf(listOf(1), listOf(0, 1), listOf(1, 3))) assertFailsWith<IllegalArgumentException> { job(null, bad) }
     }

@@ -540,6 +540,52 @@ class StudioTabTest {
         } finally { store.settings.putString("demo", demo) }
     }
 
+    /** A spool that can't print its filament says why, and the plate can't be sent until it's replaced. */
+    @Test fun thePrintSheetRefusesASpoolAPlateWithSeveralFilamentsCantPrintFrom() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null)
+        try {
+            val idle = printer.info.ids.getValue("sensor.print_status").let { Printer(printer.info, entities + (it to Entity(it, "idle", kotlinx.serialization.json.JsonObject(emptyMap())))) }
+            val (first, second) = idle.loadedSpools().filter { it.second.externalId == null }.take(2)
+            fun filament(id: Int, spool: Spool) = mapOf("id" to "$id", "type" to spool.type, "color" to "#%06X".format(spool.color.toInt() and 0xFFFFFF))
+            Nav.tab = STUDIO_TAB
+            show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Two.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(filament(1, first.second), filament(2, second.second)), nozzles = listOf("left", null)), idle) {} }
+            compose.onNodeWithText("1 · ${first.second.type} · left nozzle").assertExists()
+            compose.onNodeWithText("Printer access code").performTextInput("12345678")
+            compose.onAllNodesWithText("Print").onLast().assertIsEnabled() // the first is the title
+            compose.onNodeWithText("2 · ${second.second.type}").performClick()
+            compose.onAllNodesWithText("External spool").onLast().performClick()
+            compose.onNodeWithText("A plate with several filaments takes them all from an AMS, not from an external spool.").assertExists()
+            compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+        } finally { store.settings.putString("demo", demo) }
+    }
+
+    @Test fun thePrintSheetNamesTheFilamentNoSpoolIsLoadedFor() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null)
+        try {
+            val pps = List(2) { mapOf("id" to "${it + 1}", "type" to "PPS", "color" to "#FF0000") }
+            Nav.tab = STUDIO_TAB
+            show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Two.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", pps), printer) {} }
+            assertEquals(2, compose.onAllNodesWithText("No matching filament loaded", substring = true).fetchSemanticsNodes().size)
+            compose.onNodeWithText("prints from this spool too", substring = true).assertDoesNotExist()
+            compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+        } finally { store.settings.putString("demo", demo) }
+    }
+
+    @Test fun aLoadedSpoolCanBeAddedAsAnotherFilament() {
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profilesWithFilamentIds()), "Bambu Lab X1 Carbon 0.4 nozzle")
+        val (tray, spool) = printer.loadedSpools().first { it.second.type == "PLA" && it.second.externalId == null }
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 1, printer) {} }
+        compose.onNodeWithText("A${tray + 1}").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(null, tray), listOf(studio.spoolOf(0)?.tray, studio.spoolOf(1)?.tray))
+            assertEquals(colorHex(spool.color), studio.filaments[1].second)
+        }
+    }
+
     @Test fun printingAStudioPlateAsksBeforeItStarts() {
         var closed = 0
         val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))
@@ -568,15 +614,20 @@ class StudioTabTest {
         compose.runOnIdle { assertEquals(1, closed); assertEquals(1, Nav.tab); assertNull(StudioSession.print) }
     }
 
-    /** The printer's loaded spools head the filament sheet; picking one takes its profile and colour. */
-    @Test fun theFilamentSheetOffersTheLoadedSpools() {
+    /** The test profiles with filaments as the slicers list them: with the id a spool is recognised by, and a generic one. */
+    private fun profilesWithFilamentIds(): Map<String, String> {
         fun filament(name: String, id: String, type: String) = """{"type":"filament","name":"$name @BBL X1C","instantiation":"true","filament_id":"$id","filament_type":["$type"],
             "nozzle_temperature":["220"],"filament_vendor":["${name.substringBefore(' ')}"],"compatible_printers":["Bambu Lab X1 Carbon 0.4 nozzle"]}"""
         val base = io.github.gccammelli.pandy.studio.ui.studioTestProfiles
-        val profiles = base + mapOf(
+        return base + mapOf(
             "profiles/BBL.json" to base.getValue("profiles/BBL.json").replace("\"filament_list\":[", "\"filament_list\":[{\"name\":\"Generic PLA @BBL X1C\",\"sub_path\":\"filament/generic.json\"},"),
             "profiles/BBL/filament/generic.json" to filament("Generic PLA", "GFL99", "PLA"),
             "profiles/BBL/filament/pla.json" to filament("Bambu PLA Basic", "GFA00", "PLA"), "profiles/BBL/filament/petg.json" to filament("Bambu PETG HF", "GFG02", "PETG"))
+    }
+
+    /** The printer's loaded spools head the filament sheet; picking one takes its profile and colour. */
+    @Test fun theFilamentSheetOffersTheLoadedSpools() {
+        val profiles = profilesWithFilamentIds()
         val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X1 Carbon 0.4 nozzle")
         var closed = 0
         var connected by androidx.compose.runtime.mutableStateOf<Printer?>(null)

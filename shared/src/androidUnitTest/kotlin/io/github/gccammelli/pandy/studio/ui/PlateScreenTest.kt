@@ -39,9 +39,11 @@ import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.gcode.GcodeParser
 import io.github.gccammelli.pandy.studio.io.Stl
 import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceOutcome
 import io.github.gccammelli.pandy.studio.slicer.SliceRun
-import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.SlicedFilament
 import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.studio.studio.ViewMode
@@ -434,11 +436,12 @@ class PlateScreenTest {
 
     private val gcode = "; total estimated time: 1h 41m 21s\n; total filament length [mm] : 3716.44\n; total filament weight [g] : 11.17\nM83\n" +
         "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; FEATURE: Outer wall\nG1 X1 Y0 Z0.2 E0.5\n; FEATURE: Sparse infill\nG1 X2 Y0 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; FEATURE: Outer wall\nG1 X3 Y0 Z0.4 E0.5\n"
-    private fun sliced(warnings: List<String> = emptyList(), slicerWarnings: List<String> = emptyList(), file: ByteArray? = byteArrayOf(1, 2, 3)) {
+    private fun sliced(warnings: List<String> = emptyList(), slicerWarnings: List<String> = emptyList(), file: ByteArray? = byteArrayOf(1, 2, 3),
+                       studio: Studio = this.studio, filaments: List<SlicedFilament>? = null) {
         val model = GcodeParser.parse(gcode)
         val run = SliceRun(SliceOutcome(0, "Success."), 0, file, 10, emptyList(), null, slicerWarnings)
-        scene.preview = model; scene.layerLow = 1; scene.layerHigh = model.layers.size; scene.mode = ViewMode.PREVIEW
-        studio.state = SliceState.Done(run, model, warnings)
+        studio.scene.apply { preview = model; layerLow = 1; layerHigh = model.layers.size; mode = ViewMode.PREVIEW }
+        studio.state = SliceState.Done(run, model, warnings, filaments = filaments)
     }
 
     @Test fun whatTheSlicerWarnedAboutIsShownAndGoesToThePrintSheet() {
@@ -473,6 +476,31 @@ class PlateScreenTest {
         compose.onNodeWithContentDescription("Save").performClick()
         compose.runOnIdle { assertEquals(listOf("Mochi.gcode.3mf"), saved) }
         text("Saved to Downloads.").assertExists()
+    }
+
+    /** The print goes by what the sliced file lists: its filaments' numbers and the nozzle each was sliced for. */
+    @Test fun aPlateWithSeveralFilamentsIsHandedToPrintingWithTheirNumbersAndNozzles() {
+        val two = loadedStudio(StudioTestHost(withX2D()), "Bambu Lab X2D 0.4 nozzle")
+        val pla = two.filaments.single().first
+        two.setFilament(1, pla, "#112233"); two.setFilament(2, pla, "#FFFFFF")
+        two.addSample("Mochi", Shapes.box(20f, 20f, 20f))
+        sliced(studio = two, filaments = listOf(SlicedFilament(1, "right"), SlicedFilament(3, "left")))
+        show(two)
+        text("Print").performClick()
+        compose.runOnIdle {
+            val p = assertNotNull(StudioSession.print)
+            assertEquals(listOf("1" to "#00AE42", "3" to "#FFFFFF"), p.filaments.map { it["id"] to it["color"] })
+            assertEquals(listOf<String?>("right", "left"), p.nozzles)
+        }
+    }
+
+    @Test fun aFullPlateOffersNoMoreFilaments() {
+        val pla = studio.filaments.single().first
+        repeat(SliceJob.MAX_FILAMENTS - 2) { studio.setFilament(it + 1, pla, "#112233") }
+        show()
+        text("Filament").assertExists()
+        compose.runOnIdle { studio.setFilament(SliceJob.MAX_FILAMENTS - 1, pla, "#112233") }
+        text("Filament").assertDoesNotExist()
     }
 
     @Test fun warningsBlockPrintingAndTreeSupportsCarryANote() {
