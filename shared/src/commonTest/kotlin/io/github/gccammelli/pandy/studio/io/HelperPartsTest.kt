@@ -5,7 +5,10 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.projectPlates
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** Negative parts, modifiers, support blockers and the like are never read as solid. */
 class HelperPartsTest {
@@ -97,7 +100,22 @@ class HelperPartsTest {
         refused(two, file to config.replace("\"9\"", "\"2\"").replace("part id=\"2\"", "part id=\"1\"")) // a part's own settings
         refused(two, file to config.replace("<part id=\"2\"", "<part id=\"2\" lastid=\"5\""))
         refused(two, file to "<config><object id=\"9\">$modifier</object><object id=\"9\">$modifier</object></config>")
+        for (id in listOf(" 9", "")) refused(two, file to config.replace("\"9\"", "\"$id\"")) // 0 to the slicers
+        for (id in listOf(" 2", "")) refused(two, file to config.replace("\"2\"", "\"$id\""))
+        for (place in listOf("./Metadata/", "/Metadata/", "")) refused(two, place + "model_settings.config" to config) // the slicers don't look there
         read(two, file to " ").let { assertEquals(24, it.mesh.triangleCount) }
+    }
+
+    /** Each of these small files once kept the reader busy for a minute or more, where no time limit could stop it. */
+    @Test fun filesMadeToTakeForeverAreSoonDone() {
+        val many = 200_000; val file = "Metadata/model_settings.config"; val config = """<config><object id="9">$modifier</object></config>"""
+        val start = TimeSource.Monotonic.markNow()
+        for (tag in listOf("<metadata name ", "<item ", "<item objectid ")) assertTrue(ThreeMf.splitCopies(("<model>" + tag.repeat(many)).encodeToByteArray()).isEmpty())
+        for ((open, close) in listOf("<object id=\"9\">" to "</object>", "<part id=\"2\" subtype=\"modifier_part\">" to "</part>"))
+            assertFailsWith<IllegalArgumentException> { read(two, file to "<config>" + open.repeat(many) + close.repeat(many) + "</config>") }
+        val archive = Zip.open(Zip.write(listOf(file to (config + "<!--" + "<plate><model_instance>".repeat(many) + "-->").encodeToByteArray())))
+        assertNull(projectPlates(archive))
+        assertTrue(start.elapsedNow() < 30.seconds, "${start.elapsedNow()}")
     }
 
     /** The slicers ignore the mesh of an object that has components. */

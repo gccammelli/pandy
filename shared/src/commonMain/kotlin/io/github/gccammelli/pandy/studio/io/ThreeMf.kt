@@ -99,7 +99,7 @@ object ThreeMf {
             if(only!=null&&(objectId to instance) !in only) continue
             val node=rootModel.objects[objectId] ?: throw IllegalArgumentException("3MF object $objectId was not found")
             val (mesh,own)=solidMesh(node,rootModel,::document,types)
-            val helpers=if(!own.isEmpty && objectId in split) own.copy(lostInPrint=true) else own
+            val helpers=if(!own.isEmpty && objectId in split) own.copy(lostInPrint=own.kinds) else own
             val transform=parseTransform(item.attrs["transform"])
             val scaled=scaleMesh(mesh,rootModel.unit)
             val mmTransform=Mat4.translation(transform.m[12]*rootModel.unit,transform.m[13]*rootModel.unit,transform.m[14]*rootModel.unit) * Mat4(floatArrayOf(transform.m[0],transform.m[1],transform.m[2],0f,transform.m[4],transform.m[5],transform.m[6],0f,transform.m[8],transform.m[9],transform.m[10],0f,0f,0f,0f,1f))
@@ -168,20 +168,22 @@ object ThreeMf {
 
     /**
      * What an object's parts are; null: solid. [parts]: each part's id and type, as Bambu Studio and OrcaSlicer write
-     * them. [ranges]: PrusaSlicer's parts, which are triangles of the object's own mesh. [lostInPrint]: [HelperParts].
+     * them. [ranges]: PrusaSlicer's parts, which are triangles of the object's own mesh. [lostInPrint]: as in [HelperParts].
      */
-    private class PartTypes(val parts: List<Pair<String, PartKind?>> = emptyList(), val ranges: List<Pair<IntRange, PartKind?>> = emptyList(), val lostInPrint: Boolean = false) {
+    private class PartTypes(val parts: List<Pair<String, PartKind?>> = emptyList(), val ranges: List<Pair<IntRange, PartKind?>> = emptyList(), val lostInPrint: Set<PartKind> = emptySet()) {
         private val byId = parts.reversed().toMap() // of several with one id, the first
         fun kind(index: Int, id: String): PartKind? = parts.getOrNull(index)?.takeIf { it.first == id }.let { if (it != null) it.second else byId[id] }
     }
 
-    /** An id as the slicers read it: the number it starts with. */
-    internal fun idOf(id: String?): String = id.orEmpty().trim().let { t -> Regex("""[+-]?\d+""").matchAt(t, 0)?.value?.toIntOrNull()?.toString() ?: t }
+    /** An id as the slicers read it: the number it starts with. They take one without for 0, and here it stays as it is. */
+    internal fun idOf(id: String?): String = id.orEmpty().let { t -> Regex("""[+-]?\d+""").matchAt(t, 0)?.value?.toIntOrNull()?.toString() ?: t }
 
     /** The text of the settings file [name], however its name is written; null when there is none. One that can't be read throws. */
     internal fun settings(archive: ZipArchive, name: String): String? {
-        val files = archive.names.filter { it.replace('\\', '/').equals(name, ignoreCase = true) }
+        val files = archive.names.filter { "/$it".replace('\\', '/').endsWith("/" + name.substringAfterLast('/'), ignoreCase = true) }
         require(files.size < 2) { "This project has two files named $name." }
+        // The slicers would miss it there, and take every part for solid.
+        require(files.all { it.replace('\\', '/').equals(name, ignoreCase = true) }) { "This project's $name is in the wrong place." }
         val file = files.firstOrNull() ?: return null
         val text = zip { archive.read(file)!! }.decodeToString()
         // UTF-16 and texts with abbreviations of their own, which no slicer writes.
@@ -200,6 +202,10 @@ object ThreeMf {
         fun objects(file: String): List<Node> {
             val text = settings(archive, file) ?: return emptyList()
             val root = try { parseXml(text, onStep) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
+            // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
+            var level = root.children.toList()
+            repeat(20) { level = level.flatMap { it.children } }
+            require(level.isEmpty()) { "This project's $file can't be read." }
             return Node("", emptyMap()).apply { children += root }.all("object")
         }
         fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
@@ -212,17 +218,17 @@ object ThreeMf {
                 require(first != null && last != null) { UNCLEAR }
                 first..last to kind
             }
-            require(types.put(idOf(o.attrs["id"]), PartTypes(ranges = ranges, lostInPrint = true)) == null) { UNCLEAR }
+            require(types.put(idOf(o.attrs["id"]), PartTypes(ranges = ranges, lostInPrint = volumes.mapNotNullTo(HashSet()) { it.second })) == null) { UNCLEAR }
         }
         for (o in objects("Metadata/model_settings.config")) {
-            var lost = false
+            val lost = HashSet<PartKind>()
             val parts = o.all("part", "volume").map { part ->
                 // Older files have the type in the part's metadata, which goes before its attribute.
                 val type = part.metadata("part_type", "volume_type") ?: part.attrs["subtype"]
                 val kind = PartKind.of(type)
                 if (kind != null) {
                     require((part.attrs["lastid"]?.toIntOrNull() ?: 0) <= 0) { UNCLEAR }
-                    if ('_' !in type!!) lost = true // PrusaSlicer's names, which mean nothing to the others in this file
+                    if ('_' !in type!!) lost += kind // PrusaSlicer's names, which mean nothing to the others in this file
                 }
                 idOf(part.attrs["id"]) to kind
             }
@@ -238,11 +244,17 @@ object ThreeMf {
      */
     internal fun splitCopies(model: ByteArray): Set<String> {
         val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
-        if (Regex("""<metadata\s[^>]*\bname\s*=\s*["']Application["'][^>]*>BambuStudio-""").containsMatchIn(head)) return emptySet()
+        val name = Regex("""\sname\s*=\s*["']Application["']""")
+        val own = head.splitToSequence("<metadata").drop(1).any { it.substringAfter('>', "").startsWith("BambuStudio-") && name.containsMatchIn(it.substringBefore('>')) }
+        return if (own) emptySet() else buildIds(model).groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+    }
+
+    /** The ids of the objects that the root model document [model] prints, once for each copy. */
+    private fun buildIds(model: ByteArray): List<String> {
         val build = "<build".encodeToByteArray()
         val start = (model.size - build.size downTo 0).firstOrNull { i -> build.indices.all { model[i + it] == build[it] } } ?: 0
-        return Regex("""<(?:[\w.-]+:)?item\s[^>]*?\bobjectid\s*=\s*["']([^"']*)""").findAll(model.decodeToString(start)).map { idOf(it.groupValues[1]) }
-            .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        // Only the build has this attribute there. A pattern for the whole tag takes minutes on a file with thousands of unfinished ones.
+        return Regex("""\sobjectid\s*=\s*["']([^"']*)""").findAll(model.decodeToString(start)).map { idOf(it.groupValues[1]) }.toList()
     }
 
     private fun parseMesh(meshNode:Node):Mesh {
