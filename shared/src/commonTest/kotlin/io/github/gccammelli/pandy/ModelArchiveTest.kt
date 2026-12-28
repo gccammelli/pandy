@@ -48,6 +48,19 @@ class ModelArchiveTest {
         assertEquals("lid.stl", lid.name); assertContentEquals(stl, lid.bytes)
     }
 
+    @Test fun unpackingAnStlCanBeStoppedAllAlong() {
+        val big = ByteArray(84 + 50 * 60_000).also { for (k in 0..3) it[80 + k] = (60_000 shr (8 * k)).toByte() } // 3 MB
+        for (pack in listOf(Zip.write(listOf("a.stl" to big, "b.stl" to stl)), Zip.write(listOf("a.stl" to big, "b.stl" to stl), deflate = false))) {
+            val a = many(pack).first(); var all = 0
+            assertContentEquals(big, a.unpack { all++ }.bytes); assertTrue(all >= 4, "$all")
+            for (at in 1..all) {
+                var n = 0
+                assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { a.unpack { if (++n == at) throw kotlin.coroutines.cancellation.CancellationException("closed") } }
+                assertEquals(at, n)
+            }
+        }
+    }
+
     @Test fun openingAModelFromTheListCanBeStopped() {
         val pack = zip("a.3mf" to threeMf, "b.stl" to stl); val a = many(pack).single { it.name == "a.3mf" }
         assertFailsWith<kotlin.coroutines.cancellation.CancellationException> { a.unpack { throw kotlin.coroutines.cancellation.CancellationException("closed") } }

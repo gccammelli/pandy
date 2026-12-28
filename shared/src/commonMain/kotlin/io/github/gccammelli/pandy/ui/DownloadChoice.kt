@@ -27,6 +27,7 @@ import io.github.gccammelli.pandy.PrintableDownload
 import io.github.gccammelli.pandy.WebDownload
 import io.github.gccammelli.pandy.openPrintable
 import io.github.gccammelli.pandy.OUT_OF_MEMORY
+import io.github.gccammelli.pandy.OriginalDownload
 import io.github.gccammelli.pandy.studio.io.isOutOfMemory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,7 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
                     is PrintableDownload.Model -> {
                         // Not once the sheet is on its way out: it is closed then, and this stops with it.
                         snapshotFlow { sheet.now }.first { it }
-                        print(WebDownload(null, found.name, null, found.bytes, printSheet = true)); return@LaunchedEffect
+                        print(WebDownload(null, found.name, null, found.bytes, printSheet = true, original = OriginalDownload(WebDownload(d.url, d.name, d.cookies, bytes)))); return@LaunchedEffect
                     }
                 }
             } catch (e: CancellationException) {
@@ -97,7 +98,8 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
             }
             is Choice.Pick -> {
                 val folders = now.models.distinctBy { it.folder }.size > 1 // one folder for all of them tells nothing
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                // Takes the height the button below leaves, which stays in sight on a short screen too.
+                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp)) {
                     items(now.models) { m ->
                         Column(Modifier.fillMaxWidth().clickable { stage = Choice.Open(m, now.models) }.padding(vertical = 12.dp)) {
                             T(m.name, 16.sp, maxLines = 2)

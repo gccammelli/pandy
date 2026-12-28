@@ -5,6 +5,7 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.crc32
 import io.github.gccammelli.pandy.inflateRaw
 import io.github.gccammelli.pandy.zipStored
+import kotlin.coroutines.cancellation.CancellationException
 
 actual fun isOutOfMemory(e: Throwable) = e is OutOfMemoryError
 
@@ -30,14 +31,15 @@ actual object Zip {
         override val names get() = listed.keys
         override fun size(name: String) = listed.getValue(name).size
         override fun obstacle(name: String) = listed.getValue(name).obstacle
-        override fun read(name: String) = listed[name]?.let { e ->
+        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { e ->
             if (e.obstacle != null) bad("$name can't be unpacked (${e.obstacle})")
+            onStep()
             val raw = bytes.copyOfRange(e.start, e.start + e.packed)
             val data = when (e.method) {
                 0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
-                else -> runCatching { inflateRaw(raw, e.size.toInt()) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
+                else -> runCatching { inflateRaw(raw, e.size.toInt(), onStep) }.getOrElse { if (isOutOfMemory(it) || it is CancellationException) throw it; bad("invalid data") }
             }
-            if (crc32(data).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
+            if (crc32(data, onStep).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
             data
         }
     }

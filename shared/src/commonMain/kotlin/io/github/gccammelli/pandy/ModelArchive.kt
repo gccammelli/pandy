@@ -28,7 +28,7 @@ internal class ArchivedModel(private val archive: ZipArchive, private val entry:
         archive.obstacle(entry)?.let { throw cantUnpack(name, it) }
         if (size > MAX_ARCHIVED_MODEL_BYTES) throw ApiException("\"$name\" is too large to print from the phone (64 MiB maximum)")
         // The declared size is the most the reader unpacks: it stops at the first byte beyond it, so a false one can't get around the limit.
-        val bytes = archive.read { it == entry }.getValue(entry)
+        val bytes = archive.read(entry, onStep)!!
         // Only a model: an archive in the archive isn't opened.
         if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(name, Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES))) named(name, bytes) else throw ApiException("\"$name\" isn't a model Pandy can read")
     }

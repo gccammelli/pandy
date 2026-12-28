@@ -89,6 +89,7 @@ Pandy asks whether to **Print** or **Save** it. **Print** opens the same print s
 - RAR, 7z and password-protected files can only be saved: unpack them with another app. On Android you can then
   open the model in the Studio tab; on iPhone, which has no Studio tab, use another slicer.
 - In a ZIP where only some files have a password, the others can still be printed.
+- If a model turns out to be damaged on the print sheet, **Save** there keeps the file you downloaded.
 - A download and a model in a ZIP can each be up to 64 MB, if the phone has enough memory for them.
 
 **Save** on Android keeps the file on the phone. On iPhone it opens the share sheet: choose there where the file goes, for example

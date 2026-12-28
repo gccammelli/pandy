@@ -1192,6 +1192,89 @@ class ScreenTest {
         } finally { openDownload=realOpen }
     }
 
+    /** Looks like an STL, but has no model in it, which only shows once the print sheet converts it. */
+    private val hollowStl="solid x\nfacet\nendsolid x\n".encodeToByteArray()
+
+    @Test fun aCults3dModelThePrintSheetCantUseIsSavedWithoutFetchingItAgain() = cults3dDownload("part.stl",{ hollowStl }) { fetched,again ->
+        compose.onNodeWithText("Print").performClick(); waitForText("has no model in it")
+        compose.onNodeWithText("Save").performClick()
+        val (name,_,bytes)=saved(); assertEquals("part.stl",name); org.junit.Assert.assertArrayEquals(hollowStl,bytes); assertEquals(1,fetched())
+        org.junit.Assert.assertNull(debugDownload.value); again(); compose.onNodeWithText(choice).assertExists()
+    }
+
+    @Test fun aDamagedModelOutOfACults3dZipSavesTheWholeZip() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "hollow.stl" to hollowStl))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("hollow.stl"); compose.onNodeWithText("hollow.stl").performClick(); waitForText("has no model in it")
+            compose.onNodeWithText("Save the whole file").performClick()
+            val (name,mime,bytes)=saved(); assertEquals("pack.zip" to "application/zip",name to mime); org.junit.Assert.assertArrayEquals(zip,bytes); assertEquals(1,fetched())
+        }
+    }
+
+    /** Runs out of memory the first [times] an STL is wrapped. */
+    private fun shortOfMemory(times: Int,test: (wraps: () -> Int) -> Unit) {
+        val real=wrapStl; val wraps=java.util.concurrent.atomic.AtomicInteger()
+        wrapStl={ if (wraps.incrementAndGet()<=times) throw OutOfMemoryError("Java heap space") else real(it) }
+        try { test { wraps.get() } } finally { wrapStl=real }
+    }
+
+    @Test fun theZipIsLetGoWhenTheModelNeedsItsMemory() = shortOfMemory(1) { wraps ->
+        cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("Select a Print Profile")
+            assertEquals(2,wraps()); assertEquals(1,fetched()); org.junit.Assert.assertNull(debugDownload.value!!.original!!.file.bytes)
+        }
+    }
+
+    @Test fun aModelThatDoesntFitEvenWithoutItsZipCanStillBeSaved() = shortOfMemory(9) { wraps ->
+        cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("needs more memory than the phone has free")
+            assertEquals(2,wraps()); compose.onNodeWithText("Save the whole file").performClick()
+            org.junit.Assert.assertArrayEquals(twoModels,saved().third); assertEquals(2,fetched()) // the ZIP was given up, so it is fetched again
+        }
+    }
+
+    @Test fun aSingleModelThatDoesntFitIsNotTriedTwice() = shortOfMemory(9) { wraps ->
+        cults3dDownload("part.stl",{ stlBytes() }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("needs more memory than the phone has free"); assertEquals(1,wraps())
+            compose.onNodeWithText("Save").performClick(); org.junit.Assert.assertArrayEquals(stlBytes(),saved().third); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun theZipIsNotKeptOnceItsModelIsRead() = cults3dDownload("pack.zip",{ twoModels }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("Select a Print Profile")
+        org.junit.Assert.assertNull(debugDownload.value!!.original!!.file.bytes)
+    }
+
+    @Test fun aModelFromAnotherSiteGetsNoSaveOnThePrintSheet() {
+        debugDownload.value=WebDownload(null,"x.stl",null,hollowStl,true)
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { ModelsTab() } } }
+        waitForText("has no model in it"); compose.onNodeWithText("Save",substring=true).assertDoesNotExist()
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun onAShortScreenTheButtonUnderALongCults3dListStaysInSight() = longListKeepsItsButton()
+    @Config(sdk = [35], qualifiers = "w640dp-h360dp-land")
+    @Test fun onItsSideTheButtonUnderALongCults3dListStaysInSight() = longListKeepsItsButton()
+    private fun longListKeepsItsButton() {
+        val zip=zipStored((10..60).map { "Part $it.stl" to stlBytes() })
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+            compose.onNodeWithText("Save the whole file instead").assertIsDisplayed()
+            val button=compose.onNodeWithText("Save the whole file instead").fetchSemanticsNode()
+            org.junit.Assert.assertEquals(button.size.height.toFloat(),button.boundsInRoot.height,1f) // all of it
+            compose.onNodeWithText("Part 10.stl").assertIsDisplayed()
+            compose.onNodeWithText("Save the whole file instead").performClick(); org.junit.Assert.assertArrayEquals(zip,saved().third)
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun aVeryLongDownloadNameLeavesRoomForPrintAndSave() {
+        val name="long name ".repeat(400)+".zip"
+        cults3dDownload(name,{ twoModels },url="https://downloader.cults3d.com/a/1") { _,_ ->
+            compose.onNodeWithText("Print").assertIsDisplayed(); compose.onNodeWithText("Save").assertIsDisplayed()
+        }
+    }
+
     @Test fun aLockedModelInACults3dZipSaysSoAndAnotherCanBePicked() {
         val zip=zipStored(listOf("good.stl" to stlBytes(), "lock.stl" to stlBytes())).also { b ->
             for (i in 0..b.size-54) { val n=when(b[i+2].toInt()) { 1 -> 46; 3 -> 30; else -> continue }

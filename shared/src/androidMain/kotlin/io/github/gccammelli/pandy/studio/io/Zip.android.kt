@@ -35,7 +35,7 @@ actual object Zip {
         override val names get() = listed.keys
         override fun size(name: String) = listed.getValue(name).length
         override fun obstacle(name: String) = listed.getValue(name).obstacle
-        override fun read(name: String) = listed[name]?.let { unpack(bytes, it) }
+        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { unpack(bytes, it, onStep) }
     }
 
     /** The entries a stream reader finds in [bytes], written to a new archive as they are read: never all of them unpacked. */
@@ -150,9 +150,10 @@ actual object Zip {
         return listed
     }
 
-    private fun unpack(bytes: ByteArray, entry: Listed): ByteArray {
+    private fun unpack(bytes: ByteArray, entry: Listed, onStep: () -> Unit): ByteArray {
         val (name, method, crc, start, packed, length) = entry
         require(entry.obstacle == null) { "Malformed ZIP archive: $name can't be unpacked (${entry.obstacle})" }
+        onStep()
         val data = when (method) {
             0 -> { require(packed == length) { "Malformed ZIP archive: $name is damaged" }; bytes.copyOfRange(start.toInt(), (start + length).toInt()) }
             else -> {
@@ -162,6 +163,7 @@ actual object Zip {
                     inflater.setInput(bytes, start.toInt(), packed.toInt())
                     val out = ByteArrayOutputStream(minOf(length, 1L shl 20).toInt()); val buf = ByteArray(1 shl 16)
                     while (!inflater.finished()) {
+                        onStep()
                         val r = inflater.inflate(buf)
                         require(!(r == 0 && !inflater.finished() && (inflater.needsInput() || inflater.needsDictionary())) && out.size() + r <= length) { "Malformed ZIP archive: $name is damaged" }
                         out.write(buf, 0, r)
@@ -172,7 +174,8 @@ actual object Zip {
                 } finally { inflater.end() }
             }
         }
-        val check = CRC32(); check.update(data)
+        val check = CRC32()
+        for (at in data.indices step (1 shl 20)) { onStep(); check.update(data, at, minOf(1 shl 20, data.size - at)) }
         require(check.value == crc) { "Malformed ZIP archive: $name is damaged" }
         return data
     }

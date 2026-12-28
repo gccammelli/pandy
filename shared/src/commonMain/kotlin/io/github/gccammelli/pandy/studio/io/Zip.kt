@@ -19,8 +19,8 @@ abstract class ZipArchive {
     abstract fun size(name: String): Long
     /** What keeps entry [name], one of [names], from being unpacked; null when nothing does. [read] throws for such an entry only. */
     abstract fun obstacle(name: String): ZipObstacle?
-    /** Entry [name], unpacked; null when the archive has none. A damaged one throws. */
-    abstract fun read(name: String): ByteArray?
+    /** Entry [name], unpacked; null when the archive has none. A damaged one throws. [onStep] is called all along; throwing from it stops that. */
+    abstract fun read(name: String, onStep: () -> Unit = {}): ByteArray?
     /** The entries whose name [wanted] takes, unpacked. */
     fun read(wanted: (String) -> Boolean): Map<String, ByteArray> = names.filter(wanted).associateWith { read(it)!! }
 }

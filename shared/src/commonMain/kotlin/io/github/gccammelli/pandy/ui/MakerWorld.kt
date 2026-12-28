@@ -114,6 +114,9 @@ import kotlin.math.sin
 /** Fetches a model file; a variable only so tests can supply or fail the download without a network. */
 internal var downloadModel: suspend (String, String?) -> ByteArray = ::download
 
+/** Wraps an STL for the slicer; a variable only so tests can fail it. */
+internal var wrapStl: (ByteArray) -> ByteArray = { io.github.gccammelli.pandy.stlTo3mf(it) }
+
 /** Reads a model's 3D preview meshes; a variable only so tests can slow or fail it. */
 internal var loadPreviewMeshes: suspend (ByteArray) -> Map<Int, io.github.gccammelli.pandy.PreviewMesh> = { readPreviewMeshes(it) }
 
@@ -146,7 +149,7 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
                 if (printDownload == null) choice = d else platform.toast(PRINT_SHEET_BUSY)
             } else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
-        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }) { sheetBack = it } }
+        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null) { fileDownload = it; printDownload = null } else platform.toast("A download is already in progress") }) { sheetBack = it } }
     }
     choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
         choice = null
@@ -214,7 +217,7 @@ private enum class PreviewScheme { Model, Printer }
  */
 @Composable
 fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer,
-                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, registerBack: (((() -> Unit)?) -> Unit) = {}) {
+                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, save: ((WebDownload) -> Unit)? = null, registerBack: (((() -> Unit)?) -> Unit) = {}) {
     val st by Repo.state.collectAsState()
     val p = st.printer() ?: return close()
     val err = errorToast()
@@ -288,11 +291,11 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         slicerSettings = emptyMap()
         slicerSettingInfo = emptyList()
         buildPlate = printerBed ?: "Textured PEI Plate"
-        runCatching {
+        suspend fun prepare() {
             val downloaded = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
             // Thingiverse and Printables mostly offer STL: wrapped into a plain 3MF, sliced with the printer's own settings.
             val isStl = io.github.gccammelli.pandy.looksLikeStl(downloaded)
-            val bytes = if (isStl) withContext(Dispatchers.Default) { io.github.gccammelli.pandy.stlTo3mf(downloaded) } else downloaded
+            val bytes = if (isStl) withContext(Dispatchers.Default) { wrapStl(downloaded) } else downloaded
             stlSource = downloaded.takeIf { isStl }
             data = bytes
             if (platform.studio != null) studioModel = if (isStl) downloaded else bytes
@@ -310,6 +313,15 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 buildPlate = buildPlateLabel(it.plates.first().bedType) ?: printerBed ?: "Textured PEI Plate"
             }
             step = Step.Ready
+        }
+        runCatching {
+            try { prepare() } catch (e: Throwable) {
+                // Short of memory: once more without the ZIP the model came from, which is only kept for Save.
+                if (!io.github.gccammelli.pandy.studio.io.isOutOfMemory(e) || d.original?.release(d.bytes) != true) throw e
+                data = null; stlSource = null; studioModel = null
+                prepare()
+            }
+            d.original?.release(d.bytes)
         }.onFailure { failed = if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(it)) io.github.gccammelli.pandy.OUT_OF_MEMORY else it.message ?: it.toString() }
     }
 
@@ -448,6 +460,11 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     if (failed != null) {
         PreparePage("Prepare to Print", close) {
             T(failed!!, 14.sp, C.Red, lh = 20.sp)
+            val original = d.original?.file
+            if (original != null && save != null) {
+                Gap(20.dp)
+                AccentButton(if (original.bytes === d.bytes) "Save" else "Save the whole file") { save(original) }
+            }
         }
         return
     }
