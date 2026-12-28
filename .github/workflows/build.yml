@@ -29,6 +29,16 @@ jobs:
         with:
           cache-disabled: true
 
+      # Maven Central sometimes refuses one of these for a while (HTTP 429), for longer than Gradle itself keeps trying.
+      - name: Fetch the test libraries
+        run: |
+          for wait in 30 60 120; do
+            ./gradlew fetchTestLibraries && exit 0
+            echo "::warning::A test library couldn't be downloaded; trying again in $wait seconds"
+            sleep "$wait"
+          done
+          ./gradlew fetchTestLibraries
+
       - name: Test
         run: |
           python3 .github/scripts/public_issue_patch.py --self-test
