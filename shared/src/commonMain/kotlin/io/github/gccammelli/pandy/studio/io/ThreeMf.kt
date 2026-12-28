@@ -10,8 +10,11 @@ import io.github.gccammelli.pandy.studio.model.Vec3
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
 
-/** A named mesh placement in a 3MF scene, with its layer heights (uniform unless the file or the editor set them). */
-data class SceneObject(val name: String, val mesh: Mesh, val transform: Mat4, val layers: LayerHeights = LayerHeights.UNIFORM)
+/**
+ * A named mesh placement in a 3MF scene, with its layer heights (uniform unless the file or the editor set them).
+ * [helpers]: the parts of the file's object that aren't solid and so aren't in [mesh].
+ */
+data class SceneObject(val name: String, val mesh: Mesh, val transform: Mat4, val layers: LayerHeights = LayerHeights.UNIFORM, val helpers: HelperParts = HelperParts.NONE)
 
 /** Reads common 3MF package layouts and writes a deterministic plain project. */
 object ThreeMf {
@@ -87,35 +90,90 @@ object ThreeMf {
         val result=ArrayList<Pair<Pair<String,Int>,SceneObject>>();val builds=rootModel.root.child("build")?.children.orEmpty().filter { it.name.local()=="item" }
         var number=1; val seen=HashMap<String,Int>()
         val layers=LayerFiles.read(zip { archive.read(LayerFiles::isLayerFile) }, rootModel.objects.keys.toList())
+        val types=partTypes(archive,onStep)
         for(item in builds) {
             val objectId=item.attrs["objectid"] ?: throw IllegalArgumentException("3MF build item has no objectid")
             val instance=seen.getOrElse(objectId) { 0 }; seen[objectId]=instance+1
             if(only!=null&&(objectId to instance) !in only) continue
             val node=rootModel.objects[objectId] ?: throw IllegalArgumentException("3MF object $objectId was not found")
-            val mesh=resolveMesh(node,rootModel,::document,HashSet())
+            val (mesh,helpers)=solidMesh(node,rootModel,::document,types[objectId] ?: PartTypes())
             val transform=parseTransform(item.attrs["transform"])
             val scaled=scaleMesh(mesh,rootModel.unit)
             val mmTransform=Mat4.translation(transform.m[12]*rootModel.unit,transform.m[13]*rootModel.unit,transform.m[14]*rootModel.unit) * Mat4(floatArrayOf(transform.m[0],transform.m[1],transform.m[2],0f,transform.m[4],transform.m[5],transform.m[6],0f,transform.m[8],transform.m[9],transform.m[10],0f,0f,0f,0f,1f))
-            result.add((objectId to instance) to SceneObject(node.attrs["name"] ?: "Object $number",scaled,mmTransform,layers[objectId] ?: LayerHeights.UNIFORM));number++
+            result.add((objectId to instance) to SceneObject(node.attrs["name"] ?: "Object $number",scaled,mmTransform,layers[objectId] ?: LayerHeights.UNIFORM,helpers));number++
         }
         return result
     }
 
-    private fun resolveMesh(node:Node, model:Model, document:(String)->Model?, visiting:MutableSet<Node>):Mesh {
+    /** A mesh an object is made of: the [node] that has it, [depth] components down, and [place], which takes it to the object. */
+    private class Part(val node: Node, val depth: Int, val place: (Mesh) -> Mesh)
+
+    /** The object's own mesh and those of its components, however deep, in document order. */
+    private fun parts(node: Node, model: Model, document: (String) -> Model?, visiting: MutableSet<Node> = HashSet(), depth: Int = 0, place: (Mesh) -> Mesh = { it }): List<Part> {
         require(visiting.add(node)) { "Cyclic 3MF object components" }
-        var mesh=node.child("mesh")?.let { parseMesh(it) } ?: Mesh.empty
-        val components=node.child("components")?.children.orEmpty().filter { it.name.local()=="component" }
-        for(c in components) {
-            val id=c.attrs["objectid"] ?: throw IllegalArgumentException("3MF component has no objectid")
-            val path=c.attrs.entries.firstOrNull { it.key.substringAfter(':')=="path" }?.value
-            val refModel=if(path==null) model else document(normalizePath(path)) ?: throw IllegalArgumentException("3MF component model not found: $path")
-            val ref=refModel.objects[id] ?: throw IllegalArgumentException("3MF component object $id was not found")
-            val childMesh=resolveMesh(ref,refModel,document,visiting).let { scaleMesh(it,refModel.unit/model.unit) }
-            val transform=parseTransform(c.attrs["transform"])
-            mesh=mesh.merged(childMesh.transformed(transform))
+        val parts = ArrayList<Part>()
+        if (node.child("mesh") != null) parts += Part(node, depth, place)
+        for (c in node.child("components")?.children.orEmpty().filter { it.name.local() == "component" }) {
+            val id = c.attrs["objectid"] ?: throw IllegalArgumentException("3MF component has no objectid")
+            val path = c.attrs.entries.firstOrNull { it.key.substringAfter(':') == "path" }?.value
+            val refModel = if (path == null) model else document(normalizePath(path)) ?: throw IllegalArgumentException("3MF component model not found: $path")
+            val ref = refModel.objects[id] ?: throw IllegalArgumentException("3MF component object $id was not found")
+            val transform = parseTransform(c.attrs["transform"])
+            parts += parts(ref, refModel, document, visiting, depth + 1) { place(scaleMesh(it, refModel.unit / model.unit).transformed(transform)) }
         }
         visiting.remove(node)
-        return mesh
+        return parts
+    }
+
+    /** The object's solid parts as one mesh, and what its other parts were. [types]: what its slicer says each part is. */
+    private fun solidMesh(node: Node, model: Model, document: (String) -> Model?, types: PartTypes): Pair<Mesh, HelperParts> {
+        val parts = parts(node, model, document)
+        // The slicers go through the components level by level, passing over empty ones, and look for each at the same
+        // place in the list of types first: two model files can each have a part 1.
+        val listed = if (types.parts.isEmpty()) emptyMap() else
+            parts.filter { (it.node.child("mesh")?.child("triangles")?.packed?.count ?: 0) > 0 }.sortedBy { it.depth }.withIndex().associate { (i, part) -> part to i }
+        var left = HelperParts.NONE
+        val meshes = parts.mapNotNull { part ->
+            val kind = listed[part]?.let { types.kind(it, part.node.attrs["id"]) }
+            if (kind != null) { left += HelperParts(setOf(kind)); return@mapNotNull null }
+            val ranges = if (part.node === node) types.ranges else emptyList()
+            if (ranges.isNotEmpty()) left += HelperParts(ranges.mapTo(HashSet()) { it.second }, foreign = true)
+            part.place(parseMesh(part.node.child("mesh")!!).without(ranges.map { it.first }))
+        }
+        return (meshes.singleOrNull() ?: Mesh.merged(meshes)) to left
+    }
+
+    /**
+     * What an object's parts are. [parts]: each part's id and type, as Bambu Studio and OrcaSlicer write them. [ranges]:
+     * PrusaSlicer's helper parts, which are triangles of the object's own mesh.
+     */
+    private class PartTypes(val parts: List<Pair<String?, PartKind?>> = emptyList(), val ranges: List<Pair<IntRange, PartKind>> = emptyList()) {
+        private val byId = parts.reversed().toMap() // of several with one id, the first
+        fun kind(index: Int, id: String?): PartKind? = parts.getOrNull(index)?.takeIf { it.first == id }.let { if (it != null) it.second else byId[id] }
+    }
+
+    /** The types of the parts of each object (by its id) that has any but solid ones. */
+    private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
+        fun objects(file: String): List<Node> = zip { archive.read { it.equals(file, ignoreCase = true) } }.values.firstOrNull()?.decodeToString()
+            ?.takeIf { "<object" in it }?.let { parseXml(it, onStep) }?.children.orEmpty().filter { it.name.local() == "object" }
+        fun Node.metadata(vararg keys: String) = children.lastOrNull { it.name.local() == "metadata" && it.attrs["key"] in keys }?.attrs?.get("value")
+        fun Node.each(name: String) = children.filter { it.name.local() == name }
+        val types = HashMap<String, PartTypes>()
+        for (o in objects("Metadata/Slic3r_PE_model.config")) {
+            val ranges = o.each("volume").mapNotNull { v ->
+                val kind = PartKind.of(v.metadata("volume_type")) ?: PartKind.Modifier.takeIf { v.metadata("modifier") == "1" } ?: return@mapNotNull null
+                val first = v.attrs["firstid"]?.toIntOrNull(); val last = v.attrs["lastid"]?.toIntOrNull()
+                require(first != null && last != null) { "A part of this project doesn't say which triangles it has." }
+                first..last to kind
+            }
+            if (ranges.isNotEmpty()) types[o.attrs["id"] ?: continue] = PartTypes(ranges = ranges)
+        }
+        for (o in objects("Metadata/model_settings.config")) {
+            // Older files have the type in the part's metadata, which goes before its attribute.
+            val parts = o.each("part").map { it.attrs["id"] to PartKind.of(it.metadata("part_type", "volume_type") ?: it.attrs["subtype"]) }
+            if (parts.any { it.second != null }) types[o.attrs["id"] ?: continue] = PartTypes(parts)
+        }
+        return types
     }
 
     private fun parseMesh(meshNode:Node):Mesh {

@@ -440,10 +440,16 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
      */
     fun addFile(name: String, bytes: ByteArray, plate: Int = 1, replace: Boolean = false) = addFile(ModelFile.read(name, bytes), plate, replace)
 
-    /** Puts a file that has been read in the editor. */
-    fun addFile(file: ModelFile, plate: Int, replace: Boolean) = when (file) {
-        is ModelFile.Project -> addProject(file, plate, replace)
-        is ModelFile.Models -> addModels(file, replace)
+    /**
+     * Puts a file that has been read in the editor. One with parts that aren't solid is refused, unless the user agreed
+     * to open it [withoutHelpers] and it keeps its shape then.
+     */
+    fun addFile(file: ModelFile, plate: Int, replace: Boolean, withoutHelpers: Boolean = false) {
+        require(file.helpers.isEmpty || withoutHelpers && file.helpers.canBeLeftOut) { "It has ${file.helpers}, which Studio can't use yet." }
+        when (file) {
+            is ModelFile.Project -> addProject(file, plate, replace)
+            is ModelFile.Models -> addModels(file, replace)
+        }
     }
 
     private fun addProject(file: ModelFile.Project, plate: Int, replace: Boolean) {
@@ -483,7 +489,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     }
 
     /** Opens a 3MF project in place of what is in the editor: all its plates, editing its plate [plate] (plater id). */
-    fun openProject(bytes: ByteArray, plate: Int = 1) = addProject(ModelFile.readProject(bytes), plate, replace = true)
+    fun openProject(bytes: ByteArray, plate: Int = 1) = addFile(ModelFile.readProject(bytes), plate, replace = true)
 
     /** Edits plate [index] (0-based): a slice is of one plate, so the last one no longer shows. */
     fun selectPlate(index: Int) { if (index != scene.current) { scene.selectPlate(index); invalidate() } }

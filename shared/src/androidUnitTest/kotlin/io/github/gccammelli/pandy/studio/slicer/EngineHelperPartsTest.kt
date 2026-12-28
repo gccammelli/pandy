@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Giancarlo Cammelli
+package io.github.gccammelli.pandy.studio.slicer
+
+import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.io.helperProject
+import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.SliceState
+import io.github.gccammelli.pandy.studio.studio.Studio
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.runBlocking
+import org.junit.Assume.assumeTrue
+import java.io.File
+import java.util.concurrent.Executors
+import kotlin.test.*
+
+/**
+ * Parts that aren't solid, through the real slicers (the variables: [EngineWarningTest]). Studio's plate never prints
+ * them, and the original project, which the print sheet slices, uses them for what they are.
+ */
+class BambuEngineHelperPartsTest : EngineHelperPartsTest("bambu", "PANDY_BAMBU")
+class OrcaEngineHelperPartsTest : EngineHelperPartsTest("orca", "PANDY_ORCA")
+
+abstract class EngineHelperPartsTest(private val engineId: String, private val env: String) {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+    private lateinit var host: EngineDesktop
+    private lateinit var studio: Studio
+
+    @BeforeTest fun start() = runBlocking(scope.coroutineContext) {
+        val cli = System.getenv("${env}_CLI")?.let(::File); val resources = System.getenv("${env}_RESOURCES")?.let(::File)
+        assumeTrue("the $engineId command line and resources are set", cli != null || resources != null)
+        // Set but wrong is a mistake, not a reason to skip an engine in silence.
+        assertTrue(cli?.canExecute() == true, "${env}_CLI is an executable file")
+        assertTrue(resources?.isDirectory == true, "${env}_RESOURCES is a folder")
+        host = EngineDesktop(engineId, cli, resources)
+        studio = Studio(host, scope).also { host.studio = it }
+        studio.load("Bambu Lab X1 Carbon 0.4 nozzle").join()
+        assertNull(studio.loadError, studio.loadError)
+    }
+
+    @AfterTest fun stop() { executor.shutdown() }
+
+    /** What was sliced: how high it is, and how much filament it takes. */
+    private class Print(val height: Double, val filament: Double)
+
+    private fun print(sliced: ByteArray?): Print {
+        val gcode = Zip.read(assertNotNull(sliced, "sliced")).getValue("Metadata/plate_1.gcode").decodeToString()
+        fun header(name: String) = Regex("""^; $name\s*[:=]\s*([\d.]+)""", RegexOption.MULTILINE).find(gcode)?.groupValues?.get(1)?.toDouble() ?: fail("no $name")
+        return Print(header("max_z_height"), header("(?:total filament length|filament used) \\[mm\\]"))
+    }
+
+    /** The project opened in Studio without its helper parts, and sliced there. */
+    private fun studioPrint(vararg types: String): Print = runBlocking(scope.coroutineContext) {
+        studio.addFile(ModelFile.read("bracket.3mf", helperProject(*types)), 1, replace = true, withoutHelpers = true)
+        studio.slice()
+        kotlinx.coroutines.withTimeout(6 * 60_000L) { while (studio.state is SliceState.Running) kotlinx.coroutines.delay(50) }
+        print((studio.state as? SliceState.Done ?: fail("slice: ${studio.state}")).run.sliced)
+    }
+
+    /** The project itself, as the print sheet slices it. */
+    private fun projectPrint(vararg types: String): Print = runBlocking(scope.coroutineContext) {
+        studio.addFile(ModelFile.read("bracket.3mf", helperProject()), 1, replace = true)
+        val run = host.run(studio.job()!!.copy(model3mf = helperProject(*types)))
+        assertNotNull(run.sliced, run.log.takeLast(5).joinToString("\n"))
+        print(run.sliced)
+    }
+
+    @Test fun studioPrintsTheSolidPartsAlone() {
+        val cube = studioPrint()
+        assertEquals(20.0, cube.height, 0.01)
+        val opened = studioPrint("modifier_part", "support_blocker", "support_enforcer")
+        assertEquals(cube.height, opened.height, 0.01); assertEquals(cube.filament, opened.filament, 0.01)
+    }
+
+    @Test fun theProjectItselfPrintsWithItsParts() {
+        val cube = projectPrint()
+        assertEquals(20.0, cube.height, 0.01)
+        assertEquals(25.0, projectPrint("normal_part").height, 0.01)
+        val cut = projectPrint("negative_part")
+        assertEquals(20.0, cut.height, 0.01); assertNotEquals(cube.filament, cut.filament, 1.0, "the negative part cuts into the cube")
+        assertEquals(20.0, projectPrint("modifier_part", "support_blocker", "support_enforcer").height, 0.01)
+    }
+
+    /** Why such a project isn't sent to the print sheet, which always slices with Bambu Studio. */
+    @Test fun onlyOrcaSlicerKnowsSeamParts() {
+        assertEquals(if (engineId == "orca") 20.0 else 25.0, projectPrint("precise_seam_center").height, 0.01)
+    }
+}

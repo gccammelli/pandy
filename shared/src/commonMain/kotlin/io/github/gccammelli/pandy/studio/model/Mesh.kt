@@ -42,5 +42,26 @@ class Mesh(val positions: FloatArray, val indices: IntArray) {
     fun surfaceArea(): Float { var area=0.0; for(t in 0 until triangleCount) { val a=vertex(indices[t*3]);val b=vertex(indices[t*3+1]);val c=vertex(indices[t*3+2]);area += sqrt((b-a).cross(c-a).dot((b-a).cross(c-a))).toDouble()/2.0 }; return area.toFloat() }
     fun merged(other: Mesh): Mesh { val p=positions.copyOf(positions.size+other.positions.size);other.positions.copyInto(p,positions.size);val ix=indices.copyOf(indices.size+other.indices.size);for(i in other.indices.indices)ix[indices.size+i]=other.indices[i]+vertexCount;return Mesh(p,ix) }
 
-    companion object { val empty get() = Mesh(FloatArray(0), IntArray(0)) }
+    /** This mesh without the triangles in [ranges], and without the vertices only they have: those would count in [bounds]. */
+    fun without(ranges: List<IntRange>): Mesh {
+        if (ranges.isEmpty()) return this
+        val kept = (0 until triangleCount).filter { t -> ranges.none { t in it } }
+        val place = IntArray(vertexCount) { -1 }; val p = FloatArray(positions.size); var count = 0
+        val ix = IntArray(kept.size * 3) { i ->
+            val v = indices[kept[i / 3] * 3 + i % 3]
+            if (place[v] < 0) { positions.copyInto(p, count * 3, v * 3, v * 3 + 3); place[v] = count++ }
+            place[v]
+        }
+        return Mesh(p.copyOf(count * 3), ix)
+    }
+
+    companion object {
+        val empty get() = Mesh(FloatArray(0), IntArray(0))
+        /** All of [meshes] in one, copied once however many there are. */
+        fun merged(meshes: List<Mesh>): Mesh {
+            val p = FloatArray(meshes.sumOf { it.positions.size }); val ix = IntArray(meshes.sumOf { it.indices.size }); var v = 0; var i = 0
+            for (m in meshes) { m.positions.copyInto(p, v * 3); for (index in m.indices) ix[i++] = index + v; v += m.vertexCount }
+            return Mesh(p, ix)
+        }
+    }
 }
