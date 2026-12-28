@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import io.github.gccammelli.pandy.studio.io.HelperParts
+import io.github.gccammelli.pandy.studio.io.PartKind
 import io.github.gccammelli.pandy.ui.*
 import org.junit.Rule
 import org.junit.Test
@@ -3753,6 +3755,52 @@ class ScreenTest {
         assertEquals(0,completed); compose.onNodeWithText("Connect",substring=false).assertIsEnabled().performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); completed==1 }
         assertEquals(listOf(LanConfig("192.0.2.9","01P00000ABC","test-code","P1S",""),LanConfig("192.0.2.9","01P00000ABC","test-code","P1S","")),attempts)
+    }
+
+    /** Bambu Studio, which slices every print of this sheet, takes OrcaSlicer's seam parts and PrusaSlicer's helper parts for solid ones. */
+    @Test fun aPlateWithPartsThatWouldPrintAsSolidIsNotPrinted() {
+        fun plate(id: Int, item: Int) = """<plate><metadata key="plater_id" value="$id"/><model_instance><metadata key="object_id" value="$item"/><metadata key="instance_id" value="0"/></model_instance></plate>"""
+        fun project(subtype: String) = mapOf("Metadata/model_settings.config" to """<config><object id="1"><part id="1" subtype="$subtype"/></object><object id="2"><part id="1" subtype="normal_part"/></object>${plate(1,1)}${plate(2,2)}</config>""".toByteArray())
+        fun prusa(type: String) = mapOf("Metadata/model_settings.config" to "<config/>".toByteArray(), "Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="0"><metadata type="volume" key="volume_type" value="$type"/></volume></object></config>""".toByteArray())
+        val status=printer.info.ids.getValue("sensor.print_status")
+        Repo.state.value=st.copy(printers=listOf(Printer(printer.info,snapshot+(status to Entity(status,"idle",JsonObject(emptyMap()))))))
+        val file=androidx.compose.runtime.mutableStateOf(WebDownload(null,"Seam.3mf",null,modelBytes(project("precise_seam_center")),true))
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { PrintModelSheet(file.value,{}) } } }
+        fun prepare(name: String, files: Map<String,ByteArray>) {
+            compose.runOnIdle { file.value=WebDownload(null,name,null,modelBytes(files),true) }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(name.removeSuffix(".3mf")).fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Next").performClick()
+        }
+        prepare("Seam parts.3mf",project("precise_seam_center"))
+        System.getenv("PANDY_SHOTS")?.let { dir -> compose.runOnIdle {
+            val view=compose.activity.window.decorView
+            Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }.let { b -> java.io.File(dir,"print-refused.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) } }
+        } }
+        compose.onNodeWithText("This plate has seam parts, which would be printed as solid plastic here",substring=true).assertExists()
+        compose.onNodeWithText("Print (demo)").assertIsNotEnabled()
+        // The other plate has none of them.
+        compose.onNodeWithText("Plate 2").performScrollTo().performClick()
+        compose.onNodeWithText("solid plastic",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print (demo)").assertIsEnabled()
+        for((type,label) in listOf("ParameterModifier" to "modifiers","NegativeVolume" to "negative parts")) {
+            prepare("$label.3mf",prusa(type))
+            compose.onNodeWithText("This plate has $label, which would be printed as solid plastic here",substring=true).assertExists()
+            compose.onNodeWithText("Print (demo)").assertIsNotEnabled()
+        }
+        // What Bambu Studio knows is used for what it is.
+        prepare("Known parts.3mf",project("negative_part"))
+        compose.onNodeWithText("solid plastic",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print (demo)").assertIsEnabled()
+        org.junit.Assert.assertTrue(commands.isEmpty())
+    }
+
+    @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
+        fun text(vararg kinds: PartKind, foreign: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),foreign),studio)
+        org.junit.Assert.assertTrue(text(PartKind.Seam).contains("Open it in Pandy Studio"))
+        org.junit.Assert.assertFalse(text(PartKind.Seam,studio=false).contains("Studio"))
+        // Studio would fill the holes of negative parts, so it doesn't open these either.
+        text(PartKind.Seam,PartKind.Negative).let { org.junit.Assert.assertFalse(it.contains("Studio")); org.junit.Assert.assertTrue(it.startsWith("This plate has seam parts, ")) }
+        org.junit.Assert.assertTrue(text(PartKind.Negative,PartKind.Modifier,foreign=true).startsWith("This plate has negative parts and modifiers, "))
     }
 
     @Test fun theSheetClosesAtOnceWhenThereIsNoPrinterToPrintOn() {

@@ -5,6 +5,7 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.PlateHelpers
 import kotlin.test.*
 
 /** Negative parts, modifiers, support blockers and the like are never read as solid. */
@@ -81,6 +82,23 @@ class HelperPartsTest {
         assertFalse(of(PartKind.Modifier, PartKind.Seam).workInPrint); assertFalse(of(PartKind.Unknown).workInPrint)
         assertEquals("negative parts", of(PartKind.Negative).toString())
         assertEquals("negative parts, modifiers and support blockers", of(PartKind.SupportBlocker, PartKind.Modifier, PartKind.Negative).toString())
+    }
+
+    /** What the print sheet goes by, for the plate that is to be printed. */
+    @Test fun aPlateHasTheHelperPartsOfItsOwnObjects() {
+        fun plate(id: Int, vararg objects: Int) = """<plate><metadata key="plater_id" value="$id"/>""" +
+            objects.joinToString("") { """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/></model_instance>""" } + "</plate>"
+        fun helpers(vararg files: Pair<String, String>) = PlateHelpers.read(Zip.write(files.map { it.first to it.second.encodeToByteArray() }))
+        val objects = """<object id="1"><part id="1" subtype="normal_part"/></object><object id="2"><part id="1" subtype="precise_seam_center"/><part id="2" subtype="negative_part"/></object>"""
+        fun project(plates: String) = helpers("Metadata/model_settings.config" to "<config>$objects$plates</config>")
+        val seam = HelperParts(setOf(PartKind.Seam, PartKind.Negative))
+        project(plate(1, 1) + plate(2, 2)).let { assertEquals(HelperParts.NONE, it.on(1)); assertEquals(seam, it.on(2)); assertEquals(seam, it.on(3)) }
+        assertEquals(seam, project("").on(1)) // no plates: every object
+        project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
+        assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work
+        val prusa = helpers("Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>""").on(1)
+        assertEquals(HelperParts(setOf(PartKind.Negative), foreign = true), prusa); assertEquals(prusa, prusa.solidInPrint)
+        assertEquals(HelperParts.NONE, helpers("3D/3dmodel.model" to modelXml("", "")).on(1))
     }
 
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {

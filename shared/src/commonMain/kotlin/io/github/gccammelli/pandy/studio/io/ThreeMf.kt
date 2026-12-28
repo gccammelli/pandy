@@ -152,6 +152,11 @@ object ThreeMf {
         fun kind(index: Int, id: String?): PartKind? = parts.getOrNull(index)?.takeIf { it.first == id }.let { if (it != null) it.second else byId[id] }
     }
 
+    /** The helper parts of each object (by its id) that has any, without reading the meshes. */
+    fun helperParts(archive: ZipArchive, onStep: () -> Unit = {}): Map<String, HelperParts> = partTypes(archive, onStep).mapValues { (_, types) ->
+        HelperParts((types.parts.mapNotNull { it.second } + types.ranges.map { it.second }).toSet(), foreign = types.ranges.isNotEmpty())
+    }
+
     /** The types of the parts of each object (by its id) that has any but solid ones. */
     private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
         fun objects(file: String): List<Node> = zip { archive.read { it.equals(file, ignoreCase = true) } }.values.firstOrNull()?.decodeToString()
