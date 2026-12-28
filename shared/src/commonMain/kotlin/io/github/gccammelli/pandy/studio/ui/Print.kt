@@ -43,6 +43,12 @@ import io.github.gccammelli.pandy.colorDistance
 import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.loadedSpools
+import io.github.gccammelli.pandy.MaterialMismatch
+import io.github.gccammelli.pandy.materialMismatches
+import io.github.gccammelli.pandy.mismatchText
+import io.github.gccammelli.pandy.mismatchTitle
+import io.github.gccammelli.pandy.unknownMaterials
+import io.github.gccammelli.pandy.unknownText
 import io.github.gccammelli.pandy.printerPreset
 import io.github.gccammelli.pandy.printerStorage
 import io.github.gccammelli.pandy.startPrint
@@ -135,9 +141,16 @@ fun trayLabel(tray: Int, h3c: Boolean = false): String = when {
     else -> "AMS ${'A' + tray / 4}${tray % 4 + 1}"
 }
 
-/** Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. */
+/** The filaments of the plate whose spool holds another material than it was sliced for. */
+fun studioMismatches(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<MaterialMismatch> =
+    materialMismatches(p, print.filaments.map { it["type"].orEmpty() }, studioTrays(print, p, picked))
+
+/**
+ * Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. [accepted]: the
+ * spools of another material the user agreed to print from; any other one stops the print.
+ */
 suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
-                            picked: Map<Int, PickedSpool> = emptyMap(),
+                            picked: Map<Int, PickedSpool> = emptyMap(), accepted: List<MaterialMismatch> = emptyList(),
                             start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
     fun ready(): Pair<Printer, List<Int>> {
@@ -145,6 +158,9 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
         // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
         requireStudioPicks(print, live, picked)
+        studioMismatches(print, live, picked).firstOrNull { it !in accepted }?.let {
+            throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, live.model == "H3C")} holds ${it.loaded}. Review the print and try again.")
+        }
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
     val (_, planned) = ready()
@@ -175,6 +191,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     var picking by remember { mutableStateOf<Int?>(null) }
     val trays = studioTrays(print, p, picked)
     val spools = p.loadedSpools()
+    val mismatches = studioMismatches(print, p, picked)
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = { confirm = true }, confirmEnabled = ready && !sending) {
@@ -198,7 +215,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
             }
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
             if (spool != null && !spool.type.equals(f["type"], ignoreCase = true)) {
-                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}.", 13.sp, C.Orange, lh = 18.sp)
+                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
             }
         }
         if (!Repo.demo && trays.any { it < 0 }) {
@@ -219,11 +236,19 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
         containerColor = C.Card,
-        title = { T(if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
-        text = { T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub) },
+        title = { T(if (mismatches.isNotEmpty()) mismatchTitle(mismatches) else if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
+        text = {
+            Column {
+                if (mismatches.isNotEmpty()) { T(mismatchText(mismatches, p) { trayLabel(it, p.model == "H3C") } + " Choose the loaded filament in Studio and slice again to print it properly.", 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
+                val unknown = if (Repo.demo) emptyList() else unknownMaterials(p, print.filaments.map { it["type"].orEmpty() }, trays)
+                if (unknown.isNotEmpty()) { T(unknownText(unknown) { trayLabel(it, p.model == "H3C") }, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
+                T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub)
+            }
+        },
         confirmButton = {
             TextButton(onClick = {
                 confirm = false
+                val accepted = mismatches
                 if (Repo.demo) {
                     Repo.act(err) { startPrint(p, "cache/${print.name}", 1, null, timelapse, leveling, flow) }
                     close(); Nav.stack.clear(); Nav.tab = 1
@@ -231,12 +256,12 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, picked.toMap()) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, picked.toMap(), accepted) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }
                 }
-            }) { T("Start", color = C.Accent, weight = FontWeight.Medium) }
+            }) { T(if (mismatches.isNotEmpty()) "Print anyway" else "Start", color = if (mismatches.isNotEmpty()) C.Red else C.Accent, weight = FontWeight.Medium) }
         },
         dismissButton = { TextButton(onClick = { confirm = false }) { T("Cancel", color = C.Sub) } },
     )

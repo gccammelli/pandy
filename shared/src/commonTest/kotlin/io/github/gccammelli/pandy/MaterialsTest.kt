@@ -1,0 +1,59 @@
+package io.github.gccammelli.pandy
+
+import kotlinx.serialization.json.JsonObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+class MaterialsTest {
+    private fun mismatch(filament: Int, from: String, tray: Int, to: String) = MaterialMismatch(filament, from, tray, to)
+
+    @Test fun oneMaterialIsNamedOnBothSides() {
+        val found = listOf(mismatch(0, "PLA", 0, "PETG"))
+        assertEquals("Print PETG with PLA settings?", mismatchTitle(found))
+        assertEquals("AMS A1 holds PETG, but this print is prepared for PLA. It would run at PLA temperatures, which can ruin the print or clog the nozzle.",
+            mismatchText(found) { "AMS A1" })
+    }
+
+    @Test fun severalMaterialsAreEachNamedOnce() {
+        val found = listOf(mismatch(0, "PLA", 0, "PETG"), mismatch(1, "PLA", 0, "PETG"), mismatch(2, "PLA", 1, "ABS"))
+        assertEquals("Print PETG and ABS with PLA settings?", mismatchTitle(found))
+        assertEquals("T0 holds PETG, but this print is prepared for PLA. T1 holds ABS, but this print is prepared for PLA. " +
+            "It would run at PLA temperatures, which can ruin the print or clog the nozzle.", mismatchText(found) { "T$it" })
+    }
+
+    @Test fun namesAreComparedWithoutCaseOrSpaces() {
+        assertEquals(true, sameMaterial("petg ", "PETG"))
+        assertEquals(false, sameMaterial("PETG", "PETG-CF"))
+        assertEquals(false, sameMaterial(null, "PLA"))
+    }
+
+    /** A printer without an AMS whose external holder has these attributes. */
+    private fun loaded(attrs: String) = Printer(PrinterInfo("x", "serial", "X1C", "X1C", null, emptyMap(), emptyList(), listOf("sensor.ext")),
+        mapOf("sensor.ext" to Entity("sensor.ext", "loaded", json.parseToJsonElement(attrs) as JsonObject)))
+
+    @Test fun theTemperaturesOfTheFileAndTheSpoolAreToldWhenKnown() {
+        val p = loaded("""{"type":"PETG","color":"#FFFFFF","nozzle_temp_min":"230","nozzle_temp_max":"260"}""")
+        val found = materialMismatches(p, listOf("PLA"), listOf(254))
+        assertEquals("Ext holds PETG, but this print is prepared for PLA. It would run at PLA temperatures (220 °C nozzle, 55 °C bed in the model's profile), " +
+            "which can ruin the print or clog the nozzle. The PETG in Ext is set to 230 to 260 °C.", mismatchText(found, p, { "220 °C nozzle, 55 °C bed" }) { "Ext" })
+    }
+
+    @Test fun aMaterialNeitherSideNamesIsAskedAboutInsteadOfCompared() {
+        val known = loaded("""{"type":"PETG","color":"#FFFFFF"}""")
+        val unset = loaded("""{"type":"","color":"#FFFFFF"}""")
+        assertEquals(emptyList(), materialMismatches(known, listOf(""), listOf(254)))
+        assertEquals(emptyList(), materialMismatches(unset, listOf("PLA"), listOf(254)))
+        assertEquals(emptyList(), unknownMaterials(known, listOf("PETG", "PLA"), listOf(254, -1)))
+        fun text(p: Printer, type: String) = unknownText(unknownMaterials(p, listOf(type), listOf(254))) { "Ext" }
+        assertEquals("Pandy doesn't know what Ext holds. This print is prepared for PLA: check that it's loaded.", text(unset, "PLA"))
+        assertEquals("The file doesn't say which material it's prepared for. Check that it's PETG, which Ext holds.", text(known, " "))
+        assertEquals("Pandy knows neither which material this print is prepared for nor what Ext holds. Check both.", text(unset, ""))
+    }
+
+    @Test fun aProjectTellsItsTemperaturesPerFilamentAndPlate() {
+        val two = Project(emptyList(), null, listOf("PLA" to "#FFFFFF", "PETG" to "#000000"), false, nozzleTemps = listOf(220, 255), bedTemps = mapOf("textured_plate" to listOf(55, 70), "cool_plate" to listOf(35, 0)))
+        assertEquals("255 °C nozzle, 70 °C bed", two.temperatures(1, "textured_plate"))
+        assertEquals("255 °C nozzle", two.temperatures(1, "cool_plate"))
+        assertEquals(null, Project(emptyList(), null, listOf("PLA" to "#FFFFFF"), false).temperatures(0, "textured_plate"))
+    }
+}
