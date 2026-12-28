@@ -245,5 +245,5 @@ class Scene {
     }
 
     /** The plate being edited as the slicer gets it: every object with its final placement. */
-    fun sceneObjects(): List<SceneObject> = objects.map { SceneObject(it.name, it.mesh, it.transform(), it.layers) }
+    fun sceneObjects(): List<SceneObject> = objects.map { SceneObject(it.name, it.mesh, it.transform(), it.layers, it.filament) }
 }

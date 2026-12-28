@@ -27,6 +27,7 @@ import io.github.gccammelli.pandy.studio.slicer.Safety
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceRun
+import io.github.gccammelli.pandy.studio.slicer.SlicedFilament
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,7 +42,9 @@ sealed class SliceState {
      * [warnings]: why the plate must not be printed. What the slicer itself warned about is in [run]'s warnings, and doesn't stop a print.
      * [nozzleVolumeTypes]: the nozzle flow types it was sliced for ([SliceJob.nozzleVolumeTypes]; null is Standard).
      */
-    class Done(val run: SliceRun, val gcode: GcodeModel, val warnings: List<String>, val nozzleVolumeTypes: List<String>? = null, val layers: PlateLayers? = null) : SliceState()
+    class Done(val run: SliceRun, val gcode: GcodeModel, val warnings: List<String>, val nozzleVolumeTypes: List<String>? = null, val layers: PlateLayers? = null,
+        /** The filaments it prints with, as the sliced file lists them; null when it doesn't. */
+        val filaments: List<SlicedFilament>? = null) : SliceState()
     /** [pluginUpdate]: the slicer plugin is too old for this slice; a newer one fixes it. */
     data class Failed(val message: String, val pluginUpdate: Boolean = false) : SliceState()
 }
@@ -53,8 +56,11 @@ enum class BuildPlate(val slicerName: String, val shortLabel: String, val temper
     TEXTURED_PEI("Textured PEI Plate", "Textured PEI", "textured_plate_temp"),
 }
 
-/** The spool a plate's filament was picked from: the printer (its serial), the tray, and what the tray held then. */
-data class SpoolSource(val printer: String, val tray: Int, val type: String, val color: Long, val filamentId: String)
+/**
+ * The spool a plate's filament was picked from: the printer (its serial), the tray, and what the tray held then.
+ * [nozzle]: the only nozzle its AMS feeds on a two-nozzle printer ("left", "right"), null when that isn't known.
+ */
+data class SpoolSource(val printer: String, val tray: Int, val type: String, val color: Long, val filamentId: String, val nozzle: String? = null)
 
 /** The app's state: presets, the plate, the user's setting changes and the last slice. */
 class Studio(private var platform: Platform, private val scope: CoroutineScope) {
@@ -72,6 +78,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** The spool a filament slot was picked from, with the preset and colour it gave the slot. */
     private data class FromSpool(val source: SpoolSource, val preset: String, val color: String)
     private val fromSpools = mutableStateMapOf<Int, FromSpool>()
+    /** The nozzle the user chose for a filament slot on a two-nozzle printer ("left", "right"). */
+    private val chosenNozzles = mutableStateMapOf<Int, String>()
     /** The user's process changes over the selected process preset, as Bambu Studio marks them modified. */
     val overrides = mutableStateMapOf<String, Setting>()
     var state by mutableStateOf<SliceState>(SliceState.Idle)
@@ -112,7 +120,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         library = null; schema = null; engine = null; printer = null; process = null
         scene.bed = Bed() // the previous printer's bed must not stay if the new engine fails to load
         printers = emptyList(); processes = emptyList(); filamentChoices = emptyList()
-        overrides.clear(); filaments.clear(); fromSpools.clear(); syncColors()
+        overrides.clear(); filaments.clear(); fromSpools.clear(); chosenNozzles.clear(); syncColors()
         scene.allObjects.forEach { it.filament = 0 }
         return load(preferred, preferRequested = true)
     }
@@ -191,7 +199,13 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val keep = filaments.map { (f, c) -> (filamentChoices.firstOrNull { it.name.substringBefore(" @") == f.name.substringBefore(" @") } ?: f) to c }
         filaments.clear()
         if (keep.isNotEmpty() && keep.all { (f, _) -> f in filamentChoices }) filaments.addAll(keep)
-        else {
+        else if (keep.size > 1 && filamentChoices.isNotEmpty()) {
+            // The objects keep their filament numbers, so each slot stays: with its material's generic profile where this printer has one.
+            val fallback = filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.first()
+            filaments.addAll(keep.map { (f, c) ->
+                (if (f in filamentChoices) f else filamentChoices.firstOrNull { it.name.startsWith("Generic ") && it.string("filament_type") == f.string("filament_type") } ?: fallback) to c
+            })
+        } else {
             fromSpools.clear()
             (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
         }
@@ -356,6 +370,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val at = slot.coerceAtMost(filaments.size)
         if (at < filaments.size) filaments[at] = preset to color else filaments.add(preset to color)
         if (from != null) fromSpools[at] = FromSpool(from, shortName(preset), color) else fromSpools.remove(at)
+        chosenNozzles.remove(at).takeIf { from == null }?.let { chosenNozzles[at] = it } // a spool brings its own nozzle
         syncColors(); invalidate()
     }
 
@@ -368,19 +383,64 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         return fromSpools[slot]?.takeIf { it.preset == shortName(preset) && it.color == color }?.source
     }
 
-    fun setColor(slot: Int, color: String) { filaments.getOrNull(slot)?.let { filaments[slot] = it.first to color }; syncColors() }
+    fun setColor(slot: Int, color: String) {
+        val (preset, before) = filaments.getOrNull(slot) ?: return
+        filaments[slot] = preset to color; syncColors()
+        if (filaments.size > 1 && before != color) invalidate() // how much a filament change flushes depends on both colours
+    }
+
+    /** Whether the chosen printer has two nozzles, each with its own filaments. */
+    val twoNozzles: Boolean get() = printer?.let { list(it, "nozzle_diameter").size == 2 } == true
+
+    /** The nozzle chosen for filament [slot] ("left", "right"), or null while Pandy or the slicer picks it. */
+    fun chosenNozzle(slot: Int): String? = chosenNozzles[slot]
+
+    fun chooseNozzle(slot: Int, nozzle: String?) {
+        if (chosenNozzles[slot] == nozzle) return
+        if (nozzle == null) chosenNozzles.remove(slot) else chosenNozzles[slot] = nozzle
+        invalidate()
+    }
+
+    /**
+     * The nozzle each filament is printed with (1 left, 2 right) on a two-nozzle printer: the one chosen, else the one its
+     * spool's AMS feeds. The rest go to the first nozzle that is known. Null leaves it to the slicer, which doesn't know
+     * what is loaded where.
+     */
+    private fun filamentMap(): List<Int>? {
+        if (!twoNozzles || filaments.size < 2) return null
+        val known = filaments.indices.map { chosenNozzles[it] ?: spoolOf(it)?.nozzle }
+        val rest = known.firstNotNullOfOrNull { it } ?: return null
+        return known.map { if ((it ?: rest) == "left") 1 else 2 }
+    }
+
+    /** Prints object [id] with filament [slot]. */
+    fun chooseFilament(id: Long, slot: Int) {
+        val o = scene.allObjects.firstOrNull { it.id == id } ?: return
+        if (slot !in filaments.indices || o.filament == slot) return
+        o.filament = slot; scene.touch(); invalidate()
+    }
 
     fun removeFilament(slot: Int) {
         if (filaments.size <= 1) return
         filaments.removeAt(slot)
-        val later = fromSpools.filterKeys { it > slot }.mapKeys { it.key - 1 }
-        fromSpools.keys.filter { it >= slot }.forEach { fromSpools.remove(it) }
-        fromSpools.putAll(later)
+        closeGap(fromSpools, slot); closeGap(chosenNozzles, slot)
+        // Settings that name a filament by its number follow it too; one that named this filament is back to its default.
+        for (key in FILAMENT_NUMBERS) {
+            val number = overrides[key]?.first?.toIntOrNull() ?: continue
+            if (number == slot + 1) overrides.remove(key)
+            else if (number > slot + 1) set(key, Setting.One("${number - 1}"))
+        }
         scene.allObjects.forEach { o ->
             if (o.filament == slot) o.filament = 0 else if (o.filament > slot) o.filament -= 1 // still the same filament
             if (o.filament >= filaments.size) o.filament = 0
         }
         syncColors(); invalidate()
+    }
+
+    private fun <T> closeGap(slots: MutableMap<Int, T>, removed: Int) {
+        val later = slots.filterKeys { it > removed }.mapKeys { it.key - 1 }
+        slots.keys.filter { it >= removed }.forEach { slots.remove(it) }
+        slots.putAll(later)
     }
 
     private fun syncColors() { scene.colors = filaments.map { it.second }; scene.touch() }
@@ -511,6 +571,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         return SliceJob(ThreeMf.writePlain(scene.sceneObjects(), plate.slicerName, layers?.objects?.map { it.profile }.orEmpty()), p.name, pr.name,
             filaments.map { it.first.name }, overrides.toMap() + noScan,
             nozzleVolumeTypes = nozzleVolumeTypes(),
+            // One filament needs neither, and a plugin that doesn't know them still slices it.
+            filamentColors = if (filaments.size > 1) filaments.map { (_, color) -> color.take(7).takeIf(HEX::matches) ?: "#808080" } else null,
+            filamentMap = filamentMap(),
             printerIncludes = library?.includes(p.name).orEmpty())
     }
 
@@ -549,7 +612,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     private fun toolsUsed(): Set<Int> {
         val used = scene.objects.map { it.filament + 1 }.toMutableSet()
         val support = option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0
-        for (key in FEATURE_FILAMENTS + if (support) listOf("support_filament", "support_interface_filament") else emptyList())
+        for (key in FEATURE_FILAMENTS + if (support) SUPPORT_FILAMENTS else emptyList())
             option(key)?.toIntOrNull()?.takeIf { it in 1..filaments.size }?.let { used += it } // a filament the job lacks: the engine uses the object's
         return used
     }
@@ -610,17 +673,33 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         scene.touch(); invalidate()
     }
 
-    /** The plate's filaments as a print needs them: slot (from 1), type and colour of each one it prints with. */
-    fun usedFilaments(): List<Map<String, String>> =
-        toolsUsed().map { it - 1 }.sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
+    /**
+     * Why the plate's filaments can't be printed together, or null. Bambu Studio's window refuses this but its command line
+     * doesn't; OrcaSlicer's refuses it itself, by the filaments' temperatures.
+     */
+    fun filamentProblem(): String? {
+        if (engine?.id == "orca") return null
+        val types = toolsUsed().sorted().mapNotNull { filaments.getOrNull(it - 1)?.first?.string("filament_type") }
+        val hot = types.firstOrNull { it in HIGH_TEMP } ?: return null
+        val cool = types.firstOrNull { it in LOW_TEMP } ?: return null
+        return "$hot and $cool can't be printed on one plate: their temperatures are too far apart, which can clog the nozzle or damage the printer. " +
+            "Use filaments of the same kind, or put the objects on separate plates."
+    }
+
+    /**
+     * The plate's filaments as a print needs them: slot (from 1), type and colour of each one it prints with. [numbers]:
+     * those the sliced file lists; what the plate's settings ask for until there is one.
+     */
+    fun usedFilaments(numbers: Collection<Int>? = null): List<Map<String, String>> =
+        (numbers ?: toolsUsed()).map { it - 1 }.sorted().ifEmpty { listOf(0) }.mapNotNull { i ->
             filaments.getOrNull(i)?.let { (preset, color) ->
                 mapOf("id" to "${i + 1}", "type" to (preset.string("filament_type") ?: preset.name.substringBefore(" @")), "color" to color)
             }
         }
 
     /** The loaded spools [usedFilaments] were picked from, by index in that list; a filament chosen any other way has none. */
-    fun usedSpools(): Map<Int, SpoolSource> =
-        usedFilaments().mapIndexedNotNull { i, f -> spoolOf(f.getValue("id").toInt() - 1)?.let { i to it } }.toMap()
+    fun usedSpools(numbers: Collection<Int>? = null): Map<Int, SpoolSource> =
+        usedFilaments(numbers).mapIndexedNotNull { i, f -> spoolOf(f.getValue("id").toInt() - 1)?.let { i to it } }.toMap()
 
     /** Whether the plate prints one object after another (the process's print sequence, or the user's change to it). */
     val byObject get() = value("print_sequence")?.first == "by object"
@@ -673,6 +752,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun slice() {
         nozzleProblem()?.let { sliceJob?.cancel(); state = SliceState.Failed(it); return }
         sequenceProblems(fresh = true).firstOrNull()?.let { sliceJob?.cancel(); state = SliceState.Failed("Can't print one object after another: $it"); return }
+        filamentProblem()?.let { sliceJob?.cancel(); state = SliceState.Failed(it); return }
         val layers = layerPlan()
         if (layers != null && layers.errors.isNotEmpty()) { sliceJob?.cancel(); state = SliceState.Failed(layers.errors.distinct().joinToString("\n")); return }
         val job = job(layers) ?: return
@@ -699,7 +779,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 // A plugin up to 0.1.4 doesn't know the nozzle flow types: it refuses the job rather than slice for Standard nozzles.
                 val requested = job.nozzleVolumeTypes
                 val message = refusal[0]?.let(::withLabel) ?: e.message ?: e.toString()
-                state = if (requested != null && "Unsupported editor job field" in message) SliceState.Failed(oldPluginNozzles(requested), pluginUpdate = true)
+                val oldPlugin = "Unsupported editor job field" in message
+                state = if (oldPlugin && job.filamentColors != null) SliceState.Failed(OLD_PLUGIN_FILAMENTS, pluginUpdate = true)
+                    else if (oldPlugin && requested != null) SliceState.Failed(oldPluginNozzles(requested), pluginUpdate = true)
                     else SliceState.Failed(message)
                 return@launch
             }
@@ -710,10 +792,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             }
             state = SliceState.Running("Loading preview", 1f)
             var moved = false
+            var used: List<SlicedFilament>? = null
             val (model, warnings, sliced) = try { withContext(Dispatchers.Default) {
                 val files = Zip.read(run.sliced!!) { it.startsWith("Metadata/") } // not the copy of the models
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
+                used = io.github.gccammelli.pandy.studio.slicer.slicedFilaments(files)
                 moved = io.github.gccammelli.pandy.studio.slicer.PlateLayout.moved(placed, files, firstLayer)
                 Triple(parsed, Safety.problems(text) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
@@ -725,10 +809,15 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             // What the file tells the printer, not what was asked: a plugin that dropped the types would slice for Standard.
             val flow = sliced?.takeIf { t -> t.any { it != io.github.gccammelli.pandy.STANDARD_FLOW } }
             if (flow != job.nozzleVolumeTypes) { state = SliceState.Failed(slicedForOtherNozzles(job.nozzleVolumeTypes), pluginUpdate = true); return@launch }
+            // Every object's filament must be in the file, or the plate would print in other colours or materials than it shows.
+            if (job.filaments.size > 1 && used?.map { it.id }.orEmpty().let { ids -> ids.any { it > job.filaments.size } || !ids.containsAll(placed.map { it.filament + 1 }) }) {
+                state = SliceState.Failed("The slicer didn't use the filaments this plate asks for, so it can't be printed. Update the Pandy slicer plugin and slice again.", pluginUpdate = true)
+                return@launch
+            }
             scene.preview = model
             scene.layerLow = 1; scene.layerHigh = model.layers.size
             scene.mode = ViewMode.PREVIEW
-            state = SliceState.Done(if (moved) run.warned(io.github.gccammelli.pandy.studio.slicer.PlateLayout.MOVED) else run, model, warnings, flow, layers)
+            state = SliceState.Done(if (moved) run.warned(io.github.gccammelli.pandy.studio.slicer.PlateLayout.MOVED) else run, model, warnings, flow, layers, used)
         }
     }
 
@@ -747,12 +836,25 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         fun oldPluginNozzles(types: List<String>) = "Your printer has ${io.github.gccammelli.pandy.nozzleFlowName(types)} " +
             "nozzles, and this version of the Pandy slicer plugin only slices for Standard ones. Update the Pandy slicer plugin and slice again."
 
+        /** What a plugin that predates several filaments means when it refuses such a job. */
+        const val OLD_PLUGIN_FILAMENTS = "This version of the Pandy slicer plugin only slices plates with one filament. " +
+            "Update the Pandy slicer plugin and slice again, or remove the other filaments."
+
+        private val HEX = Regex("#[0-9A-Fa-f]{6}")
+
+        /** Bambu Studio 02.09.02.65's resources/info/filament_info.json: one of each may not be on a plate together (Print::is_filaments_compatible). */
+        private val HIGH_TEMP = setOf("ABS", "ASA", "ASA-CF", "PC", "PA", "PA-CF", "PA-GF", "PA6-CF", "PET-CF", "PPS", "PPS-CF", "PPA-CF", "PPA-GF", "ABS-GF", "ASA-AERO")
+        private val LOW_TEMP = setOf("PLA", "TPU", "TPU-AMS", "PLA-CF", "PLA-AERO", "PVA", "BVOH", "PCTG", "PETG", "PETG-CF")
+
         /** Whether a file is a 3MF project (plates, print settings) rather than a plain model. Unpacks the file. */
         fun isProject(name: String, bytes: ByteArray) = name.lowercase().endsWith(".3mf") && runCatching { requirePlainEditorModel(bytes) }.isFailure
 
         /** OrcaSlicer's "Filament for features" settings: the filament each one is printed with, 0 for the object's. */
         private val FEATURE_FILAMENTS = listOf("outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
             "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id", "wipe_tower_filament")
+        private val SUPPORT_FILAMENTS = listOf("support_filament", "support_interface_filament")
+        /** Every setting whose value is a filament's number, Bambu Studio's own ones included. */
+        private val FILAMENT_NUMBERS = FEATURE_FILAMENTS + SUPPORT_FILAMENTS + listOf("wall_filament", "sparse_infill_filament", "solid_infill_filament")
 
         /** Bambu Studio's CLI logs its steps; these map to the progress shown while slicing. */
         private val STEPS = listOf(

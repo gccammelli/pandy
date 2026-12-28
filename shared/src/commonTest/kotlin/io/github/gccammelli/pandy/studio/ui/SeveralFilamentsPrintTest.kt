@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) Giancarlo Cammelli
+package io.github.gccammelli.pandy.studio.ui
+
+import io.github.gccammelli.pandy.AmsInfo
+import io.github.gccammelli.pandy.Entity
+import io.github.gccammelli.pandy.LanConfig
+import io.github.gccammelli.pandy.Printer
+import io.github.gccammelli.pandy.PrinterInfo
+import io.github.gccammelli.pandy.json
+import io.github.gccammelli.pandy.lanEntities
+import io.github.gccammelli.pandy.loadedSpools
+import io.github.gccammelli.pandy.trayNozzles
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Which AMS tray each filament of a plate with several is printed from: a wrong one prints the wrong material. */
+class SeveralFilamentsPrintTest {
+    private val red = TestTray("GFA00", "PLA", "FF0000"); private val blue = TestTray("GFA00", "PLA", "0000FF")
+    private val white = TestTray("GFA00", "PLA", "FFFFFF"); private val petg = TestTray("GFG02", "PETG", "00FF00")
+
+    /** An AMS: its number, its trays and what it says about the nozzle it feeds (null: nothing). */
+    private class Unit(val number: Int, val trays: List<TestTray?>, val nozzle: String? = null, val assumed: Boolean = false)
+
+    private fun printer(vararg units: Unit, ext: TestTray? = null, model: String = "X1C"): Printer {
+        val states = mutableListOf(entityOf("sensor.ext", ext), Entity("binary_sensor.online", "on", JsonObject(emptyMap())))
+        val ams = units.mapIndexed { n, u ->
+            u.trays.forEachIndexed { i, t -> states += entityOf("sensor.u${n}_$i", t) }
+            u.nozzle?.let { states += Entity("sensor.n$n", it, JsonObject(if (u.assumed) mapOf("assumed" to JsonPrimitive(true)) else emptyMap())) }
+            AmsInfo("u$n", n + 1, if (u.number >= 128) "AMS HT" else "AMS", mapOf("sensor.connected_nozzle" to "sensor.n$n"), u.trays.indices.associate { it + 1 to "sensor.u${n}_$it" }, u.number)
+        }
+        return Printer(PrinterInfo("p", "S1", "Bench", model, null, mapOf("binary_sensor.online" to "binary_sensor.online"), ams, listOf("sensor.ext")), states.associateBy { it.id })
+    }
+    private fun f(id: Int, t: TestTray) = mapOf("id" to "$id", "type" to t.type, "color" to "#${t.color}")
+    private fun print(vararg filaments: Map<String, String>, nozzles: List<String?> = emptyList()) =
+        StudioPrint(byteArrayOf(1), "Cube", "Bambu Lab X1 Carbon 0.4 nozzle", filaments.toList(), nozzles = nozzles)
+    private fun Printer.pick(tray: Int) = PickedSpool(tray, loadedSpools().first { it.first == tray }.second)
+
+    @Test fun theMappingNamesEachFilamentsTrayByItsNumberInTheFile() {
+        val p = printer(Unit(0, listOf(white, red, null, petg)), Unit(1, listOf(blue)))
+        // The file's filaments 1 and 4: the two between them aren't printed, and get no tray.
+        val plate = print(f(1, blue), f(4, petg))
+        assertEquals(listOf(4, 3), studioTrays(plate, p))
+        assertEquals(listOf(4, -1, -1, 3), studioMapping(plate, p))
+        assertEquals(listOf(-1, 1, 0), studioMapping(print(f(2, red), f(3, white)), p))
+        // An AMS HT has numbers of its own.
+        assertEquals(listOf(128, 0), studioMapping(print(f(1, blue), f(2, red)), printer(Unit(128, listOf(blue)), Unit(0, listOf(red)))))
+    }
+
+    @Test fun twoFilamentsAreNeverMatchedToOneSpool() {
+        val pink = TestTray("", "PLA", "FF8080"); val dark = TestTray("", "PLA", "AA0000")
+        val p = printer(Unit(0, listOf(red, blue)))
+        // Both are nearest to red: the nearer one gets it.
+        assertEquals(listOf(1, 0), studioTrays(print(f(1, pink), f(2, dark)), p))
+        assertEquals(listOf(-1, 0), studioTrays(print(f(1, pink), f(2, dark)), printer(Unit(0, listOf(red)))))
+        assertNull(studioMapping(print(f(1, pink), f(2, dark)), printer(Unit(0, listOf(red)))))
+        // Choosing it for both is the user's to do, and changes nothing else.
+        val plate = print(f(1, pink), f(2, dark))
+        assertEquals(listOf(0, 0), studioMapping(plate, p, mapOf(0 to p.pick(0))))
+    }
+
+    @Test fun anExternalSpoolIsNotForAPlateThatChangesFilaments() {
+        val p = printer(Unit(0, listOf(red)), ext = blue)
+        val plate = print(f(1, red), f(2, blue))
+        assertEquals(listOf(0, -1), studioTrays(plate, p))
+        val picked = mapOf(1 to p.pick(254))
+        assertEquals(listOf(0, 254), studioTrays(plate, p, picked))
+        assertEquals("A plate with several filaments takes them all from an AMS, not from an external spool.", trayProblem(plate, p, 1, 254))
+        assertNull(studioMapping(plate, p, picked))
+        // A plate with one filament still prints from it.
+        assertEquals(listOf(254), studioMapping(print(f(1, blue)), printer(Unit(0, listOf(petg)), ext = blue)))
+        // No AMS at all: nothing to change filaments with.
+        assertEquals(listOf(-1, -1), studioTrays(plate, printer(ext = red)))
+    }
+
+    @Test fun onTwoNozzlesATrayMustFeedTheNozzleItsFilamentWasSlicedFor() {
+        val left = Unit(0, listOf(red, blue), "left"); val right = Unit(1, listOf(red, blue), "right")
+        val p = printer(left, right, model = "H2D")
+        assertEquals(listOf(4, 1), studioMapping(print(f(1, red), f(2, blue), nozzles = listOf("right", "left")), p))
+        assertEquals(listOf(0, 1), studioMapping(print(f(1, red), f(2, blue), nozzles = listOf("left", "left")), p))
+        val plate = print(f(1, red), f(2, petg), nozzles = listOf("right", "right"))
+        assertEquals(listOf(4, -1), studioTrays(plate, p))
+        assertTrue(trayProblem(plate, p, 0, 0)!!.startsWith("This filament was sliced for the right nozzle, and AMS A1 feeds the left one."))
+        assertNull(studioMapping(plate, p, mapOf(0 to p.pick(0), 1 to p.pick(5))))
+        assertEquals(listOf(4, 5), studioMapping(plate, p, mapOf(1 to p.pick(5))))
+        // A track switch reaches both.
+        assertEquals(listOf(0, 1), studioMapping(print(f(1, red), f(2, blue), nozzles = listOf("right", "left")), printer(Unit(0, listOf(red, blue), "track_switch"), model = "H2D")))
+        // Nothing is guessed: not the AMS's nozzle, not the file's.
+        for (unknown in listOf(Unit(0, listOf(red, blue)), Unit(0, listOf(red, blue), "unknown"), Unit(0, listOf(red, blue), "left", assumed = true))) {
+            val q = printer(unknown, model = "H2D")
+            assertNull(studioMapping(print(f(1, red), f(2, blue), nozzles = listOf("left", "left")), q))
+            assertEquals("Pandy doesn't know which nozzle AMS A1 feeds, and this filament is for the left one.", trayProblem(print(f(1, red), f(2, blue), nozzles = listOf("left", "left")), q, 0, 0))
+        }
+        assertNull(studioMapping(print(f(1, red), f(2, blue)), p))
+        assertEquals(listOf(0), studioMapping(print(f(1, red)), p)) // one filament goes as before
+    }
+
+    @Test fun aSpoolRemembersTheNozzleItsAmsFeeds() {
+        val p = printer(Unit(0, listOf(red), "left"), Unit(1, listOf(red), "track_switch"), Unit(2, listOf(red), "right", assumed = true), model = "H2D")
+        fun nozzle(tray: Int) = p.spoolSource(tray, p.loadedSpools().first { it.first == tray }.second).nozzle
+        assertEquals(listOf("left", null, null), listOf(0, 4, 8).map(::nozzle))
+        assertEquals(setOf("left", "right"), p.trayNozzles(4)); assertNull(p.trayNozzles(254))
+        val one = printer(Unit(0, listOf(red), "left"))
+        assertNull(one.spoolSource(0, one.loadedSpools().single().second).nozzle)
+    }
+
+    @Test fun theAmsNozzleIsAssumedOnlyWhenThePrinterDoesNotReportIt() {
+        val report = json.parseToJsonElement("""{"print":{"ams":{"ams":[{"id":"0","info":"0x100","tray":[]},{"id":"1","tray":[]},{"id":"2","info":"0x000","tray":[]}]}}}""").jsonObject
+        val sensors = lanEntities(LanConfig("192.0.2.9", "S1", "code", "X2D"), report, true).filter { it.first.key == "connected_nozzle" }.map { it.second }
+        assertEquals(listOf("left", "right", "right"), sensors.map { it.state })
+        assertEquals(listOf(null, JsonPrimitive(true), null), sensors.map { it.attrs["assumed"] })
+    }
+}

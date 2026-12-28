@@ -12,6 +12,7 @@ import io.github.gccammelli.pandy.studio.slicer.PrinterModel
 import io.github.gccammelli.pandy.studio.studio.SpoolSource
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.trayId
+import io.github.gccammelli.pandy.trayNozzles
 
 /**
  * A spool on the connected printer, offered in Studio's filament sheet. [label]: its place as the print sheet names it,
@@ -21,7 +22,8 @@ import io.github.gccammelli.pandy.trayId
 data class LoadedFilament(val label: String, val spool: Spool, val source: SpoolSource, val preset: Preset?, val exact: Boolean)
 
 /** What a tray holds now, to tell later whether it is still the same spool. */
-fun Printer.spoolSource(tray: Int, s: Spool) = SpoolSource(serial, tray, s.type, s.color, s.filamentId.orEmpty())
+fun Printer.spoolSource(tray: Int, s: Spool) = SpoolSource(serial, tray, s.type, s.color, s.filamentId.orEmpty(),
+    if (isDualNozzle) trayNozzles(tray)?.singleOrNull() else null)
 
 /** Every spool on the printer whose filament it knows, with its place's name and tray id: AMS, AMS HT, then external. */
 private fun Printer.labelledSpools(): List<Triple<String, Int, Spool>> =

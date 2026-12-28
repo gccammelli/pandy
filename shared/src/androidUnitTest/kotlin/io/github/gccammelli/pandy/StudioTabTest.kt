@@ -518,6 +518,28 @@ class StudioTabTest {
         compose.onNodeWithText("Start demo print?").assertIsDisplayed()
     }
 
+    @Test fun thePrintSheetGivesEachFilamentItsOwnSpool() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null) // the real sheet, which checks the printer
+        try {
+            val (first, second) = printer.loadedSpools().filter { it.second.externalId == null }.take(2)
+            fun filament(id: Int, spool: Spool) = mapOf("id" to "$id", "type" to spool.type, "color" to "#%06X".format(spool.color.toInt() and 0xFFFFFF))
+            val print = StudioPrint(byteArrayOf(1), "Two.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(filament(1, second.second), filament(3, first.second)))
+            assertEquals(listOf(second.first, first.first), studioTrays(print, printer))
+            Nav.tab = STUDIO_TAB
+            show { StudioPrintSheet(print, printer) {} }
+            compose.onNodeWithText("1 · ${second.second.type}").assertExists(); compose.onNodeWithText("3 · ${first.second.type}").assertExists()
+            compose.onNodeWithText("prints from this spool too", substring = true).assertDoesNotExist()
+            evidence("several-filaments-print")
+            // The first one's spool chosen for both is allowed, and said.
+            compose.onNodeWithText("1 · ${second.second.type}").performClick()
+            compose.onAllNodesWithText(trayLabel(first.first)).onLast().performClick()
+            compose.onNodeWithText("Filament 3 prints from this spool too.").assertExists()
+            compose.onNodeWithText("Filament 1 prints from this spool too.").assertExists()
+        } finally { store.settings.putString("demo", demo) }
+    }
+
     @Test fun printingAStudioPlateAsksBeforeItStarts() {
         var closed = 0
         val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))

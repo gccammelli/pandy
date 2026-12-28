@@ -12,6 +12,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * Studio's platform over a desktop slicer's command line, run as the slicer plugin runs its engine: the same files and
@@ -45,7 +47,7 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
             val pb = ProcessBuilder()
             val extra = if (engineId == "orca") registerOrcaPresets(dir, pb) else if (strict) emptyList() else listOf("--debug", "2")
             val started = System.currentTimeMillis()
-            val p = pb.command(listOf(cli.path) + job.arguments().let { it.dropLast(1) + extra + it.last() } + listOf("--outputdir", dir.path))
+            val p = pb.command(listOf(cli.path) + job.arguments().let { it.dropLast(1) + tower(job) + extra + it.last() } + listOf("--outputdir", dir.path))
                 .directory(dir).redirectErrorStream(true).redirectOutput(File(dir, "log.txt")).start()
             // Exceptions, not assertions: Studio turns them into a failed slice, which the test sees.
             try { check(p.waitFor(if (strict) 10 else 5, TimeUnit.MINUTES)) { "The slicer did not finish." } }
@@ -57,6 +59,16 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
             return SliceRun(SliceOutcome.parse(result), p.exitValue(), File(dir, SliceJob.OUTPUT).takeIf { it.isFile }?.readBytes(), System.currentTimeMillis() - started, log, null,
                 if (strict) emptyList() else warnings(result, log))
         } finally { dir.deleteRecursively() }
+    }
+
+    /** The prime tower's place for a plate with several filaments, as the plugin gives it (its Placement.kt): the back left of what every nozzle reaches. */
+    private fun tower(job: SliceJob): List<String> {
+        if (job.filaments.size < 2) return emptyList()
+        val printer = studio.library!!.preset(job.printer)!!
+        fun corners(points: List<String>) = points.map { p -> p.split('x').map { it.toDouble() } }.let { c -> c.minOf { it[0] } to c.maxOf { it[1] } }
+        val areas = listOf(corners((printer["printable_area"] as Setting.Many).values)) +
+            (printer["extruder_printable_area"] as? Setting.Many)?.values.orEmpty().map { corners(it.split(',')) }
+        return listOf("--wipe-tower-x=${ceil(areas.maxOf { it.first }).toInt() + 15}", "--wipe-tower-y=${floor(areas.minOf { it.second }).toInt() - towerRoom(job.printer, job.filaments.size, studio.scene.objects.maxOf { it.worldBounds().size.z })}")
     }
 
     /** The slicer's own warnings where each engine reports them, as the plugin's SliceWarnings reads them. */
@@ -82,5 +94,21 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
         File(home, "runtime").mkdirs()
         pb.environment().putAll(mapOf("HOME" to home.path, "LC_ALL" to "C", "XDG_RUNTIME_DIR" to File(home, "runtime").path))
         return (if (strict) listOf("--strict") else emptyList()) + listOf("--datadir", data.path)
+    }
+
+    private companion object {
+        /**
+         * What the plugin leaves between the tower's front and the back edge, read from its own Placement with each printer's
+         * default presets; both engines have the same. Only for [EngineFilamentsTest]'s plates: 6 to 14 mm tall (four
+         * filaments: 6 mm), or 80 mm. Another plate needs its number read there first.
+         */
+        fun towerRoom(printer: String, filaments: Int, height: Float): Int = when (val plate = printer.removePrefix("Bambu Lab ").substringBefore(" 0.4 nozzle") to filaments) {
+            "H2D" to 2, "X2D" to 2 -> if (height > 20f) 41 else 36
+            "P3C" to 2, "H2D" to 4 -> 45
+            "X1 Carbon" to 2, "P1S" to 2, "P2S" to 2, "A1" to 2, "A1 mini" to 2, "H2S" to 2 -> 36
+            "X1 Carbon" to 3 -> 40
+            "X1 Carbon" to 4, "A1 mini" to 4 -> 44
+            else -> error("No tower room known for $plate")
+        }
     }
 }

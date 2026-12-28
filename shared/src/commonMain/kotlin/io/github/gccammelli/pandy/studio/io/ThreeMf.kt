@@ -11,7 +11,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.floor
 
 /** A named mesh placement in a 3MF scene, with its layer heights (uniform unless the file or the editor set them). */
-data class SceneObject(val name: String, val mesh: Mesh, val transform: Mat4, val layers: LayerHeights = LayerHeights.UNIFORM)
+/** [filament]: the plate's filament it is printed with (0 is the first). */
+data class SceneObject(val name: String, val mesh: Mesh, val transform: Mat4, val layers: LayerHeights = LayerHeights.UNIFORM, val filament: Int = 0)
 
 /** Reads common 3MF package layouts and writes a deterministic plain project. */
 object ThreeMf {
@@ -206,7 +207,8 @@ object ThreeMf {
      * A plain 3MF of [objects]. [profiles]: each object's engine height profile (null or missing: uniform layers), in
      * Bambu Studio's and OrcaSlicer's Metadata/layer_heights_profile.txt; the objects' own layer settings go along in
      * Pandy's Metadata/pandy_layer_heights.json, which the engines ignore. [bedType] (the slicer's name, e.g. "Textured PEI Plate") goes into the plate's own settings,
-     * the only place the slicers' command line takes it from: a bed type in the process settings is ignored.
+     * the only place the slicers' command line takes it from: a bed type in the process settings is ignored. The objects'
+     * filaments go there too, once one isn't printed with the first.
      */
     fun writePlain(objects:List<SceneObject>, bedType:String?=null, profiles:List<List<Double>?> = emptyList()):ByteArray {
         val res=StringBuilder();val build=StringBuilder()
@@ -223,11 +225,12 @@ object ThreeMf {
         val model="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<model unit=\"millimeter\" xml:lang=\"en-US\" xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\"><resources>${res}</resources><build>${build}</build></model>"
         val types="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/></Types>"
         val rels="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/></Relationships>"
-        return Zip.write(listOf("[Content_Types].xml" to types.encodeToByteArray(),"_rels/.rels" to rels.encodeToByteArray(),"3D/3dmodel.model" to model.encodeToByteArray())+listOfNotNull(bedType?.let{"Metadata/model_settings.config" to plateSettings(objects.size,it).encodeToByteArray()})+LayerFiles.write(objects, profiles))
+        return Zip.write(listOf("[Content_Types].xml" to types.encodeToByteArray(),"_rels/.rels" to rels.encodeToByteArray(),"3D/3dmodel.model" to model.encodeToByteArray())+listOfNotNull(bedType?.let{"Metadata/model_settings.config" to plateSettings(objects,it).encodeToByteArray()})+LayerFiles.write(objects, profiles))
     }
 
-    private fun plateSettings(objectCount:Int, bedType:String):String {
-        val instances=(1..objectCount).joinToString(""){ "<model_instance><metadata key=\"object_id\" value=\"$it\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>" }
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config><plate><metadata key=\"plater_id\" value=\"1\"/><metadata key=\"bed_type\" value=\"${escapeXml(bedType)}\"/>$instances</plate></config>\n"
+    private fun plateSettings(objects:List<SceneObject>, bedType:String):String {
+        val filaments=if(objects.all { it.filament==0 })"" else objects.withIndex().joinToString(""){ (i,o)-> "<object id=\"${i+1}\"><metadata key=\"extruder\" value=\"${o.filament+1}\"/></object>" }
+        val instances=(1..objects.size).joinToString(""){ "<model_instance><metadata key=\"object_id\" value=\"$it\"/><metadata key=\"instance_id\" value=\"0\"/></model_instance>" }
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<config>$filaments<plate><metadata key=\"plater_id\" value=\"1\"/><metadata key=\"bed_type\" value=\"${escapeXml(bedType)}\"/>$instances</plate></config>\n"
     }
 }

@@ -62,6 +62,18 @@ slicer** again.
   with the generic profile of its material, and the sheet says so; without one it can't be picked. The print sheet
   then starts with that spool; if it is no longer loaded, or was swapped, it asks for another one before printing. The
   spools show only while Studio slices for the connected printer's model. All other filaments are listed below them.
+* **Several filaments**: **+ Filament** adds another one, up to 16. Tap an object, then the numbered colour it should
+  print with; tap a filament's chip to change or remove it. Changing a colour drops the slice, because the slicer works
+  out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It
+  gets wider with more filaments and thinner layers and isn't shown on the plate; if an object stands in its way, or
+  it doesn't fit, the slice stops and says so.
+  * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto (the slicer decides).
+  * Bambu Studio's command line doesn't refuse filaments whose temperatures don't go together, such as PLA with ABS, so
+    Studio does. OrcaSlicer refuses them itself, PLA with PETG HF too.
+  * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
+    two nozzles from one that feeds the nozzle the plate was sliced for. If Pandy doesn't know which nozzle an AMS feeds,
+    it doesn't print.
+  * This needs a slicer plugin newer than 0.1.12; Studio offers the update when it is missing.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
@@ -158,7 +170,7 @@ Slicing is slower than on a computer: seconds for a small part, minutes for a fu
 
 ## Limits
 
-* One plate, whole objects: no painting, modifiers or cutting. The only per-object settings are layer heights.
+* One plate, whole objects: no painting, modifiers or cutting. The only per-object settings are the filament and layer heights.
 * The editor takes plain STL and 3MF files, not projects. On Android, the print sheet has **Open in Pandy Studio** for
   plain files, but not projects. A 3MF project (several plates, its own print settings) opened with Pandy goes to the
   print sheet the Models tab uses instead, which slices the original project with the slicer selected for model prints

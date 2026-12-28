@@ -92,6 +92,7 @@ object GcodeParser {
                 }
             }
             val stop=comment;var i=lineStart;var command='\u0000';var code=Float.NaN
+            var first=true
             var hasX=false;var hasY=false;var hasZ=false;var hasE=false;var hasI=false;var hasJ=false
             var vx=0f;var vy=0f;var vz=0f;var ve=0f;var vi=0f;var vj=0f
             while(i<stop) {
@@ -99,13 +100,15 @@ object GcodeParser {
                 if(i>=stop)break
                 val letter=text[i].uppercaseChar()
                 if(!letter.isLetter()){i++;continue};i++
+                val leads=first;first=false
                 while(i<stop&&text[i].isWhitespace())i++
                 val parsed=readNumber(text,i,stop);i=parsed.second
                 if(parsed.first==null)continue
                 val n=parsed.first!!
                 when(letter) {
                     'G','M'->{if(letter=='G'){command='G';code=n}else if(code.isNaN()){command='M';code=n}}
-                    'T'->{if(n>=0f&&n<100f&&n.toInt().toFloat()==n)tool=n.toInt()}
+                    // A tool change is a line of its own; as a parameter ("M620.11 P1 T5", "SYNC T8") T means something else.
+                    'T'->{if(leads&&n>=0f&&n<100f&&n.toInt().toFloat()==n)tool=n.toInt()}
                     'X'->{hasX=true;vx=n};'Y'->{hasY=true;vy=n};'Z'->{hasZ=true;vz=n};'E'->{hasE=true;ve=n};'I'->{hasI=true;vi=n};'J'->{hasJ=true;vj=n}
                 }
             }

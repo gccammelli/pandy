@@ -528,8 +528,9 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
                 0xE -> "track_switch"
                 else -> if (amsIndex == 0) "left" else if (amsIndex == 1) "right" else null
             }
+            val reported = nozzleNibble == 0 || nozzleNibble == 1 || nozzleNibble == 0xE
             if (connectedNozzle != null) {
-                add("sensor", "connected_nozzle", connectedNozzle, device = dev, uid = "AMS_${amsIndex + 1}_connected_nozzle", deviceModel = deviceModel)
+                add("sensor", "connected_nozzle", connectedNozzle, buildJsonObject { if (!reported) put("assumed", true) }, device = dev, uid = "AMS_${amsIndex + 1}_connected_nozzle", deviceModel = deviceModel)
             }
         }
         if (deviceModel == "AMS 2 Pro" || deviceModel == "AMS HT") {
