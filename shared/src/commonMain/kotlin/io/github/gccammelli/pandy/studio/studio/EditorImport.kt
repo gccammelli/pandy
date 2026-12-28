@@ -30,12 +30,12 @@ data class ProjectPlate(val id: Int, val name: String, val instances: Set<Pair<S
 fun projectPlates(archive: ZipArchive): List<ProjectPlate>? {
     val config = ThreeMf.settings(archive, "Metadata/model_settings.config") ?: return null
     fun meta(block: String, key: String) = Regex("""<metadata\s+key="$key"\s+value="([^"]*)"""").findAll(block).map { it.groupValues[1] }.toList()
-    val plates = Regex("""<plate>(.*?)</plate>""", RegexOption.DOT_MATCHES_ALL).findAll(config).map { it.groupValues[1] }.toList()
+    fun blocks(text: String, tag: String) = text.splitToSequence("<$tag>").drop(1).filter { "</$tag>" in it }.map { it.substringBefore("</$tag>") }.toList()
+    val plates = blocks(config, "plate")
     if (plates.isEmpty()) return null
     return plates.mapNotNull { block ->
         val id = meta(block, "plater_id").firstOrNull()?.toIntOrNull() ?: return@mapNotNull null
-        val instances = Regex("""<model_instance>(.*?)</model_instance>""", RegexOption.DOT_MATCHES_ALL).findAll(block).mapNotNull { m ->
-            val inst = m.groupValues[1]
+        val instances = blocks(block, "model_instance").mapNotNull { inst ->
             meta(inst, "object_id").firstOrNull()?.let { ThreeMf.idOf(it) to (meta(inst, "instance_id").firstOrNull()?.toIntOrNull() ?: 0) }
         }.toSet()
         ProjectPlate(id, unescapeXml(meta(block, "plater_name").firstOrNull().orEmpty()).trim(), instances)

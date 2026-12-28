@@ -6,7 +6,10 @@ import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.ModelFile
 import io.github.gccammelli.pandy.studio.studio.PlateHelpers
+import io.github.gccammelli.pandy.studio.studio.projectPlates
 import kotlin.test.*
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /** Negative parts, modifiers, support blockers and the like are never read as solid. */
 class HelperPartsTest {
@@ -98,7 +101,22 @@ class HelperPartsTest {
         refused(two, file to config.replace("\"9\"", "\"2\"").replace("part id=\"2\"", "part id=\"1\"")) // a part's own settings
         refused(two, file to config.replace("<part id=\"2\"", "<part id=\"2\" lastid=\"5\""))
         refused(two, file to "<config><object id=\"9\">$modifier</object><object id=\"9\">$modifier</object></config>")
+        for (id in listOf(" 9", "")) refused(two, file to config.replace("\"9\"", "\"$id\"")) // 0 to the slicers
+        for (id in listOf(" 2", "")) refused(two, file to config.replace("\"2\"", "\"$id\""))
+        for (place in listOf("./Metadata/", "/Metadata/", "")) refused(two, place + "model_settings.config" to config) // the slicers don't look there
         read(two, file to " ").let { assertEquals(24, it.mesh.triangleCount) }
+    }
+
+    /** Each of these small files once kept the reader busy for a minute or more, where no time limit could stop it. */
+    @Test fun filesMadeToTakeForeverAreSoonDone() {
+        val many = 200_000; val file = "Metadata/model_settings.config"; val config = """<config><object id="9">$modifier</object></config>"""
+        val start = TimeSource.Monotonic.markNow()
+        for (tag in listOf("<metadata name ", "<item ", "<item objectid ")) assertTrue(ThreeMf.splitCopies(("<model>" + tag.repeat(many)).encodeToByteArray()).isEmpty())
+        for ((open, close) in listOf("<object id=\"9\">" to "</object>", "<part id=\"2\" subtype=\"modifier_part\">" to "</part>"))
+            assertFailsWith<IllegalArgumentException> { read(two, file to "<config>" + open.repeat(many) + close.repeat(many) + "</config>") }
+        val archive = Zip.open(Zip.write(listOf(file to (config + "<!--" + "<plate><model_instance>".repeat(many) + "-->").encodeToByteArray())))
+        assertNull(projectPlates(archive))
+        assertTrue(start.elapsedNow() < 30.seconds, "${start.elapsedNow()}")
     }
 
     /** The slicers ignore the mesh of an object that has components. */
@@ -177,11 +195,22 @@ class HelperPartsTest {
         project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
         assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work
         val prusa = helpers("Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>""").on(1)
-        assertEquals(HelperParts(setOf(PartKind.Negative), lostInPrint = true), prusa); assertEquals(prusa, prusa.solidInPrint)
+        assertEquals(HelperParts(setOf(PartKind.Negative), lostInPrint = setOf(PartKind.Negative)), prusa); assertEquals("negative parts", prusa.solidInPrint.toString())
         assertEquals(HelperParts.NONE, helpers().on(1))
         // Copies that Bambu Studio would take for solid, on the plate that has the object.
         val copies = helpers("Metadata/model_settings.config" to "<config>${objects.replace("precise_seam_center", "modifier_part")}${plate(1, 1)}${plate(2, 2)}</config>", model = modelXml("", """<item objectid="2"/><item objectid="2"/>"""))
         assertTrue(copies.on(1).workInPrint); assertEquals("negative parts and modifiers", copies.on(2).solidInPrint.toString())
+        // Only those that would print as solid are named.
+        val mixed = helpers(settings("""<part id="1" subtype="ParameterModifier"/><part id="2" subtype="support_blocker"/>"""), model = modelXml("", item)).on(1)
+        assertEquals("modifiers and support blockers", mixed.toString()); assertEquals("modifiers", mixed.solidInPrint.toString())
+        // Nothing of an object that isn't in the file is printed.
+        assertTrue(helpers(settings("""<part id="1" subtype="precise_seam_center"/>""")).on(1).workInPrint)
+        // Ids that the slicers read as 0: the types get lost, on whichever plate that is.
+        val modifier = settings(modifier + plate(1, 9)); val model = modelXml("", item)
+        assertTrue(helpers(modifier, model = model).on(1).workInPrint)
+        for ((from, to) in listOf("object id=\"9\"" to "object id=\" 9\"", "object id=\"9\"" to "object", "part id=\"2\"" to "part id=\" 2\"", "part id=\"2\"" to "part"))
+            assertEquals("modifiers", helpers(modifier.first to modifier.second.replace(from, to), model = model).on(1).solidInPrint.toString(), to)
+        assertEquals("modifiers", helpers(modifier, model = modelXml("", """<item objectid=" 9"/>""")).on(2).solidInPrint.toString())
     }
 
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {

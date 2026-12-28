@@ -3822,7 +3822,7 @@ class ScreenTest {
     }
 
     @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
-        fun text(vararg kinds: PartKind, lost: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),lost),studio)
+        fun text(vararg kinds: PartKind, lost: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),if(lost) kinds.toSet() else emptySet()),studio)
         org.junit.Assert.assertTrue(text(PartKind.Seam).contains("Open it in Pandy Studio"))
         org.junit.Assert.assertFalse(text(PartKind.Seam,studio=false).contains("Studio"))
         // Studio would fill the holes of negative parts, so it doesn't open these either.
