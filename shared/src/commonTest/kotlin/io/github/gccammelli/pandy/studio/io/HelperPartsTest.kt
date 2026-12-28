@@ -91,7 +91,7 @@ class HelperPartsTest {
         fun refused(model: String, vararg files: Pair<String, String>) { assertFailsWith<IllegalArgumentException> { read(model, *files) } }
         refused(two, file to "<config/>", "Metadata/Model_settings.config" to config) // which one counts?
         refused(two, file to config.map { "$it\u0000" }.joinToString("")) // UTF-16
-        for (broken in listOf(config.dropLast(12), config.replace("</object>", "</part>"), "$config</config>", "modifier_part")) refused(two, file to broken)
+        for (broken in listOf(config.dropLast(12), config.dropLast(1), "<!DOCTYPE config [<!ENTITY m \"modifier_part\">]>$config", config.replace("</object>", "</part>"), "$config</config>", "modifier_part")) refused(two, file to broken)
         refused(two, file to config.replace("\"9\"", "\"8\"")) // no such object
         refused(two, file to config.replace("\"2\"", "\"3\"")) // no such part
         refused(two, file to config.replace("\"9\"", "\"2\"").replace("part id=\"2\"", "part id=\"1\"")) // a part's own settings
@@ -139,10 +139,12 @@ class HelperPartsTest {
         fun helper(attrs: String) = """<volume $attrs><metadata key="volume_type" value="ParameterModifier"/></volume>"""
         val body = solid("firstid=\"0\" lastid=\"11\"")
         // Never solid for want of knowing which they are, and never without a solid part's triangles.
-        for (odd in listOf("", "firstid=\"23\" lastid=\"12\"", "firstid=\"12\" lastid=\"24\"", "firstid=\"-1\" lastid=\"3\"", "firstid=\"11\" lastid=\"23\""))
+        for (odd in listOf("", "firstid=\"12\"", "firstid=\"23\" lastid=\"12\"", "firstid=\"12\" lastid=\"24\"", "firstid=\"-1\" lastid=\"3\"", "firstid=\"11\" lastid=\"23\""))
             assertFailsWith<IllegalArgumentException>(odd) { read(model, volumes(body, helper(odd))) }
         assertCube(read(model, volumes(body, helper("firstid=\"12\" lastid=\"23\""))), PartKind.Modifier)
         assertCube(read(model, config("""<metadata key="volume_type" value="ParameterModifier"/>""").let { (f, c) -> f to c.replace("object id=\"9\"", "object id=\"09\"") }), PartKind.Modifier)
+        // The same object twice: which one counts?
+        assertFailsWith<IllegalArgumentException> { read(model, volumes(body, helper("firstid=\"12\" lastid=\"23\"")).let { (f, c) -> f to c.replace("<config>", "<config>" + c.substringAfter("<config>").substringBefore("</config>")) }) }
         // Both kinds of settings for one object: each may name a helper part.
         val prusa = volumes(body, helper("firstid=\"12\" lastid=\"23\""))
         assertCube(read(model, prusa, settings("""<part id="9" subtype="normal_part"/>""")), PartKind.Modifier)
