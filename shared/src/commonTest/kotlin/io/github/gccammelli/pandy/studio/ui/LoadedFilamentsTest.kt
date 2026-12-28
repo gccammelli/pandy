@@ -79,6 +79,11 @@ class LoadedFilamentsTest {
         assertTrue(got.none { it.exact })
     }
 
+    @Test fun anIdOfAnotherMaterialThanTheTrayNamesIsNotTrusted() {
+        val got = loadedFilaments(studio(), printerWith(listOf(TestTray("GFL99", "PETG", "00AE42"), TestTray("GFG02", "PLA", "FFFFFF"), TestTray("GFA00", "Sup.PLA", "FFFFFF"))))
+        assertEquals(listOf(null, names[3], names[0]), got.map { it.preset?.name }) // no generic PETG here; a support filament's profile says "PLA"
+    }
+
     @Test fun onlyTheChosenPrintersOwnSpoolsAreOffered() {
         val s = studio()
         assertEquals(emptyList(), loadedFilaments(s, printerWith(listOf(white), online = false)))

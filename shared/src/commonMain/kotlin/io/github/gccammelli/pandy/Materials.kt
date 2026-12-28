@@ -6,13 +6,20 @@ package io.github.gccammelli.pandy
  */
 data class MaterialMismatch(val filament: Int, val slicedFor: String, val tray: Int, val loaded: String)
 
-/** The material [type] names, or "" when it names none: "?" is Home Assistant's "spool present but not set up". */
+/**
+ * The material [type] names, or "" when it names none: "?" is Home Assistant's "spool present but not set up". A support
+ * filament as Bambu Studio writes it: "PLA-S" for Home Assistant's "Sup.PLA".
+ */
 private fun material(type: String?) = type.orEmpty().trim().takeUnless { it == "?" }.orEmpty()
+    .let { if (it.startsWith("Sup.", ignoreCase = true) && it.length > 4) it.drop(4) + "-S" else it }
 
-fun sameMaterial(a: String?, b: String?) = a.orEmpty().trim().equals(b.orEmpty().trim(), ignoreCase = true)
+fun sameMaterial(a: String?, b: String?) = material(a).equals(material(b), ignoreCase = true)
+
+/** Like [sameMaterial], but a support filament also counts as its own material, which its profile can name ("PLA" for "PLA-S"). */
+fun alikeMaterial(a: String?, b: String?) = material(a).removeSuffix("-S").equals(material(b).removeSuffix("-S"), ignoreCase = true)
 
 /** Whether a filament the project calls [project] was sliced as itself: Bambu Studio adds "-S" to a support filament ("PLA-S"). */
-fun slicedAs(project: String?, sliced: String) = sameMaterial(project, sliced) || sameMaterial(project, sliced.trim().removeSuffix("-S"))
+fun slicedAs(project: String?, sliced: String) = sameMaterial(project, sliced) || sameMaterial(project, material(sliced).removeSuffix("-S"))
 
 /** The filaments (by index in [types]) whose tray in [trays] holds another material; see [unknownMaterials] for what can't be compared. */
 fun materialMismatches(p: Printer, types: List<String>, trays: List<Int>): List<MaterialMismatch> {

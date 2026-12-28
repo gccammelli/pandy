@@ -25,6 +25,10 @@ class MaterialsTest {
         assertEquals(true, sameMaterial("petg ", "PETG"))
         assertEquals(false, sameMaterial("PETG", "PETG-CF"))
         assertEquals(false, sameMaterial(null, "PLA"))
+        // Home Assistant's name for a support filament and Bambu Studio's are one material; its profile may name only the plain one.
+        assertEquals(true, sameMaterial("Sup.PLA", "PLA-S")); assertEquals(false, sameMaterial("Sup.PLA", "PLA"))
+        assertEquals(true, slicedAs("PLA", "PLA-S")); assertEquals(true, slicedAs("Sup.ABS", "ABS-S")); assertEquals(false, slicedAs("PETG", "PLA-S"))
+        assertEquals(true, alikeMaterial("PLA", "Sup.PLA")); assertEquals(true, alikeMaterial("pa-S", "PA")); assertEquals(false, alikeMaterial("PLA", "PETG"))
     }
 
     /** A printer without an AMS whose external holder has these attributes. */

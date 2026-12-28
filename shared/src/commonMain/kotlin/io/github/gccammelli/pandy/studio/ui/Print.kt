@@ -44,6 +44,7 @@ import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.MaterialMismatch
+import io.github.gccammelli.pandy.alikeMaterial
 import io.github.gccammelli.pandy.materialMismatches
 import io.github.gccammelli.pandy.mismatchText
 import io.github.gccammelli.pandy.mismatchTitle
@@ -153,12 +154,12 @@ fun trayLabel(tray: Int, h3c: Boolean = false): String = when {
 
 /**
  * The filaments of the plate whose spool holds another material than it was sliced for. Not the very spool a filament was sliced
- * for: a support filament's profile can name its type differently ("PLA", not "PLA-S").
+ * for when only its profile's name for a support filament differs ("PLA", not "PLA-S").
  */
 fun studioMismatches(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<MaterialMismatch> {
     val loaded = p.loadedSpools().toMap()
     return materialMismatches(p, print.filaments.map { it["type"].orEmpty() }, studioTrays(print, p, picked))
-        .filter { m -> print.spools[m.filament].let { it == null || it != p.spoolSource(m.tray, loaded.getValue(m.tray)) } }
+        .filter { m -> print.spools[m.filament].let { it == null || it != p.spoolSource(m.tray, loaded.getValue(m.tray)) } || !alikeMaterial(m.slicedFor, m.loaded) }
 }
 
 /**

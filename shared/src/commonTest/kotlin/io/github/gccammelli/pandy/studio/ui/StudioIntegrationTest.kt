@@ -470,9 +470,10 @@ class StudioIntegrationTest {
         val found = studioMismatches(print, now, pick)
         assertEquals(listOf(MaterialMismatch(0, "PETG", 255, "PLA")), found)
         assertEquals(emptyList(), studioMismatches(plate(filament(1, "pla", "#000000")), now, pick))
-        // The very spool it was sliced for, whose profile names the type differently, needs no question.
-        val source = now.spoolSource(255, now.loadedSpools().toMap().getValue(255))
-        assertEquals(emptyList(), studioMismatches(StudioPrint(print.file, print.name, print.printer, print.filaments, spools = mapOf(0 to source)), now, pick))
+        // The very spool it was sliced for needs no question when only its profile's name for a support filament differs.
+        val source = mapOf(0 to now.spoolSource(255, now.loadedSpools().toMap().getValue(255)))
+        assertEquals(found, studioMismatches(StudioPrint(print.file, print.name, print.printer, print.filaments, spools = source), now, pick))
+        assertEquals(emptyList(), studioMismatches(StudioPrint(print.file, print.name, print.printer, listOf(filament(1, "PLA-S", "#000000")), spools = source), now, pick))
         val before = Repo.state.value
         val uploads = mutableListOf<String>()
         val storage = object : io.github.gccammelli.pandy.PrinterStorage {
