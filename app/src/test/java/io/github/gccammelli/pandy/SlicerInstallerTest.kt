@@ -43,6 +43,9 @@ class SlicerInstallerTest {
     @Volatile private var breaksAfter: Int? = null
     /** The server takes the request for the file and never answers. */
     @Volatile private var silent = false
+    /** The same for the release's description. */
+    @Volatile private var silentRelease = false
+    @Volatile private var releaseAsked = 0
     /** What the server does with a request for the rest of a file. */
     @Volatile private var ranges = true
     @Volatile private var rangeStart: (Int) -> Int = { it }
@@ -71,8 +74,8 @@ class SlicerInstallerTest {
                     val path = head.firstOrNull().orEmpty().split(" ").getOrElse(1) { "" }
                     val isFile = path != "/latest.json"
                     val from = head.firstOrNull { it.startsWith("Range: bytes=") }?.removePrefix("Range: bytes=")?.removeSuffix("-")?.toInt()?.takeIf { isFile } ?: 0
-                    if (isFile) asked += from
-                    if (isFile && silent) { runCatching { c.getInputStream().read() }; return@use } // until the other side closes it
+                    if (isFile) asked += from else releaseAsked++
+                    if (if (isFile) silent else silentRelease) { runCatching { c.getInputStream().read() }; return@use } // until the other side closes it
                     val start = if (ranges) rangeStart(from) else 0
                     val (status, body) = if (!isFile) releaseStatus to release.toByteArray() else (if (start > 0) 206 else 200) to served.copyOfRange(start, served.size)
                     val range = if (status == 206) "Content-Range: bytes $start-${served.size - 1}/${served.size}\r\n" else ""
@@ -186,6 +189,39 @@ class SlicerInstallerTest {
         silent = false
         kotlinx.coroutines.withTimeout(20_000) { SlicerInstaller(app, plugin).install { progress += it } } // nothing holds the next one up
         assertEquals(Intent.ACTION_VIEW, started()!!.action)
+    }
+
+    @Test fun cancellingDoesNotWaitForASilentReleaseDescription() = runBlocking {
+        archiveIs(plugin, "pandy developer")
+        silentRelease = true
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) { SlicerInstaller(app, plugin).install { progress += it } }
+        kotlinx.coroutines.withTimeout(20_000) { while (releaseAsked == 0) kotlinx.coroutines.delay(20) }
+        kotlinx.coroutines.delay(200) // now waiting for the answer
+        job.cancel()
+        kotlinx.coroutines.withTimeout(5_000) { job.join() } // the read itself would wait 30 s
+        assertTrue(asked.isEmpty()); assertNull(started())
+    }
+
+    @Test fun aFileThatDisappearsWhileAwayIsDownloadedAgainUnlessItIsInstalled() = runBlocking {
+        archiveIs(plugin, "pandy developer")
+        suspend fun loseItWhileAway() {
+            SlicerInstaller.started.value = 0
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { SlicerInstaller(app, plugin).install { progress += it } }
+            kotlinx.coroutines.withTimeout(20_000) { while (!file.isFile) kotlinx.coroutines.delay(20) }
+            kotlinx.coroutines.delay(500) // checked, now waiting for the screen
+            file.delete()
+            SlicerInstaller.started.value = 1
+            kotlinx.coroutines.withTimeout(20_000) { job.join() }
+        }
+        loseItWhileAway() // Android cleared the cache
+        assertEquals(listOf(0, 0), asked.toList()); assertTrue(file.readBytes().contentEquals(apk))
+        assertEquals(Intent.ACTION_VIEW, started()!!.action)
+        file.delete(); asked.clear()
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+            packageName = plugin; versionName = "1.0.0"; applicationInfo = android.content.pm.ApplicationInfo().also { it.packageName = plugin }
+        })
+        loseItWhileAway() // installed meanwhile: nothing to ask
+        assertEquals(listOf(0), asked.toList()); assertNull(started())
     }
 
     @Test fun awayFromPandyTheDownloadWaitsAndAndroidIsAskedOnceItIsBack() = runBlocking {

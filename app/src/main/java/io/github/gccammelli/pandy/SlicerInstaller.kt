@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import io.github.gccammelli.pandy.studio.ui.PLUGIN_RELEASE
 import io.github.gccammelli.pandy.studio.ui.PluginDownload
 import io.github.gccammelli.pandy.studio.ui.pluginDownload
+import io.github.gccammelli.pandy.studio.ui.pluginUpdateAvailable
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -88,13 +89,17 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
      */
     suspend fun install(release: PluginDownload? = null, progress: (Float) -> Unit) {
         val release = release ?: latest()
-        // One attempt at a time owns the file, from the download to the check (a second update waits for the first).
-        val file = writing.withLock { withContext(Dispatchers.IO) {
-            apk.also { if (!matches(it, release)) { it.delete(); download(release, it, progress) }; verify(it) }
-        } }
-        // Android drops an activity started from the background without a word: ask once Pandy is on the screen again.
-        started.first { it > 0 }
-        if (!file.isFile) return // removed by [clear]: installed meanwhile
+        var file: File
+        do {
+            // One attempt at a time owns the file, from the download to the check (a second update waits for the first).
+            file = writing.withLock { withContext(Dispatchers.IO) {
+                apk.also { if (!matches(it, release)) { it.delete(); download(release, it, progress) }; verify(it) }
+            } }
+            // Android drops an activity started from the background without a word: ask once Pandy is on the screen again.
+            started.first { it > 0 }
+            // Gone during the wait: [clear] removed it because it is installed, or Android cleared the cache (then again).
+            if (!file.isFile && installedVersion()?.let { !pluginUpdateAvailable(it, release.version) } == true) return
+        } while (!file.isFile)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.slicerfiles", file)
         context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -106,13 +111,13 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
         setRequestProperty("User-Agent", "Pandy")
     }
 
-    private fun text(url: String): String {
+    private suspend fun text(url: String): String {
         val c = open(url)
-        try {
+        return stoppable(c) {
             if (c.responseCode == 404) throw ApiException("The slicer isn't published yet.")
             if (c.responseCode != 200) throw ApiException("GitHub answered ${c.responseCode}; try again later.")
-            return c.inputStream.use { it.readNBytesCompat(2_000_000) }.decodeToString()
-        } finally { c.disconnect() }
+            c.inputStream.use { it.readNBytesCompat(2_000_000) }.decodeToString()
+        }
     }
 
     /** Whether [file] is exactly the published file. */
@@ -158,9 +163,11 @@ class SlicerInstaller(private val context: Context, private val pluginPackage: S
     }
 
     /** Runs [read], which blocks on [c], and closes [c] after it or as soon as it is cancelled: a silent server isn't waited for. */
-    private suspend fun stoppable(c: HttpURLConnection, read: suspend () -> Unit) = coroutineScope {
+    private suspend fun <T> stoppable(c: HttpURLConnection, read: suspend () -> T): T = coroutineScope {
         val watch = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { c.disconnect() } }
-        try { read() } finally { watch.cancel() }
+        try { read() }
+        catch (e: IOException) { ensureActive(); throw e } // closed because it was cancelled: not a failure
+        finally { watch.cancel() }
     }
 
     /** One connection: adds what is missing to [part], then checks all of it. A file that isn't the published one is deleted. */

@@ -90,5 +90,6 @@ take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: 
 Otherwise Pandy shows "Watching only", leaves MakerWorld as it is, and its "Open in Bambu Handy" opens Handy. If the
 phone plugin is not installed and no server is set up, **Print** still opens a sheet with **Get the slicer**.
 
-If Thingiverse asks you to log in after **Print**, choose "Download as a guest" within ten minutes and the print sheet opens.
+If Thingiverse asks you to log in after **Print**, choose "Download as a guest". The print sheet opens if the download starts
+within ten minutes of pressing **Print**; after that the file is only saved.
 If you close that question instead and press the site's own **Download**, the file is only saved.
