@@ -26,11 +26,11 @@ internal class ArchivedModel(private val archive: ZipArchive, private val entry:
     /** Unpacks it into memory. An [ApiException] says why it can't be printed. Throwing from [onStep] stops it. */
     fun unpack(onStep: () -> Unit = {}): PrintableDownload.Model = readingArchive {
         archive.obstacle(entry)?.let { throw cantUnpack(name, it) }
-        if (size > MAX_ARCHIVED_MODEL_BYTES) throw ApiException("\"$name\" is too large to print from the phone (64 MiB maximum)")
+        if (size > MAX_ARCHIVED_MODEL_BYTES) throw ApiException("\"${shortName(name)}\" is too large to print from the phone (64 MiB maximum)")
         // The declared size is the most the reader unpacks: it stops at the first byte beyond it, so a false one can't get around the limit.
         val bytes = archive.read(entry, onStep)!!
         // Only a model: an archive in the archive isn't opened.
-        if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(name, Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES))) named(name, bytes) else throw ApiException("\"$name\" isn't a model Pandy can read")
+        if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(name, Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES))) named(name, bytes) else throw ApiException("\"${shortName(name)}\" isn't a model Pandy can read")
     }
 }
 
@@ -82,7 +82,10 @@ private fun isThreeMf(name: String, archive: ZipArchive): Boolean {
     return true
 }
 
-private fun cantUnpack(name: String, why: ZipObstacle) = ApiException("\"$name\" is " + (if (why == ZipObstacle.Password) "locked with a password" else "packed in a way Pandy can't open") +
+/** [name] for a message: a very long one keeps its start and its ending, so that the message stays readable. */
+internal fun shortName(name: String) = if (name.length <= 80) name else name.take(60) + "…" + name.takeLast(15)
+
+private fun cantUnpack(name: String, why: ZipObstacle) = ApiException("\"${shortName(name)}\" is " + (if (why == ZipObstacle.Password) "locked with a password" else "packed in a way Pandy can't open") +
     ". Save the file, and unpack it with another app.")
 
 /** The model under a name with the ending its content has. */

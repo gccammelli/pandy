@@ -26,6 +26,7 @@ import io.github.gccammelli.pandy.ArchivedModel
 import io.github.gccammelli.pandy.PrintableDownload
 import io.github.gccammelli.pandy.WebDownload
 import io.github.gccammelli.pandy.openPrintable
+import io.github.gccammelli.pandy.shortName
 import io.github.gccammelli.pandy.OUT_OF_MEMORY
 import io.github.gccammelli.pandy.OriginalDownload
 import io.github.gccammelli.pandy.studio.io.isOutOfMemory
@@ -49,11 +50,12 @@ private sealed interface Choice {
 
 /**
  * Asks what to do with a file that a site Pandy only browses handed over: print it or save it. Print fetches it once, opens a ZIP
- * and lets the person pick one of its models; [print] then gets that model for the print sheet, where everything else is decided.
+ * and lets the person pick one of its models; [print] then gets that model for the print sheet, where everything else is decided. When it can't take it
+ * (false), the question comes back.
  * [save] gets the download, with its bytes when they are here already. Closing the sheet at any point stops and forgets it all.
  */
 @Composable
-internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownload) -> Unit, print: (WebDownload) -> Unit) {
+internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownload) -> Unit, print: (WebDownload) -> Boolean) {
     var stage by remember(d) { mutableStateOf<Choice>(Choice.Ask) }
     var fetched by remember(d) { mutableStateOf(d.bytes) }
     var status by remember(d) { mutableStateOf("") }
@@ -71,14 +73,16 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
                     is PrintableDownload.Model -> {
                         // Not once the sheet is on its way out: it is closed then, and this stops with it.
                         snapshotFlow { sheet.now }.first { it }
-                        print(WebDownload(null, found.name, null, found.bytes, printSheet = true, original = OriginalDownload(WebDownload(d.url, d.name, d.cookies, bytes)))); return@LaunchedEffect
+                        val taken = print(WebDownload(null, found.name, null, found.bytes, printSheet = true, original = OriginalDownload(WebDownload(d.url, d.name, d.cookies, bytes))))
+                        if (taken) return@LaunchedEffect
+                        Choice.Ask
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 // Also when the download itself doesn't fit in memory.
-                Choice.Problem(if (isOutOfMemory(e)) OUT_OF_MEMORY else e.message ?: "Couldn't open ${d.name}", open.models)
+                Choice.Problem(if (isOutOfMemory(e)) OUT_OF_MEMORY else e.message ?: "Couldn't open ${shortName(d.name)}", open.models)
             }
         }
     }
@@ -112,7 +116,7 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
                 OutlineButton("Save the whole file instead", C.Text) { saveIt() }
             }
             is Choice.Problem -> {
-                T(now.message, 15.sp, C.Text, lh = 21.sp)
+                T(now.message, 15.sp, C.Text, lh = 21.sp, maxLines = 8)
                 Gap(20.dp)
                 now.models?.let { AccentButton("Choose another model") { stage = Choice.Pick(it) }; Gap(12.dp) }
                 if (now.models == null) AccentButton("Save") { saveIt() } else OutlineButton("Save the whole file instead", C.Text) { saveIt() }

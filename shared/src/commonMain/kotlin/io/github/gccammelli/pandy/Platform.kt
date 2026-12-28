@@ -113,9 +113,9 @@ class OriginalDownload(file: WebDownload) {
     var file = file
         private set
 
-    /** Lets go of the bytes unless they are the [model]'s own. Whether that freed any. */
+    /** Lets go of the bytes unless they are the [model]'s own or can't be fetched again. Whether that freed any. */
     fun release(model: ByteArray?): Boolean {
-        if (file.bytes == null || file.bytes === model) return false
+        if (file.bytes == null || file.bytes === model || file.url == null) return false
         file = WebDownload(file.url, file.name, file.cookies)
         return true
     }

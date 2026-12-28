@@ -115,6 +115,28 @@ class ZipDamageTest {
         assertFailsWith<IllegalStateException> { entryNames(listOf(old)) { error("closed") } }
     }
 
+    /** [zip] with [comment], [extra] bytes after it that no field mentions, and an end record that says [count] entries. */
+    private fun ended(zip: ByteArray, comment: ByteArray = ByteArray(0), extra: ByteArray = ByteArray(0), count: Int? = null): ByteArray {
+        val end = zip.size - 22; val b = zip.copyOf()
+        b[end + 20] = comment.size.toByte(); b[end + 21] = (comment.size shr 8).toByte()
+        if (count != null) for (at in listOf(8, 10)) { b[end + at] = count.toByte(); b[end + at + 1] = (count shr 8).toByte() }
+        return b + comment + extra
+    }
+
+    @Test fun anEndRecordInsideTheCommentIsPassedOver() {
+        val empty = zipStored(emptyList()) // nothing but an end record
+        val other = zipStored(listOf("other.txt" to "x".encodeToByteArray()))
+        for (comment in listOf("x".encodeToByteArray() + empty + "y".encodeToByteArray(), "x".encodeToByteArray() + empty, empty, other, "hello".encodeToByteArray()))
+            assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.open(ended(file, comment)).names.toList())
+    }
+
+    @Test fun anEndRecordThatSaysTooFewEntriesNeverHidesAny() {
+        for (count in 0..2) {
+            val names = try { Zip.open(ended(file, count = count)).names.toList() } catch (e: IllegalArgumentException) { continue } // the iPhone's reader refuses it
+            assertEquals(listOf("a.txt", "b.txt", "c.txt"), names, "$count")
+        }
+    }
+
     @Test fun aNumberThatIsTakenIsPassedOver() = UniqueNames {}.run {
         assertEquals(listOf("a (2).b", "a.b", "a (3).b", "a (2) (2).b"), listOf("a (2).b", "a.b", "a.b", "a (2).b").map(::next))
     }

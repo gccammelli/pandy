@@ -130,6 +130,23 @@ class ModelArchiveTest {
         assertContentEquals(threeMf, models[0].unpack().bytes)
     }
 
+    @Test fun messagesKeepVeryLongNamesShort() {
+        val long = "n".repeat(60_000) + ".stl"; val pack = zip(long to byteArrayOf(1), "b.stl" to stl)
+        val message = assertFailsWith<ApiException> { many(pack).last().unpack() }.message.orEmpty()
+        assertTrue(message.length < 200 && ".stl\" isn't a model" in message, message.take(300))
+        assertEquals("a.stl", shortName("a.stl")); assertEquals(76, shortName(long).length)
+    }
+
+    @Test fun anOriginalThatCantBeFetchedAgainIsKept() {
+        val bytes = byteArrayOf(1)
+        OriginalDownload(WebDownload(null, "a.zip", null, bytes)).run { assertEquals(false, release(null)); assertContentEquals(bytes, file.bytes) }
+        OriginalDownload(WebDownload("https://x.example/a.zip", "a.zip", "c", bytes)).run {
+            assertEquals(false, release(bytes)); assertContentEquals(bytes, file.bytes) // the model's own bytes free nothing
+            assertEquals(true, release(null)); assertEquals(null, file.bytes); assertEquals("https://x.example/a.zip", file.url); assertEquals("c", file.cookies)
+            assertEquals(false, release(null))
+        }
+    }
+
     @Test fun oddFolderPartsAreLeftOutOfWhatIsShown() {
         val models = many(zip("./a/./x.stl" to stl, "b//y.stl" to stl, "c/\u202E/z.stl" to stl, "/d/w.stl" to stl))
         assertEquals(listOf("a x.stl", "b y.stl", "c z.stl", "d w.stl"), models.map { "${it.folder} ${it.name}" })

@@ -145,6 +145,8 @@ actual object Zip {
             entries += Listed(name, method, crc, start, packed, length, obstacle)
             names += bytes.copyOfRange(at + 46, at + 46 + nameLength)
         }
+        // More entries than the end record says would go missing unseen: the stream reader finds them.
+        if (p + 4 <= end && u32(bytes, p.toInt()) == 0x02014b50L) return null
         val listed = LinkedHashMap<String, Listed>()
         entryNames(names, onStep).forEachIndexed { n, name -> require(listed.put(name, entries[n].copy(name = name)) == null) { "Malformed ZIP archive: $name appears twice" } }
         return listed

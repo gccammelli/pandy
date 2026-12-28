@@ -106,6 +106,15 @@ class ZipEdgeTest {
         }
     }
 
+    @Test fun entriesBeyondTheEndRecordsCountAreFoundAndCounted() {
+        val five = Zip.write(List(5) { "$it.txt" to "$it".encodeToByteArray() })
+        val one = five.copyOf().also { it[it.size - 14] = 1; it[it.size - 12] = 1 }
+        assertEquals(List(5) { "$it.txt" }, Zip.open(one).names.toList()); assertEquals("4", Zip.open(one).read("4.txt")!!.decodeToString())
+        assertEquals(TOO_MANY, msg { Zip.open(one, maxEntries = 4) })
+        // Bytes after the file, and a signature between directory and end record, still don't matter.
+        assertEquals(5, Zip.open(five + ByteArray(100)).names.size)
+    }
+
     @Test fun aFalseCountOfEntriesDoesntMakeThemTooMany() {
         val two = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "two".encodeToByteArray()))
         for (count in listOf(0xffff, 6000)) {

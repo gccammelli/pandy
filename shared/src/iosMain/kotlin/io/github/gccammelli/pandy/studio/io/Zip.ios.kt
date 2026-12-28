@@ -46,12 +46,11 @@ actual object Zip {
 
     /**
      * Goes through the central directory: stored and deflated entries, with ZIP64 fields where the usual ones are full (desktop slicers write them even in small projects).
-     * Unlike Android's reader this one needs a sound directory: it refuses an archive without one, one with an end record inside its
-     * comment, and one that gives a wrong count or place for its entries.
+     * Unlike Android's reader this one needs a sound directory: it refuses an archive without one, and one that gives a wrong count or
+     * place for its entries.
      */
     actual fun open(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): ZipArchive {
-        var e = bytes.size - 22
-        while (e >= 0 && bytes.u32(e) != 0x06054b50L) e--
+        val e = endRecord(bytes)
         if (e < 0) bad("missing ZIP signature")
         var count = bytes.u16(e + 10).toLong(); var directory = bytes.u32(e + 16)
         // ZIP64: a locator just before the end record points to a longer one.
@@ -95,9 +94,26 @@ actual object Zip {
             names += bytes.copyOfRange(i + 46, i + 46 + n)
             i += 46 + n + x + c
         }
+        if (i + 4 <= bytes.size && bytes.u32(i) == 0x02014b50L) bad("more entries than its end record says") // they would go missing unseen
         val listed = LinkedHashMap<String, Listed>()
         entryNames(names, onStep).forEachIndexed { at, name -> if (listed.put(name, entries[at]) != null) bad("$name appears twice") }
         return Archive(bytes, listed)
+    }
+
+    /**
+     * Where the end record is, -1 without one. Its comment may hold something that looks like one: the record whose comment ends with
+     * the file and which comes right after the directory it describes goes first, then one that at least ends with the file. Failing
+     * both, as when bytes were added to the file, it is the last one there is.
+     */
+    private fun endRecord(bytes: ByteArray): Int {
+        var ending = -1
+        for (e in bytes.size - 22 downTo maxOf(0, bytes.size - 22 - 0xffff)) if (bytes.u32(e) == 0x06054b50L && e + 22 + bytes.u16(e + 20) == bytes.size) {
+            if (bytes.u32(e + 12) + bytes.u32(e + 16) == e.toLong() || e >= 20 && bytes.u32(e - 20) == 0x07064b50L) return e
+            if (ending < 0) ending = e
+        }
+        var last = bytes.size - 22
+        while (ending < 0 && last >= 0 && bytes.u32(last) != 0x06054b50L) last--
+        return if (ending >= 0) ending else last
     }
 
     /** Always stored: nothing here needs the archives small. */

@@ -149,21 +149,22 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
                 if (printDownload == null) choice = d else platform.toast(PRINT_SHEET_BUSY)
             } else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
-        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null) { fileDownload = it; printDownload = null } else platform.toast("A download is already in progress") }) { sheetBack = it } }
+        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null) fileDownload = it }, saving = fileDownload != null) { sheetBack = it } }
     }
     choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
-        choice = null
-        if (!openPrintSheet(it)) platform.toast(PRINT_SHEET_BUSY)
+        openPrintSheet(it).also { taken -> if (taken) choice = null else platform.toast(PRINT_SHEET_BUSY) }
     }) }
     fileDownload?.let { d ->
         LaunchedEffect(d) {
             try {
                 val bytes = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
+                // Asked for on the print sheet: that stays until the file is here, to try again if it isn't.
+                if (printDownload?.original?.file === d) printDownload = null
                 platform.saveFile(d.name, downloadMime(d.name), bytes) { e -> platform.toast(e?.message ?: "Saved ${d.name}") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                platform.toast(e.message ?: "Couldn't download ${d.name}")
+                platform.toast(if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) io.github.gccammelli.pandy.OUT_OF_MEMORY else e.message ?: "Couldn't download ${d.name}")
             } finally {
                 if (fileDownload === d) fileDownload = null
             }
@@ -217,7 +218,7 @@ private enum class PreviewScheme { Model, Printer }
  */
 @Composable
 fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer,
-                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, save: ((WebDownload) -> Unit)? = null, registerBack: (((() -> Unit)?) -> Unit) = {}) {
+                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, save: ((WebDownload) -> Unit)? = null, saving: Boolean = false, registerBack: (((() -> Unit)?) -> Unit) = {}) {
     val st by Repo.state.collectAsState()
     val p = st.printer() ?: return close()
     val err = errorToast()
@@ -463,7 +464,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             val original = d.original?.file
             if (original != null && save != null) {
                 Gap(20.dp)
-                AccentButton(if (original.bytes === d.bytes) "Save" else "Save the whole file") { save(original) }
+                AccentButton(if (saving) "Downloading…" else if (original.bytes === d.bytes) "Save" else "Save the whole file", enabled = !saving) { save(original) }
             }
         }
         return

@@ -1233,6 +1233,26 @@ class ScreenTest {
         }
     }
 
+    @Test fun aFailedSecondDownloadLeavesThePrintSheetToTryAgain() = shortOfMemory(9) { _ ->
+        var state=0; val gate=kotlinx.coroutines.CompletableDeferred<Unit>()
+        cults3dDownload("pack.zip",{ when (state) { 1 -> { gate.await(); throw ApiException("The download failed (HTTP 403)") }; else -> twoModels } }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("needs more memory than the phone has free")
+            state=1; compose.onNodeWithText("Save the whole file").performClick(); waitForText("Downloading…")
+            gate.complete(Unit); waitForText("Save the whole file"); org.junit.Assert.assertTrue(messages.contains("The download failed (HTTP 403)")); org.junit.Assert.assertTrue(savedFiles.isEmpty())
+            state=2; compose.onNodeWithText("Save the whole file").performClick()
+            org.junit.Assert.assertArrayEquals(twoModels,saved().third); assertEquals(3,fetched()); compose.waitForIdle(); org.junit.Assert.assertNull(debugDownload.value)
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun anErrorWithAVeryLongNameKeepsItsButtonsInSight() {
+        val zip=zipStored(listOf("a".repeat(60_000)+".stl" to byteArrayOf(1), "b.stl" to stlBytes()))
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model"); compose.onNodeWithText("aaaaaaaaaa",substring=true).performClick(); waitForText("isn't a model Pandy can read")
+            compose.onNodeWithText("Choose another model").assertIsDisplayed(); compose.onNodeWithText("Save the whole file instead").assertIsDisplayed()
+        }
+    }
+
     @Test fun aSingleModelThatDoesntFitIsNotTriedTwice() = shortOfMemory(9) { wraps ->
         cults3dDownload("part.stl",{ stlBytes() }) { fetched,_ ->
             compose.onNodeWithText("Print").performClick(); waitForText("needs more memory than the phone has free"); assertEquals(1,wraps())
@@ -1306,7 +1326,12 @@ class ScreenTest {
         compose.runOnIdle { debugDownload.value=printing }
         compose.onNodeWithText("Print").performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); messages.count { it=="Finish or close the current print first" }==2 }
-        org.junit.Assert.assertSame(printing,debugDownload.value); compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals(2,fetched())
+        org.junit.Assert.assertSame(printing,debugDownload.value); assertEquals(2,fetched())
+        // The download isn't lost: the question is back, and Print works once the sheet is closed, without fetching it again.
+        compose.onNodeWithText(choice).assertExists()
+        compose.runOnIdle { debugDownload.value=null }
+        compose.onNodeWithText("Print").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); debugDownload.value!=null }
+        compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals(2,fetched())
     }
 
     @Test fun aCults3dDownloadThatFailsWithoutAReasonNamesTheFile() = cults3dDownload("pack.zip",{ throw IllegalStateException() }) { _,_ ->
