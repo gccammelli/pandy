@@ -58,7 +58,7 @@ sealed class ModelFile {
             val opened = plates.map { p ->
                 Plate(p.id, p.name, used.filter { it.first in p.instances && (it.second.helpers.isEmpty || it.second.mesh.triangleCount > 0) }.map { onStep(); PlacedModel.of(it.second) })
             }
-            return Project(opened, used.fold(HelperParts.NONE) { all, i -> all + i.second.helpers }.copy(alone = opened.all { it.models.isEmpty() }))
+            return Project(opened, used.fold(HelperParts.NONE) { all, i -> all + i.second.helpers }.copy(alone = opened.all { p -> p.models.all { it.mesh.triangleCount == 0 } }))
         }
     }
 }

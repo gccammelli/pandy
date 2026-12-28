@@ -546,6 +546,12 @@ class StudioScreensTest {
         text("holder.3mf has negative parts. Studio can't use them yet. Print slices the project as it was made, with them.").assertExists()
         text("It can't be opened in Studio without them: negative parts cut into the model, and their holes would be filled.").assertExists()
         text(open).assertDoesNotExist(); text(print).assertExists(); shot("negative")
+        // It waits while another file opens, whose Cancel it would cover.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        compose.runOnIdle { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { StudioSession.opening("cube.stl") { gate.await() } } }
+        text(print).assertDoesNotExist()
+        compose.runOnIdle { gate.complete(Unit) }
+        text(print).assertExists()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Close sheet")).performClick()
         compose.runOnIdle { assertTrue(StudioSession.askingHelpers.isEmpty()); assertTrue(studio.scene.allObjects.isEmpty()) }
 

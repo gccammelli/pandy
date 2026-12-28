@@ -105,6 +105,7 @@ class HelperPartsTest {
         for (id in listOf(" 2", "")) refused(two, file to config.replace("\"2\"", "\"$id\""))
         for (place in listOf("./Metadata/", "/Metadata/", "")) refused(two, place + "model_settings.config" to config) // the slicers don't look there
         refused(two, file to " ".repeat(5_000_000) + "<config/>")
+        Zip.open(Zip.write(listOf(file to ByteArray(5_000)))).let { assertEquals(5_000L, it.size(file)); assertNull(it.size("other")) }
         read(two, file to " ").let { assertEquals(24, it.mesh.triangleCount) }
     }
 
@@ -145,6 +146,7 @@ class HelperPartsTest {
         assertTrue(copies("<item objectid/><item objectid=9 objectid=9/><item object='9' object='9'/><item myobjectid='9' myobjectid='9'/>").isEmpty())
         val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
         assertTrue(copies(twice, own).isEmpty())
+        assertEquals(setOf("9"), copies(twice, """<metadata note=' name="Application"' name="Title">BambuStudio-</metadata>"""))
         for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>")) assertEquals(setOf("9"), copies(twice, head), head)
         for (h in listOf(helpers(2), helpers(3, "OrcaSlicer-2.5.5"), helpers(2, id = "09"))) for (o in h) { assertFalse(o.workInPrint); assertTrue(o.canBeLeftOut) }
     }
@@ -173,7 +175,11 @@ class HelperPartsTest {
         // Never solid for want of knowing which they are, and never without a solid part's triangles.
         for (odd in listOf("", "firstid=\"12\"", "firstid=\"23\" lastid=\"12\"", "firstid=\"12\" lastid=\"24\"", "firstid=\"-1\" lastid=\"3\"", "firstid=\"11\" lastid=\"23\""))
             assertFailsWith<IllegalArgumentException>(odd) { read(model, volumes(body, helper(odd))) }
+        // Triangles in no part, which PrusaSlicer drops: between two, at the start and at the end.
+        for ((first, second) in listOf("0" to "11" to ("18" to "23"), "1" to "11" to ("12" to "23"), "0" to "11" to ("12" to "22")))
+            assertFailsWith<IllegalArgumentException>("$first $second") { read(model, volumes(solid("firstid=\"${first.first}\" lastid=\"${first.second}\""), helper("firstid=\"${second.first}\" lastid=\"${second.second}\""))) }
         assertCube(read(model, volumes(body, helper("firstid=\"12\" lastid=\"23\""))), PartKind.Modifier)
+        assertCube(read(model, volumes(helper("firstid=\"18\" lastid=\"23\""), body, helper("firstid=\"12\" lastid=\"17\""))), PartKind.Modifier)
         assertCube(read(model, config("""<metadata key="volume_type" value="ParameterModifier"/>""").let { (f, c) -> f to c.replace("object id=\"9\"", "object id=\"09\"") }), PartKind.Modifier)
         // The same object twice: which one counts?
         assertFailsWith<IllegalArgumentException> { read(model, volumes(body, helper("firstid=\"12\" lastid=\"23\"")).let { (f, c) -> f to c.replace("<config>", "<config>" + c.substringAfter("<config>").substringBefore("</config>")) }) }
@@ -244,6 +250,13 @@ class HelperPartsTest {
         assertEquals("negative parts and seam parts", helpers("Metadata/model_settings.config" to "<config>${objects.replace("object id=\"1\"", "object id=\"3\"").replace("normal_part", "negative_part")}</config>", model = modelXml("", """<item objectid=" 9"/>""")).on(1).solidInPrint.toString())
     }
 
+    @Test fun aMeshLosesManyRangesOfTrianglesInAnyOrder() {
+        val mesh = Mesh(FloatArray(9), IntArray(300_000) { it % 3 }) // 100,000 triangles
+        assertEquals(50_000, mesh.without((0 until 50_000).map { it * 2..it * 2 }.reversed()).triangleCount)
+        assertEquals(99_990, mesh.without(listOf(5..9, 0..6, 2..3)).triangleCount)
+        assertEquals(0, mesh.without(listOf(0..Int.MAX_VALUE)).triangleCount)
+    }
+
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {
         val file = assertIs<ModelFile.Project>(ModelFile.read("bracket.3mf", helperProject("modifier_part", "support_blocker")))
         assertEquals(setOf(PartKind.Modifier, PartKind.SupportBlocker), file.helpers.kinds)
@@ -251,6 +264,10 @@ class HelperPartsTest {
         // Nothing but a modifier: without it the plate would be empty.
         val alone = Zip.read(helperProject("modifier_part")).mapValues { (name, b) -> if (name.endsWith("model_settings.config")) b.decodeToString().replace("normal_part", "modifier_part").encodeToByteArray() else b }
         ModelFile.read("bracket.3mf", Zip.write(alone.toList())).helpers.let { assertTrue(it.alone); assertFalse(it.canBeLeftOut); assertTrue(it.workInPrint) }
+        // Nor does an object without any triangles make it worth opening.
+        val hollow = alone + mapOf("3D/3dmodel.model" to alone.getValue("3D/3dmodel.model").decodeToString().replace("</resources>", """<object id="10">${meshXml(Mesh.empty)}</object></resources>""").replace("</build>", """<item objectid="10"/></build>""").encodeToByteArray(),
+            "Metadata/model_settings.config" to alone.getValue("Metadata/model_settings.config").decodeToString().replace("</plate>", """<model_instance><metadata key="object_id" value="10"/><metadata key="instance_id" value="0"/></model_instance></plate>""").encodeToByteArray())
+        assertIs<ModelFile.Project>(ModelFile.read("bracket.3mf", Zip.write(hollow.toList()))).let { assertEquals(1, it.plates.single().models.size); assertTrue(it.helpers.alone) }
         // On no plate: not opened, so nothing to ask about.
         val files = Zip.read(helperProject("negative_part"))
         val model = files.getValue("3D/3dmodel.model").decodeToString().replace("</resources>", """<object id="10">$cube</object></resources>""").replace("</build>", """<item objectid="10"/></build>""")

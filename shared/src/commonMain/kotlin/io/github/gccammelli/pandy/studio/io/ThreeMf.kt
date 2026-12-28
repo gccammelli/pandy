@@ -147,12 +147,14 @@ object ThreeMf {
         // place in the list of types first: two model files can each have a part 1.
         val listed = if (own.parts.isEmpty()) emptyMap() else
             parts.filter { it.triangles > 0 }.sortedBy { it.depth }.withIndex().associate { (i, part) -> part to i }
-        require(own.parts.all { (id, type) -> type == null || parts.any { it.id == id } }) { UNCLEAR }
+        val ids = parts.mapTo(HashSet()) { it.id }
+        require(own.parts.all { (id, type) -> type == null || id in ids }) { UNCLEAR }
         val helpers = own.ranges.filter { it.second != null }
         if (helpers.isNotEmpty()) {
             val count = parts.singleOrNull()?.takeIf { it.node === node }?.triangles ?: throw IllegalArgumentException(UNCLEAR)
-            val sorted = own.ranges.sortedBy { it.first.first }
-            require(sorted.all { (r, _) -> r.first >= 0 && r.first <= r.last && r.last < count } && sorted.zipWithNext().none { (a, b) -> b.first.first <= a.first.last }) { UNCLEAR }
+            // One after the other, over the whole mesh: PrusaSlicer drops triangles that are in none.
+            val end = own.ranges.map { it.first }.sortedBy { it.first }.fold(0) { next, r -> require(r.first == next && r.last in next until count) { UNCLEAR }; r.last + 1 }
+            require(end == count) { UNCLEAR }
         }
         var left = HelperParts(helpers.mapNotNullTo(HashSet()) { it.second }, lostInPrint = own.lostInPrint)
         val meshes = parts.mapNotNull { part ->
@@ -186,10 +188,9 @@ object ThreeMf {
         // The slicers would miss it there, and take every part for solid.
         require(files.all { it.replace('\\', '/').equals(name, ignoreCase = true) }) { "This project's $name is in the wrong place." }
         val file = files.firstOrNull() ?: return null
-        val bytes = zip { archive.read(file)!! }
         // The biggest of thousands of real ones had 145 KB.
-        require(bytes.size <= 4 shl 20) { "This project's $name is too big." }
-        val text = bytes.decodeToString()
+        require(archive.size(file)!! <= 4 shl 20) { "This project's $name is too big." }
+        val text = zip { archive.read(file)!! }.decodeToString()
         // UTF-16 and texts with abbreviations of their own, which no slicer writes.
         require('\u0000' !in text && "<!ENTITY" !in text) { "This project's $name can't be read." }
         return text.takeIf { it.isNotBlank() }
@@ -277,10 +278,8 @@ object ThreeMf {
      */
     internal fun splitCopies(model: ByteArray): Set<String> {
         val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
-        val name = Regex("""\sname\s*=\s*["']Application["']""")
-        val by = head.splitToSequence("<metadata").drop(1).filter { name.containsMatchIn(it.substringBefore('>')) }.map { it.substringAfter('>', "") }.toList()
-        // Neither slicer writes comments there, which could hide what the file really says.
-        val own = by.isNotEmpty() && by.all { it.startsWith("BambuStudio-") } && "<!" !in head
+        // Both slicers write it just so, once, and no comments: anything else there could hide what the file really says.
+        val own = Regex("""["']Application["']""").findAll(head).singleOrNull() != null && """<metadata name="Application">BambuStudio-""" in head && "<!" !in head
         return if (own) emptySet() else idsIn(model, "objectid").groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     }
 

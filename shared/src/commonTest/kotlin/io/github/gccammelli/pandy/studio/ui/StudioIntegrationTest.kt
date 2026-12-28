@@ -271,6 +271,14 @@ class StudioIntegrationTest {
         assertEquals(listOf("cube"), names())
         repeat(2) { StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking) }
         assertEquals(listOf("cube", "bracket", "bracket"), names())
+
+        // One answer about a model that came meanwhile is enough for all of them.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        s.addSample("late", Shapes.box(10f, 10f, 10f))
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNotNull(StudioSession.asking); StudioSession.answer(true)
+        assertEquals(listOf("bracket"), names())
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking)
+        assertEquals(listOf("bracket", "bracket"), names())
     }
 
     @Test fun openingAModelOverAnotherAsksAndReplacesIt() {
