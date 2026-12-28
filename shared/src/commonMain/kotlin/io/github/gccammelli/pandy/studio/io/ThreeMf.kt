@@ -186,7 +186,10 @@ object ThreeMf {
         // The slicers would miss it there, and take every part for solid.
         require(files.all { it.replace('\\', '/').equals(name, ignoreCase = true) }) { "This project's $name is in the wrong place." }
         val file = files.firstOrNull() ?: return null
-        val text = zip { archive.read(file)!! }.decodeToString()
+        val bytes = zip { archive.read(file)!! }
+        // The biggest of thousands of real ones had 145 KB.
+        require(bytes.size <= 4 shl 20) { "This project's $name is too big." }
+        val text = bytes.decodeToString()
         // UTF-16 and texts with abbreviations of their own, which no slicer writes.
         require('\u0000' !in text && "<!ENTITY" !in text) { "This project's $name can't be read." }
         return text.takeIf { it.isNotBlank() }
@@ -200,15 +203,21 @@ object ThreeMf {
         val types = partTypes(archive, onStep)
         if (types.isEmpty()) return emptyMap()
         val name = rootModel(archive); val model = zip { archive.read(name)!! }
-        val split = splitCopies(model); val printed = buildIds(model)
-        // The slicers read an id that isn't a number as 0, and may find other parts by it than the file means, or none.
-        val clear = printed.all(::isNumber)
+        // The slicers go by this file to find the root model. With several, which no slicer writes, it isn't clear which one they take.
+        val links = HashSet<String>()
+        fun collect(n: Node) { if (n.attrs["Type"].orEmpty().endsWith("3dmodel")) links += n.attrs["Target"].orEmpty().trimStart('/'); n.children.forEach(::collect) }
+        settings(archive, "_rels/.rels")?.let { collect(parseXml(it, onStep, levels = 5)) }
+        require(links.all { it == name }) { "It isn't clear which model of this project is printed." }
+        val split = splitCopies(model); val ids = (idsIn(model, "id") + idsIn(model, "objectid")).toSet()
+        // The slicers read an id that isn't a number as 0, and may find other parts by it than the file means, or none. In
+        // UTF-16, which no slicer writes, none is found here.
+        val clear = ids.all(::isNumber) && model.take(2).none { it.toInt() in -2..0 }
         val result = HashMap<String, HelperParts>()
         for ((id, t) in types) {
             val kinds = (t.parts + t.ranges).mapNotNullTo(HashSet()) { it.second }
             if (!clear || !isNumber(id)) result[ANY_OBJECT] = (result[ANY_OBJECT] ?: HelperParts.NONE) + HelperParts(kinds, kinds)
             // An object that isn't in the file prints nothing.
-            else if (id in printed || printed.isEmpty() || name != ROOT) result[id] = HelperParts(kinds, if (id in split) kinds else t.lostInPrint)
+            else if (id in ids || links.isEmpty() && name != ROOT) result[id] = HelperParts(kinds, if (id in split) kinds else t.lostInPrint)
         }
         return result
     }
@@ -226,11 +235,8 @@ object ThreeMf {
         }
         fun objects(file: String): List<Node> {
             val text = settings(archive, file) ?: return emptyList()
-            val root = try { parseXml(text, onStep) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
             // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
-            var level = root.children.toList()
-            repeat(20) { level = level.flatMap { it.children } }
-            require(level.isEmpty()) { "This project's $file can't be read." }
+            val root = try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
             return Node("", emptyMap()).apply { children += root }.all("object")
         }
         fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
@@ -265,22 +271,37 @@ object ThreeMf {
 
     /**
      * The objects (by id) of which Bambu Studio takes every copy but the first for solid throughout: those with several
-     * in a file that it (or OrcaSlicer, in its name) didn't write. [model]: the root model document. Only its ends are
-     * looked at, as it can be very big.
+     * in a file that it (or OrcaSlicer, in its name) didn't write. [model]: the root model document.
      */
     internal fun splitCopies(model: ByteArray): Set<String> {
         val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
         val name = Regex("""\sname\s*=\s*["']Application["']""")
-        val own = head.splitToSequence("<metadata").drop(1).any { it.substringAfter('>', "").startsWith("BambuStudio-") && name.containsMatchIn(it.substringBefore('>')) }
-        return if (own) emptySet() else buildIds(model).groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val by = head.splitToSequence("<metadata").drop(1).filter { name.containsMatchIn(it.substringBefore('>')) }.map { it.substringAfter('>', "") }.toList()
+        // Neither slicer writes comments there, which could hide what the file really says.
+        val own = by.isNotEmpty() && by.all { it.startsWith("BambuStudio-") } && "<!" !in head
+        return if (own) emptySet() else idsIn(model, "objectid").groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     }
 
-    /** The ids of the objects that the root model document [model] prints, once for each copy. */
-    private fun buildIds(model: ByteArray): List<String> {
-        val build = "<build".encodeToByteArray()
-        val start = (model.size - build.size downTo 0).firstOrNull { i -> build.indices.all { model[i + it] == build[it] } } ?: 0
-        // Only the build has this attribute there. A pattern for the whole tag takes minutes on a file with thousands of unfinished ones.
-        return Regex("""\sobjectid\s*=\s*["']([^"']*)""").findAll(model.decodeToString(start)).map { idOf(it.groupValues[1]) }.toList()
+    /**
+     * The ids in every [attribute] of the root model document [model], which isn't taken apart, as it can be very big. So
+     * they include those in comments and the like: rather too many than one that is hidden behind them.
+     */
+    private fun idsIn(model: ByteArray, attribute: String): Sequence<String> = sequence {
+        fun space(i: Int) = i < model.size && model[i].toInt().let { it == 32 || it in 9..13 }
+        val name = attribute.encodeToByteArray()
+        for (i in 1..model.size - name.size) {
+            if (model[i] != name[0] || !space(i - 1) || !name.indices.all { model[i + it] == name[it] }) continue
+            var at = i + name.size
+            while (space(at)) at++
+            if (at >= model.size || model[at++] != '='.code.toByte()) continue
+            while (space(at)) at++
+            val quote = model.getOrNull(at++)
+            if (quote != '"'.code.toByte() && quote != '\''.code.toByte()) continue
+            var end = at
+            while (end < model.size && end < at + 40 && model[end] != quote) end++
+            // One with an abbreviation of the file's own stays as it is: no number.
+            yield(decodeEntities(model.decodeToString(at, end)).let { if ('&' in it) it else idOf(it) })
+        }
     }
 
     private fun parseMesh(meshNode:Node):Mesh {
@@ -307,7 +328,7 @@ object ThreeMf {
     private fun String.local()=substringAfterLast(':')
     private fun normalizePath(path:String):String { val parts=ArrayList<String>();for(p in path.replace('\\','/').split('/')) when(p){"","."->Unit;".."->{if(parts.isNotEmpty())parts.removeAt(parts.lastIndex)};else->parts.add(p)};return parts.joinToString("/") }
 
-    private fun parseXml(xml:String, onStep:()->Unit):Node {
+    private fun parseXml(xml:String, onStep:()->Unit, levels:Int=Int.MAX_VALUE):Node {
         val root=Node("#root",emptyMap());val stack=ArrayList<Node>();stack.add(root);var i=0;var tags=0
         while(i<xml.length) {
             if(xml[i]!='<') { i++;continue }
@@ -322,6 +343,7 @@ object ThreeMf {
             val start=i;while(i<xml.length && isNameChar(xml[i]))i++
             require(i>start) { "Malformed XML tag" };val name=xml.substring(start,i)
             if(closing) { while(i<xml.length && xml[i]!='>')i++;require(i<xml.length) { "Unterminated XML closing tag" };require(stack.size>1&&stack.last().name==name) { "Mismatched XML closing tag" };stack.removeAt(stack.lastIndex).packed?.trim();i++;continue }
+            require(stack.size<=levels) { "XML nested too deep" }
             val parent=stack.last();val packed=parent.packed?.takeIf { it.element==name.local() }
             val attrs=if(packed==null)LinkedHashMap<String,String>() else null;val numbers=if(packed!=null)arrayOfNulls<String>(3) else null;var self=false
             while(i<xml.length) {

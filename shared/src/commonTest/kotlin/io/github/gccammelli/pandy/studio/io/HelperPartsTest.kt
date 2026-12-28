@@ -104,6 +104,7 @@ class HelperPartsTest {
         for (id in listOf(" 9", "")) refused(two, file to config.replace("\"9\"", "\"$id\"")) // 0 to the slicers
         for (id in listOf(" 2", "")) refused(two, file to config.replace("\"2\"", "\"$id\""))
         for (place in listOf("./Metadata/", "/Metadata/", "")) refused(two, place + "model_settings.config" to config) // the slicers don't look there
+        refused(two, file to " ".repeat(5_000_000) + "<config/>")
         read(two, file to " ").let { assertEquals(24, it.mesh.triangleCount) }
     }
 
@@ -114,7 +115,7 @@ class HelperPartsTest {
         for (tag in listOf("<metadata name ", "<item ", "<item objectid ")) assertTrue(ThreeMf.splitCopies(("<model>" + tag.repeat(many)).encodeToByteArray()).isEmpty())
         for ((open, close) in listOf("<object id=\"9\">" to "</object>", "<part id=\"2\" subtype=\"modifier_part\">" to "</part>"))
             assertFailsWith<IllegalArgumentException> { read(two, file to "<config>" + open.repeat(many) + close.repeat(many) + "</config>") }
-        val archive = Zip.open(Zip.write(listOf(file to (config + "<!--" + "<plate><model_instance>".repeat(many) + "-->").encodeToByteArray())))
+        val archive = Zip.open(Zip.write(listOf(file to (config + "<!--" + "<plate><model_instance>".repeat(many / 2) + "-->").encodeToByteArray())))
         assertNull(projectPlates(archive))
         assertTrue(start.elapsedNow() < 30.seconds, "${start.elapsedNow()}")
     }
@@ -133,6 +134,14 @@ class HelperPartsTest {
                 .replace("<resources>", (application?.let { """<metadata name="Application">$it</metadata>""" } ?: "") + "<resources>"), settings(modifier)).map { it.first to it.second.encodeToByteArray() })).map { it.helpers }
         assertTrue(helpers(1).single().workInPrint)
         assertTrue(helpers(2, "BambuStudio-02.09.02.65").all { it.workInPrint })
+        // None of them is hidden by what looks like another build or a value, or by another way to write an id.
+        fun copies(build: String, head: String = "") = ThreeMf.splitCopies("""<model>$head<resources/>$build</model>""".encodeToByteArray())
+        val twice = "<build>$item$item</build>"
+        for (build in listOf("$twice<!--<build><item objectid='8'/>-->", "$twice<![CDATA[<build>]]>", "$twice<build/>", "<!-- objectid=' -->$twice", "<build>$item<item objectid='&#57;'/></build>", "<build>$item<item\nobjectid = '&#x39;'/></build>"))
+            assertEquals(setOf("9"), copies(build), build)
+        val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
+        assertTrue(copies(twice, own).isEmpty())
+        for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>")) assertEquals(setOf("9"), copies(twice, head), head)
         for (h in listOf(helpers(2), helpers(3, "OrcaSlicer-2.5.5"), helpers(2, id = "09"))) for (o in h) { assertFalse(o.workInPrint); assertTrue(o.canBeLeftOut) }
     }
 
@@ -211,6 +220,14 @@ class HelperPartsTest {
         for ((from, to) in listOf("object id=\"9\"" to "object id=\" 9\"", "object id=\"9\"" to "object", "part id=\"2\"" to "part id=\" 2\"", "part id=\"2\"" to "part"))
             assertEquals("modifiers", helpers(modifier.first to modifier.second.replace(from, to), model = model).on(1).solidInPrint.toString(), to)
         assertEquals("modifiers", helpers(modifier, model = modelXml("", """<item objectid=" 9"/>""")).on(2).solidInPrint.toString())
+        // Files made to hide that the object is printed, and one that names another root model.
+        val seamed = settings("""<part id="1" subtype="precise_seam_center"/>""")
+        for (odd in listOf("$model<!--<build><item objectid=\"8\"/>-->", modelXml("", "<item objectid=\"&#57;\"/>"), modelXml("""<object id="10"><components><component objectid="9"/></components></object>""", """<item objectid="10"/>"""),
+            modelXml("""<object id="9"/>""", """<item objectid="10"/>"""), "<!DOCTYPE model [<!ENTITY nine \"9\">]>" + modelXml("", "<item objectid=\"&nine;\"/>"), modelXml("", "<item objectid=\"4294967305\"/>"), "\u0000<" + model.map { "\u0000$it" }.joinToString("")))
+            assertEquals("seam parts", helpers(seamed, model = odd).on(1).solidInPrint.toString(), odd)
+        fun rels(target: String) = "_rels/.rels" to """<Relationships><Relationship Target="/a.png" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/><Other Target="/3D/3dmodel.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/3D/3dmodel.model" Type="3dmodel"/><Relationship Target="$target" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"""
+        assertFalse(helpers(seamed, rels("/3D/3dmodel.model"), model = model).on(1).workInPrint)
+        assertFailsWith<IllegalArgumentException> { helpers(seamed, rels("/3D/other.model"), "3D/other.model" to model) }
     }
 
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {
