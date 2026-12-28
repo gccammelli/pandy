@@ -391,19 +391,20 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 if (!phone || warnings.isNotEmpty()) refreshPrinter() // the phone's way has just done so, before the upload
                 val livePrinter = requireReady(Repo.state.value.takeIf { it.live }?.printer())
                 fun changed(): Nothing = throw ApiException("The selected filament has changed. Review the print and try again.")
+                fun loaded(printer: Printer, tray: Int) = printer.loadedSpools().firstOrNull { it.first == tray }?.second?.let { Triple(it.type, it.color, it.filamentId) }
                 /** [tray], when it still holds the spool it held when the user started the print; refuses the print otherwise. */
                 fun kept(tray: Int): Int {
-                    fun loaded(printer: Printer) = printer.loadedSpools().firstOrNull { it.first == tray }?.second?.let { Triple(it.type, it.color, it.filamentId) }
-                    val before = loaded(p)
-                    if (before == null || before != loaded(livePrinter)) changed()
+                    val before = loaded(p, tray)
+                    if (before == null || before != loaded(livePrinter, tray)) changed()
                     return tray
                 }
+                /** The only spool holder, which prints whatever it holds: that, also when it isn't set, must be what was shown. */
+                fun fallback(): Int = livePrinter.unmatchedFallbackTray().also { if (it >= 0 && loaded(p, it) != loaded(livePrinter, it)) changed() }
                 plainSpool?.let { kept(it.first) }
                 val mapping = if (sliced == null) {
                     if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     // Without the slicer's details nothing tells what the file was sliced for: the spool must be the one that was shown.
-                    fun held(printer: Printer) = printer.loadedSpools().toMap()[printer.unmatchedFallbackTray()]?.type
-                    if (plainSpool == null && held(p) != held(livePrinter)) changed()
+                    if (plainSpool == null && fallback() < 0 && p.loadedSpools().map { it.first to it.second.type } != livePrinter.loadedSpools().map { it.first to it.second.type }) changed()
                     null
                 } else {
                     if (sliced.filaments.isEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
@@ -411,7 +412,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val shown = autoMapping(p, sliced.filaments)
                     /** The tray Pandy matched to filament [i] when the user started the print, never another one instead. */
                     fun matched(i: Int): Int {
-                        val tray = shown?.getOrNull(i) ?: return auto?.getOrNull(i) ?: livePrinter.unmatchedFallbackTray()
+                        val tray = shown?.getOrNull(i) ?: return auto?.getOrNull(i) ?: fallback()
                         return kept(tray)
                     }
                     val ids = sliced.filaments.mapIndexed { i, filament -> filament["id"]?.toIntOrNull() ?: i + 1 }
@@ -428,7 +429,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                         val slot = ids[m.filament] - 1
                         val planned = projectNow.filaments.getOrNull(slot)?.first
                         !(sameMaterial(planned, m.loaded) && slicedAs(planned, m.slicedFor)) &&
-                            accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) }
+                            accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) && slicedAs(it.slicedFor, m.slicedFor) }
                     }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Load ${it.slicedFor}, or open the model in Pandy Studio, choose the ${it.loaded} there and slice it again.") }
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->
                         ids.indexOf(slot + 1).let { i -> if (i < 0) -1 else chosen[i] }

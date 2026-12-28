@@ -1349,6 +1349,24 @@ class ScreenTest {
         assertEquals("$slot",body.s("ams_mapping"))
     }
 
+    /** Agrees to print the external spool with "Other" settings, for a file that comes back from the slicer as [sliced]; returns whether it printed. */
+    private fun printsAcceptedSpool(sliced: String, unset: Boolean = false, refusal: String): Boolean {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"$sliced","color":"#FFFFFF"}]""",question="Print ${spool.type} with Other settings?",
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["Other"],"filament_colour":["#FFFFFF"]}""".toByteArray())))
+        if (unset) liveStatus("idle",unloaded=spool.entityId,ams=false)
+        compose.onNodeWithText("Print anyway").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains(refusal) } || closed.get() }
+        assertEquals(if (closed.get()) 1 else 0,startedPrints())
+        return closed.get()
+    }
+
+    @Test fun aYesForOneMaterialsSettingsDoesNotCountForAnothers() = org.junit.Assert.assertFalse(printsAcceptedSpool("Third",refusal="was sliced for Third"))
+
+    @Test fun aYesCountsForTheSupportFilamentsNameOfTheSameMaterial() = org.junit.Assert.assertTrue(printsAcceptedSpool("Other-S",refusal="was sliced for"))
+
+    @Test fun anAcceptedSpoolThatIsUnsetWhileSlicingIsNotPrintedFrom() = org.junit.Assert.assertFalse(printsAcceptedSpool("Other",unset=true,refusal="filament has changed"))
+
     @Test fun onlyTheFilamentsOfTheChosenPlateAreAskedAbout() {
         // No AMS: every filament of the project would come from the one external spool, and only plate 1's list says it needs PLA alone.
         prepareRealPrint("[]",question="Print PLA with PETG settings?",

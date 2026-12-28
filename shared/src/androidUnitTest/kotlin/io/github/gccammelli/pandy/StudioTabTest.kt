@@ -505,6 +505,14 @@ class StudioTabTest {
         compose.runOnIdle { assertEquals(1, Nav.tab) }
     }
 
+    @Test fun aPlateThatDoesNotNameItsMaterialIsNotCalledSlicedForAnother() {
+        val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "?", "color" to "#00AE42")))
+        show { StudioPrintSheet(print, printer) {} }
+        compose.onNodeWithText("1 · ?").performClick()
+        compose.onNodeWithText(trayLabel(printer.loadedSpools().first().first)).performClick()
+        compose.onNodeWithText("this plate was sliced for", substring = true).assertDoesNotExist()
+    }
+
     @Test fun printingAStudioPlateAsksBeforeItStarts() {
         var closed = 0
         val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))

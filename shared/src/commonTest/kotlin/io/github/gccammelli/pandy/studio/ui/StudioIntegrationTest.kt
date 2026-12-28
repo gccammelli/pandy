@@ -423,6 +423,31 @@ class StudioIntegrationTest {
         } finally { Repo.state.value = before }
     }
 
+    @Test fun aSpoolThatIsUnsetBeforeTheStartIsNotPrintedFrom() = runBlocking {
+        fun holding(type: String) = externalOnly("sensor.ext1" to null, "sensor.ext2" to """{"type":"$type","color":"#FF8000"}""")
+        val unset = holding("")
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        val before = Repo.state.value
+        val uploads = mutableListOf<String>()
+        val storage = object : io.github.gccammelli.pandy.PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) { uploads += path; Repo.state.value = before.copy(printers = listOf(unset)) }
+        }
+        try {
+            for ((type, atStart, sent) in listOf(Triple("PLA", true, 1), Triple("PETG", true, 1), Triple("PETG", false, 0))) {
+                val now = holding(type)
+                assertEquals(studioTrays(print, now), studioTrays(print, unset)) // the only holder either way: the trays alone tell nothing
+                uploads.clear()
+                Repo.state.value = before.copy(printers = listOf(if (atStart) now else unset))
+                val e = assertFailsWith<ApiException>(type) { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false,
+                    emptyMap(), studioMismatches(print, now), { _, _, _ -> error("started") }) { storage } }
+                assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+                assertEquals(sent, uploads.size)
+            }
+        } finally { Repo.state.value = before }
+    }
+
     @Test fun aP2sStudioPrintStartsFromTheUsbCacheUrlAndAnX1cKeepsTheSdcardOne() = runBlocking {
         val before = Repo.state.value
         val storage = object : io.github.gccammelli.pandy.PrinterStorage {

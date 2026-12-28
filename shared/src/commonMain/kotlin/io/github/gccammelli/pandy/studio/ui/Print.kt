@@ -153,21 +153,26 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
                             picked: Map<Int, PickedSpool> = emptyMap(), accepted: List<MaterialMismatch> = emptyList(),
                             start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
+    fun changed(): Nothing = throw ApiException("The loaded filament has changed. Review the print and try again.")
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
         // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
         requireStudioPicks(print, live, picked)
-        studioMismatches(print, live, picked).firstOrNull { it !in accepted }?.let {
+        val found = studioMismatches(print, live, picked)
+        found.firstOrNull { it !in accepted }?.let {
             throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, live.model == "H3C")} holds ${it.loaded}. Review the print and try again.")
         }
+        if (!found.containsAll(accepted)) changed() // the spool the user agreed to is no longer the one reported
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
-    val (_, planned) = ready()
+    /** What each tray holds, null when it isn't set: a holder can lose its spool's setting without the trays changing. */
+    fun held(p: Printer) = p.loadedSpools().toMap().let { spools -> studioTrays(print, p, picked).map { tray -> spools[tray]?.let { it.type to it.color } } }
+    val (before, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
     val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbCache = lan.model == "P2S") }
     val (live, mapping) = ready()
-    if (mapping != planned) throw ApiException("The loaded filament has changed. Review the print and try again.")
+    if (mapping != planned || held(live) != held(before)) changed()
     withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
     if (start == null && Repo.lan == null) Repo.saveLan(lan)
 }
@@ -214,7 +219,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 if (spools.isNotEmpty()) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
             }
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
-            if (spool != null && !spool.type.equals(f["type"], ignoreCase = true)) {
+            if (spool != null && mismatches.any { it.filament == i }) {
                 T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
             }
         }
