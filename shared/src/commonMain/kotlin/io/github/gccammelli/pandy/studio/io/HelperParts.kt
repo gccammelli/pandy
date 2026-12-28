@@ -34,18 +34,19 @@ enum class PartKind(val label: String) {
 
 /**
  * The parts of a model file that aren't solid, which the editor can't keep: they are left out of the meshes, never
- * merged into them. [foreign]: PrusaSlicer's, which Bambu Studio's and OrcaSlicer's command lines don't read.
+ * merged into them. [lostInPrint]: Bambu Studio's command line would take them all for solid ones: PrusaSlicer's, which it
+ * doesn't read, and those of copies ([ThreeMf.splitCopies]). [alone]: nothing solid is left without them.
  */
-data class HelperParts(val kinds: Set<PartKind> = emptySet(), val foreign: Boolean = false) {
+data class HelperParts(val kinds: Set<PartKind> = emptySet(), val lostInPrint: Boolean = false, val alone: Boolean = false) {
     val isEmpty get() = kinds.isEmpty()
     /** Without them the solid parts still have the shape they print with. A negative part's holes would be filled. */
-    val canBeLeftOut get() = kinds.none { it == PartKind.Negative || it == PartKind.Unknown }
+    val canBeLeftOut get() = !alone && kinds.none { it == PartKind.Negative || it == PartKind.Unknown }
     /** Those that slicing the original project (the print sheet, always with Bambu Studio) would print as solid plastic. */
-    val solidInPrint get() = if (foreign) this else HelperParts(kinds.filterTo(HashSet()) { it == PartKind.Seam || it == PartKind.Unknown })
+    val solidInPrint get() = if (lostInPrint) this else HelperParts(kinds.filterTo(HashSet()) { it == PartKind.Seam || it == PartKind.Unknown })
     /** Slicing the original project uses all of them for what they are. */
     val workInPrint get() = solidInPrint.isEmpty
 
-    operator fun plus(other: HelperParts) = HelperParts(kinds + other.kinds, foreign || other.foreign)
+    operator fun plus(other: HelperParts) = HelperParts(kinds + other.kinds, lostInPrint || other.lostInPrint)
 
     /** "negative parts, modifiers and support blockers" */
     override fun toString(): String = kinds.sorted().map { it.label }.let { l -> if (l.size < 2) l.joinToString() else l.dropLast(1).joinToString() + " and " + l.last() }

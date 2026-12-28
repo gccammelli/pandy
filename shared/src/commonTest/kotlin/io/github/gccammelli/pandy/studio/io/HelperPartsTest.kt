@@ -33,6 +33,20 @@ class HelperPartsTest {
         }
     }
 
+    /** As the slicers do: such a file would otherwise print its supports as solid. */
+    @Test fun aFileThatUsesAnObjectWhichIsNoModelIsRefused() {
+        fun build(type: String) = modelXml("""<object id="9" type="$type">$cube</object>""", item)
+        fun component(type: String) = modelXml("""<object id="1">$cube</object><object id="2" type="$type">$small</object><object id="9"><components><component objectid="1"/><component objectid="2"/></components></object>""", item)
+        val project = settings("""<part id="1" subtype="normal_part"/><part id="2" subtype="normal_part"/>""")
+        for (type in listOf("support", "solidsupport", "surface")) for (model in listOf(build(type), component(type))) {
+            assertTrue(type in assertFailsWith<IllegalArgumentException> { read(model) }.message!!)
+            assertFailsWith<IllegalArgumentException> { read(model, project) }
+        }
+        for (type in listOf("model", "other", "")) { read(build(type)); assertEquals(24, read(component(type), project).mesh.triangleCount) }
+        // One that nothing uses does no harm.
+        read(modelXml("""<object id="1" type="support">$small</object><object id="9">$cube</object>""", item)).let { assertEquals(12, it.mesh.triangleCount) }
+    }
+
     @Test fun olderFilesHaveTheTypeInThePartsMetadata() {
         val model = modelXml("""<object id="1">$cube</object><object id="2">$small</object><object id="9"><components><component objectid="1"/><component objectid="2"/></components></object>""", item)
         for (key in listOf("part_type", "volume_type"))
@@ -58,6 +72,57 @@ class HelperPartsTest {
         assertCube(o, PartKind.SupportEnforcer, PartKind.Modifier)
     }
 
+    private val two = modelXml("""<object id="1">$cube</object><object id="2">$small</object><object id="9"><components><component objectid="1"/><component objectid="2"/></components></object>""", item)
+    private val modifier = """<part id="1" subtype="normal_part"/><part id="2" subtype="modifier_part"/>"""
+
+    /** Odd forms of the part settings that Bambu Studio and OrcaSlicer still take. */
+    @Test fun theSettingsAreReadAsTheSlicersReadThem() {
+        val file = "Metadata/model_settings.config"
+        fun config(text: String, name: String = file) = assertCube(read(two, name to text), PartKind.Modifier)
+        config("""<config><object id="9">${modifier.replace("<part", "<volume")}</object></config>""")
+        config("""<config><object id="9">$modifier</object></config>""", "Metadata\\Model_Settings.config")
+        config("""<config><more><object id="9"><parts>$modifier</parts></object></more></config>""")
+        for (id in listOf("09", "+9", "9.0", "9\n")) config("""<config><object id="$id">$modifier</object></config>""")
+        for (id in listOf("02", "2x")) config("""<config><object id="9">${modifier.replace("\"2\"", "\"$id\"")}</object></config>""")
+    }
+
+    /** Never solid for want of knowing what is. */
+    @Test fun aProjectWhosePartsAreUnclearIsRefused() {
+        val config = """<config><object id="9">$modifier</object></config>"""; val file = "Metadata/model_settings.config"
+        fun refused(model: String, vararg files: Pair<String, String>) { assertFailsWith<IllegalArgumentException> { read(model, *files) } }
+        refused(two, file to "<config/>", "Metadata/Model_settings.config" to config) // which one counts?
+        refused(two, file to config.map { "$it\u0000" }.joinToString("")) // UTF-16
+        for (broken in listOf(config.dropLast(12), config.replace("</object>", "</part>"), "$config</config>", "modifier_part")) refused(two, file to broken)
+        refused(two, file to config.replace("\"9\"", "\"8\"")) // no such object
+        refused(two, file to config.replace("\"2\"", "\"3\"")) // no such part
+        refused(two, file to config.replace("\"9\"", "\"2\"").replace("part id=\"2\"", "part id=\"1\"")) // a part's own settings
+        refused(two, file to config.replace("<part id=\"2\"", "<part id=\"2\" lastid=\"5\""))
+        refused(two, file to "<config><object id=\"9\">$modifier</object><object id=\"9\">$modifier</object></config>")
+        read(two, file to " ").let { assertEquals(24, it.mesh.triangleCount) }
+    }
+
+    /** The slicers ignore the mesh of an object that has components. */
+    @Test fun anObjectsOwnMeshGivesWayToItsComponents() {
+        val both = modelXml("""<object id="1">$small</object><object id="9">$cube<components><component objectid="1"/></components></object>""", item)
+        assertEquals(10f, read(both).mesh.bounds().size.z)
+        read(both, settings("""<part id="1" subtype="modifier_part"/>""")).let { assertEquals(0, it.mesh.triangleCount); assertEquals(setOf(PartKind.Modifier), it.helpers.kinds) }
+    }
+
+    /** Bambu Studio forgets the types for all copies but the first, unless it wrote the file. */
+    @Test fun copiesOnlyPrintWithTheirPartsFromBambuStudiosOwnFiles() {
+        fun helpers(items: Int, application: String? = null, id: String = "9") = ThreeMf.read(Zip.write(listOf("3D/3dmodel.model" to
+            two.replace(item, item + """<item transform="1 0 0 0 1 0 0 0 1 50 0 0" objectid='$id' />""".repeat(items - 1))
+                .replace("<resources>", (application?.let { """<metadata name="Application">$it</metadata>""" } ?: "") + "<resources>"), settings(modifier)).map { it.first to it.second.encodeToByteArray() })).map { it.helpers }
+        assertTrue(helpers(1).single().workInPrint)
+        assertTrue(helpers(2, "BambuStudio-02.09.02.65").all { it.workInPrint })
+        for (h in listOf(helpers(2), helpers(3, "OrcaSlicer-2.5.5"), helpers(2, id = "09"))) for (o in h) { assertFalse(o.workInPrint); assertTrue(o.canBeLeftOut) }
+    }
+
+    /** PrusaSlicer's names mean nothing to Bambu Studio in its own settings. */
+    @Test fun prusaSlicersNamesDontWorkInPrint() {
+        for (type in listOf("ParameterModifier", "NegativeVolume", "SupportBlocker", "SupportEnforcer")) ThreeMf.read(helperProject(type)).single().helpers.let { assertFalse(it.isEmpty); assertFalse(it.workInPrint) }
+    }
+
     /** PrusaSlicer keeps all parts in one mesh and names the triangles of each. */
     @Test fun prusaSlicersHelperPartsAreTrianglesOfTheMesh() {
         val both = Shapes.box(20f, 20f, 20f).merged(Mesh(Shapes.box(10f, 10f, 10f).positions.map { it + 30f }.toFloatArray(), Shapes.box(10f, 10f, 10f).indices))
@@ -70,8 +135,21 @@ class HelperPartsTest {
         }
         assertCube(read(model, config("""<metadata type="volume" key="modifier" value="1"/>""")), PartKind.Modifier)
         read(model, config("""<metadata type="volume" key="volume_type" value="ModelPart"/>""")).let { assertTrue(it.helpers.isEmpty); assertEquals(24, it.mesh.triangleCount) }
-        val broken = "Metadata/Slic3r_PE_model.config" to """<config><object id="9"><volume><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>"""
-        assertFailsWith<IllegalArgumentException> { read(model, broken) } // never solid for want of knowing which they are
+        fun volumes(vararg v: String) = "Metadata/Slic3r_PE_model.config" to """<config><object id="9">${v.joinToString("")}</object></config>"""
+        fun solid(attrs: String) = """<volume $attrs><metadata key="volume_type" value="ModelPart"/></volume>"""
+        fun helper(attrs: String) = """<volume $attrs><metadata key="volume_type" value="ParameterModifier"/></volume>"""
+        val body = solid("firstid=\"0\" lastid=\"11\"")
+        // Never solid for want of knowing which they are, and never without a solid part's triangles.
+        for (odd in listOf("", "firstid=\"23\" lastid=\"12\"", "firstid=\"12\" lastid=\"24\"", "firstid=\"-1\" lastid=\"3\"", "firstid=\"11\" lastid=\"23\""))
+            assertFailsWith<IllegalArgumentException>(odd) { read(model, volumes(body, helper(odd))) }
+        assertCube(read(model, volumes(body, helper("firstid=\"12\" lastid=\"23\""))), PartKind.Modifier)
+        assertCube(read(model, config("""<metadata key="volume_type" value="ParameterModifier"/>""").let { (f, c) -> f to c.replace("object id=\"9\"", "object id=\"09\"") }), PartKind.Modifier)
+        // Both kinds of settings for one object: each may name a helper part.
+        val prusa = volumes(body, helper("firstid=\"12\" lastid=\"23\""))
+        assertCube(read(model, prusa, settings("""<part id="9" subtype="normal_part"/>""")), PartKind.Modifier)
+        assertFailsWith<IllegalArgumentException> { read(model, prusa, settings("""<part id="9" subtype="normal_part"/><part id="5" subtype="modifier_part"/>""")) }
+        val inside = modelXml("""<object id="9">${meshXml(both)}</object><object id="10"><components><component objectid="9"/></components></object>""", """<item objectid="10"/>""")
+        assertFailsWith<IllegalArgumentException> { read(inside, volumes(body, helper("firstid=\"12\" lastid=\"23\""))) }
     }
 
     @Test fun onlyWhatKeepsItsShapeOpensAndOnlyWhatBambuStudioKnowsPrints() {
@@ -88,7 +166,7 @@ class HelperPartsTest {
     @Test fun aPlateHasTheHelperPartsOfItsOwnObjects() {
         fun plate(id: Int, vararg objects: Int) = """<plate><metadata key="plater_id" value="$id"/>""" +
             objects.joinToString("") { """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/></model_instance>""" } + "</plate>"
-        fun helpers(vararg files: Pair<String, String>) = PlateHelpers.read(Zip.write(files.map { it.first to it.second.encodeToByteArray() }))
+        fun helpers(vararg files: Pair<String, String>, model: String = modelXml("", """<item objectid="1"/><item objectid="2"/>""")) = PlateHelpers.read(Zip.write((files.toList() + ("3D/3dmodel.model" to model)).map { it.first to it.second.encodeToByteArray() }))
         val objects = """<object id="1"><part id="1" subtype="normal_part"/></object><object id="2"><part id="1" subtype="precise_seam_center"/><part id="2" subtype="negative_part"/></object>"""
         fun project(plates: String) = helpers("Metadata/model_settings.config" to "<config>$objects$plates</config>")
         val seam = HelperParts(setOf(PartKind.Seam, PartKind.Negative))
@@ -97,14 +175,20 @@ class HelperPartsTest {
         project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
         assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work
         val prusa = helpers("Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>""").on(1)
-        assertEquals(HelperParts(setOf(PartKind.Negative), foreign = true), prusa); assertEquals(prusa, prusa.solidInPrint)
-        assertEquals(HelperParts.NONE, helpers("3D/3dmodel.model" to modelXml("", "")).on(1))
+        assertEquals(HelperParts(setOf(PartKind.Negative), lostInPrint = true), prusa); assertEquals(prusa, prusa.solidInPrint)
+        assertEquals(HelperParts.NONE, helpers().on(1))
+        // Copies that Bambu Studio would take for solid, on the plate that has the object.
+        val copies = helpers("Metadata/model_settings.config" to "<config>${objects.replace("precise_seam_center", "modifier_part")}${plate(1, 1)}${plate(2, 2)}</config>", model = modelXml("", """<item objectid="2"/><item objectid="2"/>"""))
+        assertTrue(copies.on(1).workInPrint); assertEquals("negative parts and modifiers", copies.on(2).solidInPrint.toString())
     }
 
     @Test fun aFileSaysWhichHelperPartsItsPlatesHave() {
         val file = assertIs<ModelFile.Project>(ModelFile.read("bracket.3mf", helperProject("modifier_part", "support_blocker")))
         assertEquals(setOf(PartKind.Modifier, PartKind.SupportBlocker), file.helpers.kinds)
         assertEquals(20f, file.plates.single().models.single().mesh.bounds().size.z)
+        // Nothing but a modifier: without it the plate would be empty.
+        val alone = Zip.read(helperProject("modifier_part")).mapValues { (name, b) -> if (name.endsWith("model_settings.config")) b.decodeToString().replace("normal_part", "modifier_part").encodeToByteArray() else b }
+        ModelFile.read("bracket.3mf", Zip.write(alone.toList())).helpers.let { assertTrue(it.alone); assertFalse(it.canBeLeftOut); assertTrue(it.workInPrint) }
         // On no plate: not opened, so nothing to ask about.
         val files = Zip.read(helperProject("negative_part"))
         val model = files.getValue("3D/3dmodel.model").decodeToString().replace("</resources>", """<object id="10">$cube</object></resources>""").replace("</build>", """<item objectid="10"/></build>""")

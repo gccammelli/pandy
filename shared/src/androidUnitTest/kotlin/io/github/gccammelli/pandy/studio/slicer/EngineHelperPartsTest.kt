@@ -105,6 +105,16 @@ abstract class EngineHelperPartsTest(private val engineId: String, private val e
         assertEquals(25.0, projectPrint(project).height, 0.01)
     }
 
+    /** Why a project with copies that Bambu Studio didn't write is refused there too: the second copy's modifier is solid. */
+    @Test fun copiesLoseTheirPartsInOtherFiles() {
+        val project = Zip.write(Zip.read(helperProject("modifier_part")).mapValues { (name, bytes) ->
+            if (name != "3D/3dmodel.model") bytes else bytes.decodeToString()
+                .replace("</build>", """<item objectid="9" transform="1 0 0 0 1 0 0 0 1 60 60 0" printable="1"/></build>""").encodeToByteArray()
+        }.toList())
+        assertFalse(ModelFile.read("bracket.3mf", project).helpers.workInPrint); assertFalse(PlateHelpers.read(project).on(1).workInPrint)
+        assertEquals(25.0, projectPrint(project).height, 0.01)
+    }
+
     /** Why the print sheet, which always slices with Bambu Studio, refuses such a project. */
     @Test fun onlyOrcaSlicerKnowsSeamParts() {
         assertEquals(if (engineId == "orca") 20.0 else 25.0, projectPrint("precise_seam_center").height, 0.01)

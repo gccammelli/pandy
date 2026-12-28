@@ -262,7 +262,15 @@ class StudioIntegrationTest {
         s.addSample("new", Shapes.box(10f, 10f, 10f))
         StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
         assertNotNull(StudioSession.asking); assertEquals(3, names().size)
-        StudioSession.answer(null)
+        // That answer is enough: the parts aren't asked about again.
+        StudioSession.answer(false)
+        assertTrue(StudioSession.askingHelpers.isEmpty()); assertEquals(listOf("cube", "bracket", "new", "bracket"), names())
+
+        // Picked together in place of the project: the first that opens replaces it, the others join that one.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("cube.stl", stl, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        assertEquals(listOf("cube"), names())
+        repeat(2) { StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking) }
+        assertEquals(listOf("cube", "bracket", "bracket"), names())
     }
 
     @Test fun openingAModelOverAnotherAsksAndReplacesIt() {

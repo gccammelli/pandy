@@ -3795,12 +3795,12 @@ class ScreenTest {
     }
 
     @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
-        fun text(vararg kinds: PartKind, foreign: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),foreign),studio)
+        fun text(vararg kinds: PartKind, lost: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),lost),studio)
         org.junit.Assert.assertTrue(text(PartKind.Seam).contains("Open it in Pandy Studio"))
         org.junit.Assert.assertFalse(text(PartKind.Seam,studio=false).contains("Studio"))
         // Studio would fill the holes of negative parts, so it doesn't open these either.
         text(PartKind.Seam,PartKind.Negative).let { org.junit.Assert.assertFalse(it.contains("Studio")); org.junit.Assert.assertTrue(it.startsWith("This plate has seam parts, ")) }
-        org.junit.Assert.assertTrue(text(PartKind.Negative,PartKind.Modifier,foreign=true).startsWith("This plate has negative parts and modifiers, "))
+        org.junit.Assert.assertTrue(text(PartKind.Negative,PartKind.Modifier,lost=true).startsWith("This plate has negative parts and modifiers, "))
     }
 
     @Test fun theSheetClosesAtOnceWhenThereIsNoPrinterToPrintOn() {
