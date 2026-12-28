@@ -348,7 +348,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
 
     // Whether this phone or Pandy Slicer slices it, that is Bambu Studio.
     val solidParts = remember(helpers, plate) { helpers?.on(plate)?.takeIf { !it.workInPrint } }
-    val partsBlock = solidParts?.let { solidPartsBlock(it, studio = studioModel != null) }
+    val partsBlock = solidParts?.let { solidPartsBlock(it, inStudio = helpers?.all.takeIf { studioModel != null }) }
 
     fun beginPrint() {
         if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
@@ -549,10 +549,10 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     }
 }
 
-/** Why a plate with [parts], some of which Bambu Studio would print as solid plastic, isn't printed; [studio]: it can be opened there. */
-internal fun solidPartsBlock(parts: HelperParts, studio: Boolean): String =
+/** Why a plate with [parts], some of which Bambu Studio would print as solid plastic, isn't printed; [inStudio]: those of all the file's plates, which Studio opens together, if there is a Studio. */
+internal fun solidPartsBlock(parts: HelperParts, inStudio: HelperParts?): String =
     "This plate has ${parts.solidInPrint}, which would be printed as solid plastic here, so Pandy doesn't print it. " +
-        if (studio && parts.canBeLeftOut) "Open it in Pandy Studio to print it without them, or slice it on a computer with the program it was made in."
+        if (inStudio?.canBeLeftOut == true) "Open it in Pandy Studio to print it without them, or slice it on a computer with the program it was made in."
         else "Slice it on a computer with the program it was made in."
 
 @Composable

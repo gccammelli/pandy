@@ -68,9 +68,9 @@ to its end and found no warning in the part it read.
 Pandy doesn't print a plate that has **seam parts** from OrcaSlicer, or **negative parts, modifiers, support blockers or
 support enforcers** from PrusaSlicer: Bambu Studio, which slices these prints, would print them as solid plastic. So it
 would for such parts of an object with several copies, in a file that neither Bambu Studio nor OrcaSlicer wrote. The sheet
-names them. Without negative parts among them, **Open in Pandy Studio** opens the plate without them; to keep them, slice
-the project on a computer with the program it was made in. The parts of Bambu Studio's and OrcaSlicer's own projects print
-as they should, seam parts aside.
+names them. If no plate of the project has negative parts, **Open in Pandy Studio** opens it without them; to keep them,
+slice the project on a computer with the program it was made in. The parts of Bambu Studio's and OrcaSlicer's own projects
+print as they should, seam parts aside.
 
 ### Advanced slicer settings
 

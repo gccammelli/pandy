@@ -56,6 +56,9 @@ class PlateHelpers(private val objects: Map<String, HelperParts>, private val pl
         return objects.filterKeys { id -> here == null || here.has(id) || plates.none { it.has(id) } }.values.fold(HelperParts.NONE, HelperParts::plus)
     }
 
+    /** Those of the whole file, which is what Studio opens. */
+    val all get() = objects.values.fold(HelperParts.NONE, HelperParts::plus)
+
     private fun ProjectPlate.has(id: String) = instances.any { it.first == id }
 
     companion object {

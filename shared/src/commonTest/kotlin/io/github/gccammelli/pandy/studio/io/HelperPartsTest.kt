@@ -209,7 +209,7 @@ class HelperPartsTest {
         val objects = """<object id="1"><part id="1" subtype="normal_part"/></object><object id="2"><part id="1" subtype="precise_seam_center"/><part id="2" subtype="negative_part"/></object>"""
         fun project(plates: String) = helpers("Metadata/model_settings.config" to "<config>$objects$plates</config>")
         val seam = HelperParts(setOf(PartKind.Seam, PartKind.Negative))
-        project(plate(1, 1) + plate(2, 2)).let { assertEquals(HelperParts.NONE, it.on(1)); assertEquals(seam, it.on(2)); assertEquals(seam, it.on(3)) }
+        project(plate(1, 1) + plate(2, 2)).let { assertEquals(HelperParts.NONE, it.on(1)); assertEquals(seam, it.on(2)); assertEquals(seam, it.on(3)); assertEquals(seam, it.all) }
         assertEquals(seam, project("").on(1)) // no plates: every object
         project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
         assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work

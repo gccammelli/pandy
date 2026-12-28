@@ -3818,15 +3818,27 @@ class ScreenTest {
         compose.onNodeWithText("Next").performClick()
         compose.onAllNodesWithText("Open it in Pandy Studio to print it without them",substring=true).onFirst().assertExists()
         compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        // Studio opens all plates together, so it can't take this one while another has negative parts.
+        fun plate(id: Int)="""<plate><metadata key="plater_id" value="$id"/><model_instance><metadata key="object_id" value="$id"/><metadata key="instance_id" value="0"/></model_instance></plate>"""
+        val negative="""<config><object id="1"><part id="1" subtype="precise_seam_center"/></object><object id="2"><part id="1" subtype="negative_part"/></object>${plate(1)}${plate(2)}</config>""".toByteArray()
+        val both="""<model><resources><object id="1"/><object id="2"/></resources><build><item objectid="1"/><item objectid="2"/></build></model>""".toByteArray()
+        compose.runOnIdle { nextDownload.value=WebDownload(null,"Two plates.3mf",null,modelBytes(mapOf("Metadata/model_settings.config" to negative,"3D/3dmodel.model" to both)),true) }
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Two plates").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Next").performClick()
+        compose.onAllNodesWithText("This plate has seam parts",substring=true).onFirst().assertExists()
+        compose.onNodeWithText("Open it in Pandy Studio to print it without them",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
         org.junit.Assert.assertTrue(requests.none { it.encodedPath.endsWith("/slice") }); org.junit.Assert.assertTrue(uploads.isEmpty()); org.junit.Assert.assertFalse(closed.get())
     }
 
     @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
-        fun text(vararg kinds: PartKind, lost: Boolean=false, studio: Boolean=true)=solidPartsBlock(HelperParts(kinds.toSet(),if(lost) kinds.toSet() else emptySet()),studio)
+        fun text(vararg kinds: PartKind, lost: Boolean=false, others: HelperParts?=HelperParts.NONE)=HelperParts(kinds.toSet(),if(lost) kinds.toSet() else emptySet()).let { solidPartsBlock(it,others?.plus(it)) }
         org.junit.Assert.assertTrue(text(PartKind.Seam).contains("Open it in Pandy Studio"))
-        org.junit.Assert.assertFalse(text(PartKind.Seam,studio=false).contains("Studio"))
+        org.junit.Assert.assertFalse(text(PartKind.Seam,others=null).contains("Studio"))
         // Studio would fill the holes of negative parts, so it doesn't open these either.
         text(PartKind.Seam,PartKind.Negative).let { org.junit.Assert.assertFalse(it.contains("Studio")); org.junit.Assert.assertTrue(it.startsWith("This plate has seam parts, ")) }
+        // It opens all plates together, so those of another plate count too.
+        org.junit.Assert.assertFalse(text(PartKind.Seam,others=HelperParts(setOf(PartKind.Negative))).contains("Studio"))
         org.junit.Assert.assertTrue(text(PartKind.Negative,PartKind.Modifier,lost=true).startsWith("This plate has negative parts and modifiers, "))
     }
 
