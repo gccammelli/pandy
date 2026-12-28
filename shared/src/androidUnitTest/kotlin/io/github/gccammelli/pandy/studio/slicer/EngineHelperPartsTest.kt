@@ -61,9 +61,11 @@ abstract class EngineHelperPartsTest(private val engineId: String, private val e
     }
 
     /** The project itself, as the print sheet slices it. */
-    private fun projectPrint(vararg types: String): Print = runBlocking(scope.coroutineContext) {
+    private fun projectPrint(vararg types: String): Print = projectPrint(helperProject(*types))
+
+    private fun projectPrint(project: ByteArray): Print = runBlocking(scope.coroutineContext) {
         studio.addFile(ModelFile.read("bracket.3mf", helperProject()), 1, replace = true)
-        val run = host.run(studio.job()!!.copy(model3mf = helperProject(*types)))
+        val run = host.run(studio.job()!!.copy(model3mf = project))
         assertNotNull(run.sliced, run.log.takeLast(5).joinToString("\n"))
         print(run.sliced)
     }
@@ -72,7 +74,9 @@ abstract class EngineHelperPartsTest(private val engineId: String, private val e
         val cube = studioPrint()
         assertEquals(20.0, cube.height, 0.01)
         val opened = studioPrint("modifier_part", "support_blocker", "support_enforcer")
-        assertEquals(cube.height, opened.height, 0.01); assertEquals(cube.filament, opened.filament, 0.01)
+        assertEquals(cube.height, opened.height, 0.01)
+        // Bambu Studio varies by a tenth of a millimetre from run to run; a part printed as solid adds about 100.
+        assertEquals(cube.filament, opened.filament, 1.0)
     }
 
     @Test fun theProjectItselfPrintsWithItsParts() {
@@ -82,6 +86,16 @@ abstract class EngineHelperPartsTest(private val engineId: String, private val e
         val cut = projectPrint("negative_part")
         assertEquals(20.0, cut.height, 0.01); assertNotEquals(cube.filament, cut.filament, 1.0, "the negative part cuts into the cube")
         assertEquals(20.0, projectPrint("modifier_part", "support_blocker", "support_enforcer").height, 0.01)
+    }
+
+    /** Why a project with copies that Bambu Studio didn't write isn't sent to the print sheet: the second copy's modifier is solid. */
+    @Test fun copiesLoseTheirPartsInOtherFiles() {
+        val project = Zip.write(Zip.read(helperProject("modifier_part")).mapValues { (name, bytes) ->
+            if (name != "3D/3dmodel.model") bytes else bytes.decodeToString()
+                .replace("</build>", """<item objectid="9" transform="1 0 0 0 1 0 0 0 1 60 60 0" printable="1"/></build>""").encodeToByteArray()
+        }.toList())
+        assertFalse(ModelFile.read("bracket.3mf", project).helpers.workInPrint)
+        assertEquals(25.0, projectPrint(project).height, 0.01)
     }
 
     /** Why such a project isn't sent to the print sheet, which always slices with Bambu Studio. */

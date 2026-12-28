@@ -84,19 +84,22 @@ object ThreeMf {
             ?: throw IllegalArgumentException("3MF archive has no model document")
         // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
         fun parse(entry:String):Model = parseModel(zip { archive.read(entry)!! }.decodeToString(), onStep)
+        val types=partTypes(archive,onStep)
+        val split=if(types.isEmpty()) emptySet() else splitCopies(zip { archive.read(primary)!! })
         val rootModel=parse(primary)
+        for(id in types.keys) require(id in rootModel.objects) { "The part settings of this project name an object it doesn't have." }
         val docs=hashMapOf(primary to rootModel)
         fun document(path:String):Model? = docs[path] ?: if(path in names) parse(path).also { docs[path]=it } else null
         val result=ArrayList<Pair<Pair<String,Int>,SceneObject>>();val builds=rootModel.root.child("build")?.children.orEmpty().filter { it.name.local()=="item" }
         var number=1; val seen=HashMap<String,Int>()
         val layers=LayerFiles.read(zip { archive.read(LayerFiles::isLayerFile) }, rootModel.objects.keys.toList())
-        val types=partTypes(archive,onStep)
         for(item in builds) {
-            val objectId=item.attrs["objectid"] ?: throw IllegalArgumentException("3MF build item has no objectid")
+            val objectId=idOf(item.attrs["objectid"] ?: throw IllegalArgumentException("3MF build item has no objectid"))
             val instance=seen.getOrElse(objectId) { 0 }; seen[objectId]=instance+1
             if(only!=null&&(objectId to instance) !in only) continue
             val node=rootModel.objects[objectId] ?: throw IllegalArgumentException("3MF object $objectId was not found")
-            val (mesh,helpers)=solidMesh(node,rootModel,::document,types[objectId] ?: PartTypes())
+            val (mesh,own)=solidMesh(node,rootModel,::document,types)
+            val helpers=if(!own.isEmpty && objectId in split) own.copy(lostInPrint=true) else own
             val transform=parseTransform(item.attrs["transform"])
             val scaled=scaleMesh(mesh,rootModel.unit)
             val mmTransform=Mat4.translation(transform.m[12]*rootModel.unit,transform.m[13]*rootModel.unit,transform.m[14]*rootModel.unit) * Mat4(floatArrayOf(transform.m[0],transform.m[1],transform.m[2],0f,transform.m[4],transform.m[5],transform.m[6],0f,transform.m[8],transform.m[9],transform.m[10],0f,0f,0f,0f,1f))
@@ -105,75 +108,141 @@ object ThreeMf {
         return result
     }
 
-    /** A mesh an object is made of: the [node] that has it, [depth] components down, and [place], which takes it to the object. */
-    private class Part(val node: Node, val depth: Int, val place: (Mesh) -> Mesh)
+    /**
+     * A mesh an object is made of: the [node] that has it, [depth] components down, and [place], which takes it to the
+     * object. [within]: the objects from the outermost down to this one.
+     */
+    private class Part(val node: Node, val depth: Int, val within: List<Node>, val place: (Mesh) -> Mesh) {
+        val id = idOf(node.attrs["id"])
+        val triangles get() = (node.child("mesh")?.child("triangles")?.packed?.count ?: 0) / 3
+    }
 
-    /** The object's own mesh and those of its components, however deep, in document order. */
-    private fun parts(node: Node, model: Model, document: (String) -> Model?, visiting: MutableSet<Node> = HashSet(), depth: Int = 0, place: (Mesh) -> Mesh = { it }): List<Part> {
+    /** The meshes of an object's components, however deep, in document order, or its own: the slicers ignore that of an object with components. */
+    private fun parts(node: Node, model: Model, document: (String) -> Model?, visiting: MutableSet<Node> = HashSet(), depth: Int = 0, above: List<Node> = emptyList(), place: (Mesh) -> Mesh = { it }): List<Part> {
         require(visiting.add(node)) { "Cyclic 3MF object components" }
+        // Bambu Studio and OrcaSlicer refuse a file that uses any other: supports and surfaces aren't solid either.
+        require(node.attrs["type"].orEmpty() in setOf("", "model", "other")) { "This file has an object of type ${node.attrs["type"]}, which can't be printed as a model." }
         val parts = ArrayList<Part>()
-        if (node.child("mesh") != null) parts += Part(node, depth, place)
-        for (c in node.child("components")?.children.orEmpty().filter { it.name.local() == "component" }) {
+        val within = above + node
+        val components = node.children.filter { it.name.local() == "components" }.flatMap { it.children }.filter { it.name.local() == "component" }
+        if (components.isEmpty() && node.child("mesh") != null) parts += Part(node, depth, within, place)
+        for (c in components) {
             val id = c.attrs["objectid"] ?: throw IllegalArgumentException("3MF component has no objectid")
             val path = c.attrs.entries.firstOrNull { it.key.substringAfter(':') == "path" }?.value
             val refModel = if (path == null) model else document(normalizePath(path)) ?: throw IllegalArgumentException("3MF component model not found: $path")
-            val ref = refModel.objects[id] ?: throw IllegalArgumentException("3MF component object $id was not found")
+            val ref = refModel.objects[idOf(id)] ?: throw IllegalArgumentException("3MF component object $id was not found")
             val transform = parseTransform(c.attrs["transform"])
-            parts += parts(ref, refModel, document, visiting, depth + 1) { place(scaleMesh(it, refModel.unit / model.unit).transformed(transform)) }
+            parts += parts(ref, refModel, document, visiting, depth + 1, within) { place(scaleMesh(it, refModel.unit / model.unit).transformed(transform)) }
         }
         visiting.remove(node)
         return parts
     }
 
-    /** The object's solid parts as one mesh, and what its other parts were. [types]: what its slicer says each part is. */
-    private fun solidMesh(node: Node, model: Model, document: (String) -> Model?, types: PartTypes): Pair<Mesh, HelperParts> {
+    /** The object's solid parts as one mesh, and what its other parts were. [types]: what its slicer says each part is, by object. */
+    private fun solidMesh(node: Node, model: Model, document: (String) -> Model?, types: Map<String, PartTypes>): Pair<Mesh, HelperParts> {
         val parts = parts(node, model, document)
+        val own = types[idOf(node.attrs["id"])] ?: PartTypes()
+        // A type is only of use for an object as a whole: one inside another would go unnoticed, by the slicers too.
+        for (part in parts) for (inner in part.within.drop(1)) idOf(inner.attrs["id"]).let { require(it !in types || model.objects[it] !== inner) { UNCLEAR } }
         // The slicers go through the components level by level, passing over empty ones, and look for each at the same
         // place in the list of types first: two model files can each have a part 1.
-        val listed = if (types.parts.isEmpty()) emptyMap() else
-            parts.filter { (it.node.child("mesh")?.child("triangles")?.packed?.count ?: 0) > 0 }.sortedBy { it.depth }.withIndex().associate { (i, part) -> part to i }
-        var left = HelperParts.NONE
+        val listed = if (own.parts.isEmpty()) emptyMap() else
+            parts.filter { it.triangles > 0 }.sortedBy { it.depth }.withIndex().associate { (i, part) -> part to i }
+        require(own.parts.all { (id, type) -> type == null || parts.any { it.id == id } }) { UNCLEAR }
+        val helpers = own.ranges.filter { it.second != null }
+        if (helpers.isNotEmpty()) {
+            val count = parts.singleOrNull()?.takeIf { it.node === node }?.triangles ?: throw IllegalArgumentException(UNCLEAR)
+            val sorted = own.ranges.sortedBy { it.first.first }
+            require(sorted.all { (r, _) -> r.first >= 0 && r.first <= r.last && r.last < count } && sorted.zipWithNext().none { (a, b) -> b.first.first <= a.first.last }) { UNCLEAR }
+        }
+        var left = HelperParts(helpers.mapNotNullTo(HashSet()) { it.second }, lostInPrint = own.lostInPrint)
         val meshes = parts.mapNotNull { part ->
-            val kind = listed[part]?.let { types.kind(it, part.node.attrs["id"]) }
-            if (kind != null) { left += HelperParts(setOf(kind)); return@mapNotNull null }
-            val ranges = if (part.node === node) types.ranges else emptyList()
-            if (ranges.isNotEmpty()) left += HelperParts(ranges.mapTo(HashSet()) { it.second }, foreign = true)
-            part.place(parseMesh(part.node.child("mesh")!!).without(ranges.map { it.first }))
+            val kind = listed[part]?.let { own.kind(it, part.id) }
+            if (kind != null) { left += HelperParts(setOf(kind)); null }
+            else part.place(parseMesh(part.node.child("mesh")!!).without(helpers.map { it.first }))
         }
         return (meshes.singleOrNull() ?: Mesh.merged(meshes)) to left
     }
 
+    private const val UNCLEAR = "This project has parts that may not be solid, and it isn't clear which. Save it again with the slicer it was made with."
+
     /**
-     * What an object's parts are. [parts]: each part's id and type, as Bambu Studio and OrcaSlicer write them. [ranges]:
-     * PrusaSlicer's helper parts, which are triangles of the object's own mesh.
+     * What an object's parts are; null: solid. [parts]: each part's id and type, as Bambu Studio and OrcaSlicer write
+     * them. [ranges]: PrusaSlicer's parts, which are triangles of the object's own mesh. [lostInPrint]: [HelperParts].
      */
-    private class PartTypes(val parts: List<Pair<String?, PartKind?>> = emptyList(), val ranges: List<Pair<IntRange, PartKind>> = emptyList()) {
+    private class PartTypes(val parts: List<Pair<String, PartKind?>> = emptyList(), val ranges: List<Pair<IntRange, PartKind?>> = emptyList(), val lostInPrint: Boolean = false) {
         private val byId = parts.reversed().toMap() // of several with one id, the first
-        fun kind(index: Int, id: String?): PartKind? = parts.getOrNull(index)?.takeIf { it.first == id }.let { if (it != null) it.second else byId[id] }
+        fun kind(index: Int, id: String): PartKind? = parts.getOrNull(index)?.takeIf { it.first == id }.let { if (it != null) it.second else byId[id] }
+    }
+
+    /** An id as the slicers read it: the number it starts with. */
+    internal fun idOf(id: String?): String = id.orEmpty().trim().let { t -> Regex("""[+-]?\d+""").matchAt(t, 0)?.value?.toIntOrNull()?.toString() ?: t }
+
+    /** The text of the settings file [name], however its name is written; null when there is none. One that can't be read throws. */
+    internal fun settings(archive: ZipArchive, name: String): String? {
+        val files = archive.names.filter { it.replace('\\', '/').equals(name, ignoreCase = true) }
+        require(files.size < 2) { "This project has two files named $name." }
+        val file = files.firstOrNull() ?: return null
+        val text = zip { archive.read(file)!! }.decodeToString()
+        // UTF-16 and texts with abbreviations of their own, which no slicer writes.
+        require('\u0000' !in text && "<!ENTITY" !in text) { "This project's $name can't be read." }
+        return text.takeIf { it.isNotBlank() }
     }
 
     /** The types of the parts of each object (by its id) that has any but solid ones. */
     private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
-        fun objects(file: String): List<Node> = zip { archive.read { it.equals(file, ignoreCase = true) } }.values.firstOrNull()?.decodeToString()
-            ?.takeIf { "<object" in it }?.let { parseXml(it, onStep) }?.children.orEmpty().filter { it.name.local() == "object" }
-        fun Node.metadata(vararg keys: String) = children.lastOrNull { it.name.local() == "metadata" && it.attrs["key"] in keys }?.attrs?.get("value")
-        fun Node.each(name: String) = children.filter { it.name.local() == name }
+        // The slicers take these elements wherever they are in the file.
+        fun Node.all(vararg names: String): List<Node> {
+            val found = ArrayList<Node>(); val open = ArrayDeque(children)
+            while (open.isNotEmpty()) open.removeFirst().let { n -> if (n.name.local() in names) found += n; open.addAll(0, n.children) }
+            return found
+        }
+        fun objects(file: String): List<Node> {
+            val text = settings(archive, file) ?: return emptyList()
+            val root = try { parseXml(text, onStep) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
+            return Node("", emptyMap()).apply { children += root }.all("object")
+        }
+        fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
         val types = HashMap<String, PartTypes>()
         for (o in objects("Metadata/Slic3r_PE_model.config")) {
-            val ranges = o.each("volume").mapNotNull { v ->
-                val kind = PartKind.of(v.metadata("volume_type")) ?: PartKind.Modifier.takeIf { v.metadata("modifier") == "1" } ?: return@mapNotNull null
+            val volumes = o.all("volume").map { v -> v to (PartKind.of(v.metadata("volume_type")) ?: PartKind.Modifier.takeIf { v.metadata("modifier") == "1" }) }
+            if (volumes.all { it.second == null }) continue
+            val ranges = volumes.map { (v, kind) ->
                 val first = v.attrs["firstid"]?.toIntOrNull(); val last = v.attrs["lastid"]?.toIntOrNull()
-                require(first != null && last != null) { "A part of this project doesn't say which triangles it has." }
+                require(first != null && last != null) { UNCLEAR }
                 first..last to kind
             }
-            if (ranges.isNotEmpty()) types[o.attrs["id"] ?: continue] = PartTypes(ranges = ranges)
+            require(types.put(idOf(o.attrs["id"]), PartTypes(ranges = ranges, lostInPrint = true)) == null) { UNCLEAR }
         }
         for (o in objects("Metadata/model_settings.config")) {
-            // Older files have the type in the part's metadata, which goes before its attribute.
-            val parts = o.each("part").map { it.attrs["id"] to PartKind.of(it.metadata("part_type", "volume_type") ?: it.attrs["subtype"]) }
-            if (parts.any { it.second != null }) types[o.attrs["id"] ?: continue] = PartTypes(parts)
+            var lost = false
+            val parts = o.all("part", "volume").map { part ->
+                // Older files have the type in the part's metadata, which goes before its attribute.
+                val type = part.metadata("part_type", "volume_type") ?: part.attrs["subtype"]
+                val kind = PartKind.of(type)
+                if (kind != null) {
+                    require((part.attrs["lastid"]?.toIntOrNull() ?: 0) <= 0) { UNCLEAR }
+                    if ('_' !in type!!) lost = true // PrusaSlicer's names, which mean nothing to the others in this file
+                }
+                idOf(part.attrs["id"]) to kind
+            }
+            if (parts.any { it.second != null }) require(types.put(idOf(o.attrs["id"]), PartTypes(parts, lostInPrint = lost)) == null) { UNCLEAR }
         }
         return types
+    }
+
+    /**
+     * The objects (by id) of which Bambu Studio takes every copy but the first for solid throughout: those with several
+     * in a file that it (or OrcaSlicer, in its name) didn't write. [model]: the root model document. Only its ends are
+     * looked at, as it can be very big.
+     */
+    internal fun splitCopies(model: ByteArray): Set<String> {
+        val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
+        if (Regex("""<metadata\s[^>]*\bname\s*=\s*["']Application["'][^>]*>BambuStudio-""").containsMatchIn(head)) return emptySet()
+        val build = "<build".encodeToByteArray()
+        val start = (model.size - build.size downTo 0).firstOrNull { i -> build.indices.all { model[i + it] == build[it] } } ?: 0
+        return Regex("""<(?:[\w.-]+:)?item\s[^>]*?\bobjectid\s*=\s*["']([^"']*)""").findAll(model.decodeToString(start)).map { idOf(it.groupValues[1]) }
+            .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     }
 
     private fun parseMesh(meshNode:Node):Mesh {
@@ -190,7 +259,7 @@ object ThreeMf {
         val unit=when(root.attrs["unit"]?.lowercase() ?: "millimeter") { "millimeter"->1f;"inch"->25.4f;"micron"->0.001f;"centimeter"->10f;"meter"->1000f;"foot"->304.8f;else->throw IllegalArgumentException("Unsupported 3MF unit: ${root.attrs["unit"]}") }
         val objects=root.child("resources")?.children.orEmpty().filter { it.name.local()=="object" }
         val byId=LinkedHashMap<String,Node>()
-        for(obj in objects) { val id=obj.attrs["id"] ?: throw IllegalArgumentException("3MF object has no id");byId[id]=obj }
+        for(obj in objects) { val id=obj.attrs["id"] ?: throw IllegalArgumentException("3MF object has no id");byId[idOf(id)]=obj }
         return Model(unit,byId,root)
     }
 
@@ -214,7 +283,7 @@ object ThreeMf {
             while(i<xml.length && xml[i].isWhitespace())i++
             val start=i;while(i<xml.length && isNameChar(xml[i]))i++
             require(i>start) { "Malformed XML tag" };val name=xml.substring(start,i)
-            if(closing) { while(i<xml.length && xml[i]!='>')i++;require(i<xml.length) { "Unterminated XML closing tag" };if(stack.size>1)stack.removeAt(stack.lastIndex).packed?.trim();i++;continue }
+            if(closing) { while(i<xml.length && xml[i]!='>')i++;require(i<xml.length) { "Unterminated XML closing tag" };require(stack.size>1&&stack.last().name==name) { "Mismatched XML closing tag" };stack.removeAt(stack.lastIndex).packed?.trim();i++;continue }
             val parent=stack.last();val packed=parent.packed?.takeIf { it.element==name.local() }
             val attrs=if(packed==null)LinkedHashMap<String,String>() else null;val numbers=if(packed!=null)arrayOfNulls<String>(3) else null;var self=false
             while(i<xml.length) {
@@ -233,6 +302,7 @@ object ThreeMf {
             if(parent.packed==null)parent.children.add(node)
             if(!self)stack.add(node)
         }
+        require(stack.size==1) { "Unfinished XML document" }
         return root.children.firstOrNull() ?: throw IllegalArgumentException("Empty XML document")
     }
     private fun isNameChar(c:Char)=c.isLetterOrDigit()||c=='_'||c==':'||c=='-'||c=='.'

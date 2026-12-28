@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.studio
 
+import io.github.gccammelli.pandy.studio.io.ThreeMf
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.io.ZipArchive
 
@@ -10,7 +11,7 @@ fun requirePlainEditorModel(archive: ZipArchive) {
     val entries = archive.names
     val unsupported = setOf("metadata/project_settings.config", "metadata/model_settings.config", "metadata/slic3r_pe_model.config",
         "metadata/layer_config_ranges.xml", "metadata/layer_heights_profile.txt")
-    require(entries.none { it.lowercase() in unsupported }) {
+    require(entries.none { it.lowercase().replace('\\', '/') in unsupported }) {
         "This project contains plate or profile settings that the editor cannot preserve yet."
     }
     require(entries.any { it.endsWith(".model", ignoreCase = true) }) { "This file has no 3MF model." }
@@ -26,7 +27,7 @@ data class ProjectPlate(val id: Int, val name: String, val instances: Set<Pair<S
  * taken. One object can have instances on several plates.
  */
 fun projectPlates(archive: ZipArchive): List<ProjectPlate>? {
-    val config = archive.read { it.equals("Metadata/model_settings.config", ignoreCase = true) }.values.firstOrNull()?.decodeToString() ?: return null
+    val config = ThreeMf.settings(archive, "Metadata/model_settings.config") ?: return null
     fun meta(block: String, key: String) = Regex("""<metadata\s+key="$key"\s+value="([^"]*)"""").findAll(block).map { it.groupValues[1] }.toList()
     val plates = Regex("""<plate>(.*?)</plate>""", RegexOption.DOT_MATCHES_ALL).findAll(config).map { it.groupValues[1] }.toList()
     if (plates.isEmpty()) return null
@@ -34,7 +35,7 @@ fun projectPlates(archive: ZipArchive): List<ProjectPlate>? {
         val id = meta(block, "plater_id").firstOrNull()?.toIntOrNull() ?: return@mapNotNull null
         val instances = Regex("""<model_instance>(.*?)</model_instance>""", RegexOption.DOT_MATCHES_ALL).findAll(block).mapNotNull { m ->
             val inst = m.groupValues[1]
-            meta(inst, "object_id").firstOrNull()?.let { it to (meta(inst, "instance_id").firstOrNull()?.toIntOrNull() ?: 0) }
+            meta(inst, "object_id").firstOrNull()?.let { ThreeMf.idOf(it) to (meta(inst, "instance_id").firstOrNull()?.toIntOrNull() ?: 0) }
         }.toSet()
         ProjectPlate(id, unescapeXml(meta(block, "plater_name").firstOrNull().orEmpty()).trim(), instances)
     }.sortedBy { it.id }

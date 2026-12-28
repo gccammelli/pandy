@@ -163,9 +163,12 @@ Slicing is slower than on a computer: seconds for a small part, minutes for a fu
   not kept, and neither are **parts that aren't solid**: negative parts, modifiers, support blockers and support
   enforcers. Studio never prints those as plastic. It names them when the project is opened, and offers:
   * **Print the whole project**: the print sheet the Models tab uses, which slices the original project with them, with
-    Bambu Studio ([details](slicer.md)). Not for OrcaSlicer's seam parts and PrusaSlicer's helper parts, which Bambu
-    Studio's command line would print as solid.
+    Bambu Studio ([details](slicer.md)). Not for OrcaSlicer's seam parts, PrusaSlicer's helper parts, and objects with
+    several copies in a file that another program wrote: Bambu Studio's command line would print those parts as solid.
   * **Open without them**: the shape stays the same, and what they change or mark is lost. Not for negative parts, whose
-    holes would be filled.
+    holes would be filled, nor when nothing solid would be left.
+
+  A file is refused when it isn't clear which of its parts are solid, or when it uses 3MF objects of the types support,
+  solidsupport or surface, which the slicers refuse too.
 * A 3MF project opened from another app goes to that print sheet, which has **Open in Pandy Studio** for the editor.
 * Phones with a 64-bit ARM processor, Android 8 or newer.

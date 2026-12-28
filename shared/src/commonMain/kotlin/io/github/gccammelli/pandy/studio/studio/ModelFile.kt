@@ -55,9 +55,10 @@ sealed class ModelFile {
             require(plates.any { p -> items.any { it.first in p.instances } }) { "This project has no objects." }
             // Only what is on a plate goes in the editor, and an object that was nothing but helper parts leaves nothing to show.
             val used = items.filter { i -> plates.any { i.first in it.instances } }
-            return Project(plates.map { p ->
+            val opened = plates.map { p ->
                 Plate(p.id, p.name, used.filter { it.first in p.instances && (it.second.helpers.isEmpty || it.second.mesh.triangleCount > 0) }.map { onStep(); PlacedModel.of(it.second) })
-            }, used.fold(HelperParts.NONE) { all, i -> all + i.second.helpers })
+            }
+            return Project(opened, used.fold(HelperParts.NONE) { all, i -> all + i.second.helpers }.copy(alone = opened.all { it.models.isEmpty() }))
         }
     }
 }
