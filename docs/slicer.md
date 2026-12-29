@@ -69,6 +69,13 @@ starts by itself. This needs the slicer plugin 0.1.10 or later, or Pandy Slicer 
 warnings on, so the print starts without them. It also starts without asking when the plugin couldn't read the slicer's log
 to its end and found no warning in the part it read.
 
+Pandy doesn't print a plate that has **seam parts** from OrcaSlicer, or **negative parts, modifiers, support blockers or
+support enforcers** from PrusaSlicer: Bambu Studio, which slices these prints, would print them as solid plastic. So it
+would for such parts of an object with several copies, in a file that neither Bambu Studio nor OrcaSlicer wrote. The sheet
+names them. If no plate of the project has negative parts, **Open in Pandy Studio** opens it without them; to keep them,
+slice the project on a computer with the program it was made in. The parts of Bambu Studio's and OrcaSlicer's own projects
+print as they should, seam parts aside.
+
 ### Advanced slicer settings
 
 On **Prepare to Print**, open **Advanced slicer settings** to change quality, walls and infill, support, adhesion, or

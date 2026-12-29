@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.studio
 
+import io.github.gccammelli.pandy.studio.io.HelperParts
 import io.github.gccammelli.pandy.studio.io.ThreeMf
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.io.ZipArchive
@@ -46,5 +47,25 @@ fun projectPlates(bytes: ByteArray): List<ProjectPlate>? = projectPlates(Zip.ope
 /** The object instances a project puts on [plate]; null when the project names no plates, so every object is taken. */
 fun projectPlateObjects(bytes: ByteArray, plate: Int): Set<Pair<String, Int>>? =
     projectPlates(bytes)?.let { plates -> plates.firstOrNull { it.id == plate }?.instances ?: emptySet() }
+
+/** The helper parts of the objects on each plate of a project. */
+class PlateHelpers(private val objects: Map<String, HelperParts>, private val plates: Map<Int, Set<String>>?) {
+    /**
+     * An object that no plate names counts for each: the slicer goes by where it stands. So does every object for a plate
+     * the project doesn't name, and for any when a plate can't be read.
+     */
+    fun on(plate: Int): HelperParts {
+        val here = plates?.get(plate)?.takeIf { plate != 0 } // 0: all plates
+        val placed = plates?.values?.flatMapTo(HashSet()) { it }.orEmpty()
+        return objects.filterKeys { id -> here == null || id in here || id !in placed }.values.fold(HelperParts.NONE, HelperParts::plus)
+    }
+
+    /** Those of the whole file, which is what Studio opens. */
+    val all get() = objects.values.fold(HelperParts.NONE, HelperParts::plus)
+
+    companion object {
+        fun read(bytes: ByteArray, onStep: () -> Unit = {}): PlateHelpers = Zip.open(bytes, onStep).let { PlateHelpers(ThreeMf.helperParts(it, onStep), ThreeMf.plateObjects(it, onStep)) }
+    }
+}
 
 private fun unescapeXml(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")

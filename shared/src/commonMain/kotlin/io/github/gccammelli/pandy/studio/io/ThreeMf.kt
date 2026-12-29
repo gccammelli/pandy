@@ -80,8 +80,7 @@ object ThreeMf {
     /** As above, from an archive that is open already. */
     fun readBuild(archive: ZipArchive, only: Set<Pair<String, Int>>? = null, onStep: () -> Unit = {}): List<Pair<Pair<String, Int>, SceneObject>> {
         val names=archive.names
-        val primary=ROOT.takeIf { it in names } ?: names.firstOrNull { it.endsWith(".model") }
-            ?: throw IllegalArgumentException("3MF archive has no model document")
+        val primary=rootModel(archive)
         // One model document is unpacked at a time, and only its packed numbers stay: a project has one for every object.
         fun parse(entry:String):Model = parseModel(zip { archive.read(entry)!! }.decodeToString(), onStep)
         val types=partTypes(archive,onStep)
@@ -182,6 +181,8 @@ object ThreeMf {
     /** An id as the slicers read it: the number it starts with. They take one without for 0, and here it stays as it is. */
     internal fun idOf(id: String?): String = id.orEmpty().let { t -> Regex("""[+-]?\d+""").matchAt(t, 0)?.value?.toIntOrNull()?.toString() ?: t }
 
+    private fun isNumber(id: String) = id.toIntOrNull() != null
+
     /** The text of the settings file [name], however its name is written; null when there is none. One that can't be read throws. */
     internal fun settings(archive: ZipArchive, name: String): String? {
         val files = archive.names.filter { "/$it".replace('\\', '/').endsWith("/" + name.substringAfterLast('/'), ignoreCase = true) }
@@ -197,21 +198,73 @@ object ThreeMf {
         return text.takeIf { it.isNotBlank() }
     }
 
+    /** Stands for the objects whose ids aren't clear in [helperParts]: they can be on any plate. No file has such an id. */
+    const val ANY_OBJECT = "\u0000"
+
+    /** The helper parts of each object (by its id) that is printed and has any, without reading the meshes. */
+    fun helperParts(archive: ZipArchive, onStep: () -> Unit): Map<String, HelperParts> {
+        val types = partTypes(archive, onStep)
+        if (types.isEmpty()) return emptyMap()
+        val name = rootModel(archive); val model = zip { archive.read(name)!! }
+        // The slicers go by this file to find the root model, whatever its case. With several, which no slicer writes, it isn't clear which one they take.
+        val links = HashSet<String>()
+        fun collect(n: Node) { if (n.attrs["Type"]?.endsWith("3dmodel") == true) links += n.attrs["Target"].orEmpty().trimStart('/'); n.children.forEach(::collect) }
+        settings(archive, "_rels/.rels")?.let { collect(parseSettings(it, "_rels/.rels", onStep)) }
+        require(links.all { it.equals(name, ignoreCase = true) } && archive.names.count { it.replace('\\', '/').equals(name, ignoreCase = true) } < 2) { "It isn't clear which model of this project is printed." }
+        val split = splitCopies(model); val ids = (idsIn(model, "id") + idsIn(model, "objectid")).toSet()
+        // The slicers read an id that isn't a number as 0, and may find other parts by it than the file means, or none. In
+        // UTF-16, which no slicer writes, none is found here.
+        val clear = ids.all(::isNumber) && model.take(2).none { it.toInt() in -2..0 }
+        val result = HashMap<String, HelperParts>()
+        for ((id, t) in types) {
+            val kinds = (t.parts + t.ranges).mapNotNullTo(HashSet()) { it.second }
+            if (!clear || !isNumber(id)) result[ANY_OBJECT] = (result[ANY_OBJECT] ?: HelperParts.NONE) + HelperParts(kinds, kinds)
+            // An object that isn't in the file prints nothing.
+            else if (id in ids || links.isEmpty() && name != ROOT) result[id] = HelperParts(kinds, if (id in split) kinds else t.lostInPrint)
+        }
+        return result
+    }
+
+    private fun rootModel(archive: ZipArchive): String = ROOT.takeIf { it in archive.names } ?: archive.names.firstOrNull { it.endsWith(".model") }
+        ?: throw IllegalArgumentException("3MF archive has no model document")
+
+    private fun parseSettings(text: String, file: String, onStep: () -> Unit): Node =
+        // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
+        try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
+
+    /** The elements with one of [names] inside this one: the slicers take these wherever they are in the file. */
+    private fun Node.all(vararg names: String): List<Node> {
+        val found = ArrayList<Node>(); val open = ArrayDeque(children)
+        while (open.isNotEmpty()) open.removeFirst().let { n -> if (n.name.local() in names) found += n; open.addAll(0, n.children) }
+        return found
+    }
+
+    private fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
+
+    /**
+     * The objects (by id) on each plate of a project, by its plater id. Null when a plate can't be read for sure: it could
+     * hold any object.
+     */
+    fun plateObjects(archive: ZipArchive, onStep: () -> Unit = {}): Map<Int, Set<String>>? {
+        val name = "Metadata/model_settings.config"
+        val text = settings(archive, name) ?: return emptyMap()
+        val plates = HashMap<Int, Set<String>>()
+        // Both slicers write plain numbers here. Others (such as with a space, or very long) may not be read as they look.
+        fun plain(text: String?) = text?.takeIf { it.length <= 9 && it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+        for (plate in Node("", emptyMap()).apply { children += parseSettings(text, name, onStep) }.all("plate")) {
+            val number = plain(plate.metadata("plater_id"))?.toInt() ?: return null
+            val objects = plate.all("model_instance").map { plain(it.metadata("object_id"))?.let(::idOf) ?: return null }
+            if (plates.put(number, objects.toSet()) != null) return null
+        }
+        return plates
+    }
+
     /** The types of the parts of each object (by its id) that has any but solid ones. */
     private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
-        // The slicers take these elements wherever they are in the file.
-        fun Node.all(vararg names: String): List<Node> {
-            val found = ArrayList<Node>(); val open = ArrayDeque(children)
-            while (open.isNotEmpty()) open.removeFirst().let { n -> if (n.name.local() in names) found += n; open.addAll(0, n.children) }
-            return found
-        }
         fun objects(file: String): List<Node> {
             val text = settings(archive, file) ?: return emptyList()
-            // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
-            val root = try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
-            return Node("", emptyMap()).apply { children += root }.all("object")
+            return Node("", emptyMap()).apply { children += parseSettings(text, file, onStep) }.all("object")
         }
-        fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
         val types = HashMap<String, PartTypes>()
         for (o in objects("Metadata/Slic3r_PE_model.config")) {
             val volumes = o.all("volume").map { v -> v to (PartKind.of(v.metadata("volume_type")) ?: PartKind.Modifier.takeIf { v.metadata("modifier") == "1" }) }
@@ -231,7 +284,8 @@ object ThreeMf {
                 val kind = PartKind.of(type)
                 if (kind != null) {
                     require((part.attrs["lastid"]?.toIntOrNull() ?: 0) <= 0) { UNCLEAR }
-                    if ('_' !in type!!) lost += kind // PrusaSlicer's names, which mean nothing to the others in this file
+                    // PrusaSlicer's names, which mean nothing to the others in this file, and ids they don't find the part by.
+                    if ('_' !in type!! || !isNumber(idOf(part.attrs["id"]))) lost += kind
                 }
                 idOf(part.attrs["id"]) to kind
             }
