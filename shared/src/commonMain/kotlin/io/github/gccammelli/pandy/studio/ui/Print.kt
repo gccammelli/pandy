@@ -118,6 +118,12 @@ internal fun trayProblem(print: StudioPrint, p: Printer, i: Int, tray: Int): Str
         "Choose another spool, or set the filament's nozzle in Studio and slice again."
 }
 
+/** Why none of the loaded spools of filament [i]'s type can print it, or null when one can or none is loaded. */
+internal fun noSpoolReason(print: StudioPrint, p: Printer, i: Int): String? {
+    val reasons = p.loadedSpools().holding(print.filaments[i]["type"]).sortedBy { it.first in 247..255 }.map { trayProblem(print, p, i, it.first) }
+    return reasons.firstOrNull()?.takeIf { null !in reasons }
+}
+
 /**
  * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
  * (by filament index) while that same spool is still loaded, else same type, nearest colour, from an AMS before the external
@@ -263,7 +269,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val holder = p.unmatchedFallbackTray().takeIf { tray -> print.filaments.size == 1 && tray >= 0 && spools.none { it.first == tray } }
     val canChoose = spools.isNotEmpty() || (lost.isNotEmpty() && holder != null)
     val mismatches = studioMismatches(print, p, picked).filter { it.filament !in lost }
-    val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> trayProblem(print, p, i, tray) }
+    val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> if (tray < 0 && i !in lost) noSpoolReason(print, p, i) else trayProblem(print, p, i, tray) }
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 } && problems.all { it == null })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = {

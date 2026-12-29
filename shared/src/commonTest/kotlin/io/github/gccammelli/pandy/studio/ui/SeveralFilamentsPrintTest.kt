@@ -72,6 +72,16 @@ class SeveralFilamentsPrintTest {
         assertEquals(listOf(1, 0), studioTrays(plate, p, mapOf(0 to p.pick(1))))
     }
 
+    @Test fun whenNoLoadedSpoolCanPrintAFilamentTheReasonIsKnown() {
+        val p = printer(Unit(0, listOf(red, blue)), ext = red, model = "H2D")
+        val plate = print(f(1, red), f(2, blue), nozzles = listOf("left", "left"))
+        assertEquals(listOf(-1, -1), studioTrays(plate, p))
+        assertEquals("Pandy doesn't know which nozzle AMS A1 feeds, and this filament is for the left one.", noSpoolReason(plate, p, 0))
+        // One that can print it, or none of the type: nothing to explain.
+        assertNull(noSpoolReason(print(f(1, red), f(2, blue)), printer(Unit(0, listOf(red))), 0))
+        assertNull(noSpoolReason(print(f(1, petg)), p, 0))
+    }
+
     @Test fun anExternalSpoolIsNotForAPlateThatChangesFilaments() {
         val p = printer(Unit(0, listOf(red)), ext = blue)
         val plate = print(f(1, red), f(2, blue))
