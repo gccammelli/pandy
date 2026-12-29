@@ -1325,10 +1325,6 @@ class ScreenTest {
         end(); org.junit.Assert.assertNull(debugDownload.value)
     }
 
-    @Test fun a3mfWithItsModelInAnotherFolderGoesToThePrintSheet() = printsStraightAway("pack.zip",zipStored(listOf("project.3mf" to movedThreeMf)),"project.3mf")
-    private val movedThreeMf get() = zipStored(io.github.gccammelli.pandy.studio.io.Zip.open(stlTo3mf(stlBytes())).let { a -> a.names.map { it.replace("3D/3dmodel","Models/main") to
-        a.read(it)!!.let { bytes -> if (it=="_rels/.rels") bytes.decodeToString().replace("3D/3dmodel.model","Models/main.model").encodeToByteArray() else bytes } } })
-
     /** The model gets ready after the X was pressed, but before the closed question has left the screen. */
     @Test fun closingTheQuestionJustAsTheModelGetsReadyOpensNothing() {
         val realOpen=openDownload; val ready=java.util.concurrent.CountDownLatch(1); val done=java.util.concurrent.atomic.AtomicBoolean()
@@ -2474,9 +2470,9 @@ class ScreenTest {
         compose.onNodeWithText("Ready",substring=false).assertExists()
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
-        waitForPreview()
+        compose.onNodeWithText("3D preview unavailable").assertDoesNotExist()
         compose.onAllNodes(isToggleable()).onFirst().performClick()
-        compose.onNodeWithText("3D preview unavailable").assertExists()
+        waitForText("3D preview unavailable") // "Loading…" until the model is read, which the picture hid
         compose.onNodeWithText("Confirm").performClick()
         compose.onNodeWithText("Prepare to Print").assertExists()
         org.junit.Assert.assertTrue(commands.isEmpty())

@@ -30,7 +30,7 @@ internal class ArchivedModel(private val archive: ZipArchive, private val entry:
         // The declared size is the most the reader unpacks: it stops at the first byte beyond it, so a false one can't get around the limit.
         val bytes = archive.read(entry, onStep)!!
         // Only a model: an archive in the archive isn't opened.
-        if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(name, Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES), onStep)) named(name, bytes) else throw ApiException("\"${shortName(name)}\" isn't a model Pandy can read")
+        if (looksLikeStl(bytes) || isZip(bytes) && isThreeMf(name, Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES))) named(name, bytes) else throw ApiException("\"${shortName(name)}\" isn't a model Pandy can read")
     }
 }
 
@@ -49,7 +49,7 @@ internal fun openPrintable(name: String, bytes: ByteArray, onStep: () -> Unit = 
     else -> readingArchive {
         val archive = Zip.open(bytes, onStep, MAX_ARCHIVE_ENTRIES)
         if (archive.names.isEmpty()) throw ApiException(DAMAGED) // cut off before its first file
-        if (isThreeMf(name, archive, onStep)) named(name, bytes) else {
+        if (isThreeMf(name, archive)) named(name, bytes) else {
             val models = archivedModels(archive, onStep)
             when (models.size) {
                 0 -> throw ApiException("There is no STL or 3MF file in this ZIP file")
@@ -77,23 +77,10 @@ private fun archivedModels(archive: ZipArchive, onStep: () -> Unit): List<Archiv
 }
 
 /** A 3MF is a ZIP too: one with 3D model parts. An [ApiException] says when [name] is one that can't be unpacked: the print sheet needs all of it. */
-private fun isThreeMf(name: String, archive: ZipArchive, onStep: () -> Unit): Boolean {
-    if (archive.names.none { it.removePrefix("/").startsWith("3D/", ignoreCase = true) && it.endsWith(".model", ignoreCase = true) } && !namesItsModel(archive, onStep)) return false
+private fun isThreeMf(name: String, archive: ZipArchive): Boolean {
+    if (archive.names.none { it.removePrefix("/").startsWith("3D/", ignoreCase = true) && it.endsWith(".model", ignoreCase = true) }) return false
     archive.names.firstNotNullOfOrNull(archive::obstacle)?.let { throw cantUnpack(name, it) }
     return true
-}
-
-private const val MAX_RELATIONSHIPS_BYTES = 16L * 1024 // a real one has a few hundred
-private val RELATIONSHIP = Regex("<(?:\\w+:)?Relationship\\s([^>]*)>")
-
-/** Whether the package's relationship file names a model part that is there: it needn't be under 3D/. A .model file alone doesn't make a 3MF. */
-private fun namesItsModel(archive: ZipArchive, onStep: () -> Unit): Boolean {
-    val file = archive.names.firstOrNull { it.removePrefix("/").equals("_rels/.rels", ignoreCase = true) } ?: return false
-    if (archive.obstacle(file) != null || archive.size(file) > MAX_RELATIONSHIPS_BYTES) return false
-    return RELATIONSHIP.findAll(archive.read(file, onStep)!!.decodeToString()).any { found ->
-        val part = xmlAttr(found.groupValues[1], "Target")?.removePrefix("/")?.takeIf { it.endsWith(".model", ignoreCase = true) }
-        part != null && xmlAttr(found.groupValues[1], "Type")?.endsWith("/3dmodel") == true && archive.names.any { it.removePrefix("/").equals(part, ignoreCase = true) }
-    }
 }
 
 /** [name] for a message: a very long one keeps its start and its ending, so that the message stays readable. */

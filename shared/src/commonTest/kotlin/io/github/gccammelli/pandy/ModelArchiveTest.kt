@@ -161,21 +161,6 @@ class ModelArchiveTest {
         assertEquals(listOf("a x.stl", "b y.stl", "c z.stl", "d w.stl"), models.map { "${it.folder} ${it.name}" })
     }
 
-    @Test fun a3mfCanHaveItsModelInAnotherFolder() {
-        val type = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
-        fun rels(target: String, type: String) = "<?xml version=\"1.0\"?><Relationships><Relationship Target='$target' Id=\"r\" Type=\"$type\"/></Relationships>".encodeToByteArray()
-        fun pack(rels: ByteArray, vararg more: Pair<String, ByteArray>) = zip("_rels/.rels" to rels, "Models/main.model" to stl, *more)
-        for (target in listOf("/Models/main.model", "Models/main.model", "/models/Main.model")) assertEquals("a.3mf", one("a.zip", pack(rels(target, type), "x.stl" to stl)).name, target)
-        assertEquals("a.3mf", one("a.3mf", pack(rels("/Models/main.model", type).decodeToString().replace("Relationship ", "r:Relationship\n").encodeToByteArray())).name)
-        val inner = pack(rels("/Models/main.model", type)); assertContentEquals(inner, one("pack.zip", zip("b/a.3mf" to inner)).bytes)
-        // A .model file that no relationship names as the 3D model doesn't hide the STL beside it.
-        for (other in listOf(rels("/Models/main.model", "$type/thumbnail"), rels("/Models/other.model", type), rels("/x.stl", type), "<Relationship Type=\"$type\">".encodeToByteArray(), ByteArray(0), ByteArray(20_000) + rels("/Models/main.model", type)))
-            assertEquals("x.stl", one("a.zip", pack(other, "x.stl" to stl)).name)
-        assertEquals("x.stl", one("a.zip", zip("Models/main.model" to stl, "x.stl" to stl)).name)
-        assertEquals("x.stl", one("a.zip", special(setOf("_rels/.rels"), 1, 0, "_rels/.rels" to rels("/m.model", type), "m.model" to stl, "x.stl" to stl)).name)
-        assertTrue("password" in why(special(setOf("m.model"), 1, 0, "_rels/.rels" to rels("/m.model", type), "m.model" to stl), "a.3mf"))
-    }
-
     @Test fun onlyModelPartsMakeAZipA3mf() {
         assertEquals("x.stl", one("a.3mf", zip("3D/notes.txt" to stl, "old/3D/part.model" to stl, "x.stl" to stl)).name)
         assertEquals("a.3mf", one("a.zip", zip("/3D/3dmodel.model" to stl)).name) // some programs write a leading slash
