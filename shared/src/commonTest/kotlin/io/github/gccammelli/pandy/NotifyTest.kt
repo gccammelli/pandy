@@ -245,6 +245,43 @@ class NotifyTest {
         assertEquals(listOf("Problem 1"), told(running(), without(1), running(), without(1)))
     }
 
+    @Test fun aFaultThatHadGoneIsToldAgainFromTheFirstReadingOfWhatFollows() {
+        val twice = listOf("Problem 1", "Problem 1")
+        // A new print that shows it at once.
+        assertEquals(twice, told(running(), running(1), running(), printer("finish"), running(1)))
+        // On the reading where the print resumes, or after it had cleared during the pause.
+        assertEquals(twice, told(running(), running(1), running(), paused(), running(1)))
+        assertEquals(twice, told(running(), paused(1), paused(), running(1)))
+    }
+
+    @Test fun aPauseFurtherOnAfterALostConnectionIsToldAgain() {
+        fun at(percent: Int, status: String = "pause", hms: Boolean = true) = Printer(PrinterInfo("p", "SN", "X1C", "X1C", null, ids + ("sensor.print_progress" to "p"), emptyList(), emptyList()), mapOf(
+            "s" to Entity("s", status, JsonObject(emptyMap())), "p" to Entity("p", "$percent", JsonObject(emptyMap())),
+            "h" to Entity("h", if (hms) "on" else "off", if (!hms) JsonObject(emptyMap()) else json.parseToJsonElement("""{"Count":"1","1-Code":"${exposure(1)}","1-Error":"Problem 1"}""") as JsonObject)))
+        val twice = listOf("Problem 1", "Problem 1")
+        assertEquals(twice, told(at(29, "running", hms = false), at(30), printer("unavailable"), at(70)))
+        assertEquals(twice, told(at(29, "running", hms = false), at(30), at(70))) // the stream restarted without a reading in between
+        assertEquals(listOf("Problem 1"), told(at(29, "running", hms = false), at(30), printer("unavailable"), at(31))) // two sources can differ a little
+    }
+
+    @Test fun withNothingPrintingAFaultIsToldAgainAfterAWhile() {
+        var time = 0L
+        val alerts = PrintAlerts { time }
+        var before: Printer? = null
+        fun read(minute: Int, hms: Int): PrintEvent? {
+            time = minute * 60_000L
+            val now = printer("idle", hms, code = exposure)
+            return alerts.next(before, now).also { before = now }
+        }
+        read(0, 0)
+        assertEquals("Problem 1", read(1, 1)!!.text)
+        read(2, 0)
+        assertNull(read(3, 1)) // blinked
+        assertNull(read(60, 1)) // it has been there all along
+        read(61, 0)
+        assertEquals("Problem 1", read(72, 1)!!.text)
+    }
+
     @Test fun aPastTimeIsShownAsDayAndClock() {
         assertTrue(Regex("""\d{1,2} Dec \d\d:\d\d""").matches(io.github.gccammelli.pandy.ui.formatPastTime(1_797_854_400_000)))
     }

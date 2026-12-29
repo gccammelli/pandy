@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy
 
+import kotlin.time.Clock
 import kotlinx.serialization.Serializable
 
 /** Categories of print events to tune importance, sounds, or actions. */
@@ -60,16 +61,18 @@ private val ENDED = setOf("finish", "failed", "idle")
 /**
  * [printEvent] with a memory of the printer messages already told. A message can be missing from a reading and come back
  * (a dropped connection, a sensor that went unavailable, the switch between direct and Home Assistant), which two
- * readings alone take for a new one. It is told once, and again only when it pauses the print, or comes back after the
- * print was resumed or in another print.
+ * readings alone take for a new one. It is told once, and again only when it comes back as the print pauses, or after the
+ * print was resumed, in another print, or after [QUIET_MS] away while nothing prints.
  */
-class PrintAlerts {
-    private class Told(val paused: Boolean, var old: Boolean = false)
+class PrintAlerts(private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() }) {
+    private class Told(val paused: Boolean, var old: Boolean = false, var goneAt: Long? = null)
     private class Memory {
         /** The last status and job the printer named, and how far that print was. Unknown readings don't replace them. */
         var status: String? = null
         var job: String? = null
         var progress = 0.0
+        /** The messages of the last reading that named a status. */
+        var present = emptyList<String>()
         val told = mutableMapOf<String, Told>()
     }
     private val printers = mutableMapOf<String, Memory>()
@@ -78,6 +81,7 @@ class PrintAlerts {
         val memory = printers.getOrPut(now.serial) { Memory() }
         val present = now.hms.map(::key)
         val status = now.state("sensor.print_status") // not [Printer.status], which reads a missing one as "idle"
+        var missedResume = false
         if (status != null && (status in PRINTING || status in ENDED)) { // "offline" and the like say nothing about the print
             val wasPrinting = memory.status?.let { it in PRINTING }
             val printing = status in PRINTING
@@ -86,28 +90,48 @@ class PrintAlerts {
                 now.task != null && memory.job != null && now.task != memory.job ||
                 progress != null && progress < memory.progress - 10) // the end of the last one was missed
             val resumed = memory.status == "pause" && printing && status != "pause"
-            // What was told before stays quiet while it lasts, and is news again once it has gone.
-            if (anotherPrint || resumed) memory.told.values.forEach { it.old = true }
-            memory.told.entries.removeAll { it.value.old && it.key !in present }
+            // Paused then and paused now, but further on: it was resumed and paused again while nobody was looking.
+            missedResume = status == "pause" && memory.status == "pause" && progress != null && progress > memory.progress + 1
+            // What had already gone is news again; what is still there stays quiet until it goes.
+            if (anotherPrint || resumed) {
+                memory.told.keys.retainAll(memory.present.toSet())
+                memory.told.values.forEach { it.old = true }
+            }
+            if (missedResume) memory.told.clear()
+            val time = clock()
+            memory.told.entries.removeAll { (key, told) ->
+                told.old && key !in present || !printing && told.goneAt.let { it != null && time - it >= QUIET_MS }
+            }
+            memory.told.forEach { (key, told) -> told.goneAt = if (key in present) null else told.goneAt ?: time }
+            memory.present = present
             memory.status = status
             if (anotherPrint) { memory.job = now.task; memory.progress = progress ?: 0.0 }
             else if (printing) { memory.job = now.task ?: memory.job; memory.progress = progress ?: memory.progress }
         }
         if (before == null) present.forEach { memory.told[it] = Told(now.paused) } // there already: not announced
-        return printEvent(before, now) { message ->
+        // After a missed resume, what the last reading showed is news too.
+        return printEvent(before, now, if (missedResume) emptyList() else before?.hms.orEmpty()) { message ->
             val told = memory.told[key(message)]
             (told == null || now.paused && !told.paused).also { if (it) memory.told[key(message)] = Told(now.paused) }
         }
     }
 
     private fun key(message: Pair<String, String>) = message.first.ifEmpty { message.second }
+
+    private companion object { const val QUIET_MS = 10 * 60_000L }
 }
 
 /**
  * What changed on one printer between two readings that the user wants to hear about, if anything. [before] null: first
- * reading, so nothing to compare. [isNews] says whether a printer message has not been told yet.
+ * reading, so nothing to compare. [heard] are the printer messages not to be taken for new, and [isNews] says whether one
+ * has not been told yet.
  */
-fun printEvent(before: Printer?, now: Printer, isNews: (Pair<String, String>) -> Boolean = { true }): PrintEvent? {
+fun printEvent(
+    before: Printer?,
+    now: Printer,
+    heard: List<Pair<String, String>> = before?.hms.orEmpty(),
+    isNews: (Pair<String, String>) -> Boolean = { true },
+): PrintEvent? {
     if (before == null) return null
     val job = now.task ?: before.task ?: "The print"
     if (before.printing && now.status == "finish") {
@@ -130,7 +154,7 @@ fun printEvent(before: Printer?, now: Printer, isNews: (Pair<String, String>) ->
         )
     }
     // Routine notices ("Inspecting the first layer: please wait a moment") only matter when they stop the print.
-    val fresh = now.hms.firstOrNull { it !in before.hms && (now.status == "pause" || (hmsLevel(it.first) ?: 1) <= 2) && isNews(it) } ?: return null
+    val fresh = now.hms.firstOrNull { it !in heard && (now.status == "pause" || (hmsLevel(it.first) ?: 1) <= 2) && isNews(it) } ?: return null
     val actions = if (now.status == "pause") listOf(PrintAction.RESUME, PrintAction.STOP) else listOf(PrintAction.PAUSE, PrintAction.STOP)
     return PrintEvent(
         title = "${now.name} needs attention",
