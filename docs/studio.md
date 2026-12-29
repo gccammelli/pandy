@@ -27,6 +27,11 @@ Before anything is installed Pandy checks that the file is the size and has the 
 is the slicer package and that it is signed with the same key as this Pandy. A file that fails any check is deleted
 and not offered for installing.
 
+The download goes on while you use Pandy's other tabs, and **Cancel** stops it. If you leave Pandy, Android may cut the
+connection after a while: the download then goes on from where it stopped when you come back. Android's question also
+waits until Pandy is on the screen. If you dismiss that question, **Install again** uses the downloaded file once it has
+passed all the checks again.
+
 Pandy only ever talks to a plugin signed with its own key, and the plugin only answers apps signed with that key
 (an Android `signature` permission). A Pandy built from source therefore needs a plugin built from source with the
 same key; the plugin from the releases works with Pandy from the releases.
@@ -104,6 +109,7 @@ slicer** again.
 * Objects print where they stand on the plate, turned as shown. Slicer plugins up to 0.1.8 rearranged them; Studio
   compares the sliced file with the plate and says so above **Print**, which still prints what the preview shows.
 * **Print** opens Pandy's print sheet: the printer, which loaded spool each filament uses, and the usual options.
+  When a spool holds another material than the plate was sliced for, Pandy names both and asks before it prints.
   Nothing is sent until you confirm there. The printer must be online, idle and reachable on the LAN
   ([LAN Only and Developer Mode](setup.md)), as for every other print Pandy starts.
 

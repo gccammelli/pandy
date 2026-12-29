@@ -56,6 +56,10 @@ one. **Save** checks it answers. An address entered here is used instead of the 
    without it, Pandy's Print sits above "Download 3MF", which stays a plain download). Sign in to MakerWorld once.
 2. Pandy picks the profile made for your printer when the model has one, and shows its plates with their pictures,
    the filaments and which AMS slot each uses, and Handy's options (bed leveling, flow calibration, timelapse).
+   The model is sliced for the material its designer chose, so a PLA model prints at PLA temperatures from any spool.
+   When the spool holds another material, Pandy names both, tells the temperatures the file gives, and asks before it
+   prints. When the file or the printer doesn't name a material, it asks you to check the spool. To print in the loaded material,
+   open the model in Pandy Studio, choose that filament and slice it there.
 3. **Print**: the slicer slices the plate (about a minute), converting a profile made for another printer to yours,
    puts it on the printer, and the print starts with Bambu Studio's usual preparation.
 
@@ -89,3 +93,7 @@ On Thingiverse and Printables, **Print** appears when a printer is set up in Pan
 take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: Settings › Network, or WLAN on P1/A1).
 Otherwise Pandy shows "Watching only", leaves MakerWorld as it is, and its "Open in Bambu Handy" opens Handy. If the
 phone plugin is not installed and no server is set up, **Print** still opens a sheet with **Get the slicer**.
+
+If Thingiverse asks you to log in after **Print**, choose "Download as a guest". The print sheet opens if the download starts
+within ten minutes of pressing **Print**; after that the file is only saved.
+If you close that question instead and press the site's own **Download**, the file is only saved.

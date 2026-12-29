@@ -929,7 +929,7 @@ fun autoMapping(p: Printer, filaments: List<Map<String, String>>): List<Int>? {
     if (trays.isEmpty() || filaments.isEmpty()) return null
     val mapped = filaments.map { f ->
         val want = hexColor(f["color"])
-        val sameType = trays.filter { it.second.type.equals(f["type"], ignoreCase = true) }
+        val sameType = trays.holding(f["type"])
         sameType.minByOrNull { colorDistance(it.second.color, want) }?.first ?: -1
     }
     return mapped.takeIf { it.all { slot -> slot >= 0 } }
