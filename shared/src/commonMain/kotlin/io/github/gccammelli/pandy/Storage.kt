@@ -188,7 +188,7 @@ interface PrinterFiles {
 expect fun printerStorage(c: LanConfig): PrinterStorage
 
 /** Inflates raw DEFLATE data (zip method 8) of known [size]. */
-expect fun inflateRaw(data: ByteArray, size: Int): ByteArray
+expect fun inflateRaw(data: ByteArray, size: Int, onStep: () -> Unit = {}): ByteArray
 
 /** Saves bytes to the app's cache and returns a local address a player can open. */
 expect suspend fun cacheFile(name: String, bytes: ByteArray): String
@@ -217,7 +217,11 @@ private fun ByteArray.u32(i: Int) = u16(i).toLong() or (u16(i + 2).toLong() shl 
 suspend fun zipEntry(total: Long, wanted: List<Regex>, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? =
     zipEntry(total, wanted, MAX_ZIP_ENTRY_BYTES, fetch)
 
-suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
+suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? =
+    zipEntry(total, wanted, maxSize, {}, fetch)
+
+/** As above. [tooLarge] is told of an entry that is there but over [maxSize], or more than the memory holds. */
+suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: () -> Unit, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
     if (total < 22 || maxSize < 0) return null
     suspend fun exact(offset: Long, length: Int): ByteArray? {
         if (offset > total || length.toLong() > total - offset) return null // offsets and lengths come from unsigned zip fields: never negative
@@ -247,14 +251,14 @@ suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, fetch: sus
         i += 46 + n + x + c
     }
     val hit = wanted.firstNotNullOfOrNull { r -> ents.firstOrNull { r.matches(it.name) } } ?: return null
-    if (hit.size > maxSize || hit.comp > Int.MAX_VALUE) return null
+    if (hit.size > maxSize || hit.comp > Int.MAX_VALUE) { tooLarge(); return null }
     val head = exact(hit.local, 30) ?: return null
     val start = hit.local + 30 + head.u16(26) + head.u16(28)
     if (start > total || hit.comp > total - start) return null
     val raw = exact(start, hit.comp.toInt()) ?: return null
     val bytes = when (hit.method) {
         0 -> raw.takeIf { hit.comp == hit.size }
-        8 -> runCatching { inflateRaw(raw, hit.size.toInt()) }.getOrNull()
+        8 -> runCatching { inflateRaw(raw, hit.size.toInt()) }.getOrElse { if (it !is Exception) tooLarge(); null }
         else -> null
     } ?: return null
     return hit.name to bytes

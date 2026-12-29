@@ -7,6 +7,16 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
 
+/** A sliced file with a harmless [plate]. */
+internal fun slicedFile(plate: Int = 1, gcode: String = "G28\nG1 Z5 F5000\n") =
+    io.github.gccammelli.pandy.studio.io.Zip.write(listOf("Metadata/plate_$plate.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + gcode).encodeToByteArray()))
+
+/** [file] whose directory says that its first entry is far larger than Pandy checks. */
+internal fun tooLarge(file: ByteArray) = file.copyOf().also { f ->
+    val directory = (f.size - 22 downTo 0).last { f[it] == 'P'.code.toByte() && f[it + 1] == 'K'.code.toByte() && f[it + 2] == 1.toByte() && f[it + 3] == 2.toByte() }
+    f[directory + 27] = 0x7f
+}
+
 class SlicerClientTest {
     private val printer = LanConfig("192.0.2.1", "TEST123", "private-code", "X1C")
     private class Storage : PrinterStorage {
@@ -47,14 +57,14 @@ class SlicerClientTest {
             assertEquals("a model.3mf", request.url.parameters["name"])
             assertEquals("2", request.url.parameters["plate"])
             assertEquals("auto", request.url.parameters["bed_type"])
-            respond(byteArrayOf(1,2,3), headers = headersOf(
+            respond(slicedFile(2), headers = headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"result.gcode.3mf\""), "X-Pandy-Result" to listOf(info)))
         }).use { http ->
             val client = SlicerClient("slicer.local", "slicer-token", http = http, storageFactory = { storage })
             val (path,plate) = client.sliceAndUpload(byteArrayOf(9),2,"a model.3mf",printer, "X1C")
             assertEquals("cache/result.gcode.3mf",path)
             assertEquals(123,plate!!.seconds); assertEquals(4.5,plate.grams); assertEquals("PLA",plate.filaments.single()["type"])
-            assertEquals("/cache/result.gcode.3mf",storage.written!!.first); assertContentEquals(byteArrayOf(1,2,3),storage.written!!.second)
+            assertEquals("/cache/result.gcode.3mf",storage.written!!.first); assertContentEquals(slicedFile(2),storage.written!!.second)
         }
     }
 
@@ -62,7 +72,7 @@ class SlicerClientTest {
         val seen = mutableListOf<io.ktor.http.Parameters>()
         HttpClient(MockEngine { request ->
             seen += request.url.parameters
-            respond(byteArrayOf(1), headers = headersOf("Content-Disposition" to listOf("attachment; filename=\"r.gcode.3mf\"")))
+            respond(slicedFile(), headers = headersOf("Content-Disposition" to listOf("attachment; filename=\"r.gcode.3mf\"")))
         }).use { http ->
             val client = SlicerClient("slicer.local", null, http = http, storageFactory = { Storage() })
             client.sliceAndUpload(byteArrayOf(9), 1, "m.stl", printer, "X1C", "textured_plate", "PETG", "#D32F2F")
@@ -82,7 +92,7 @@ class SlicerClientTest {
                 if(secure) {
                     assertEquals("1",request.url.parameters["upload"])
                     respond("""{"path":"cache/remote.3mf",${info.drop(1)}""")
-                } else respond(byteArrayOf(8,7))
+                } else respond(slicedFile(2))
             }).use { http ->
                 val client = SlicerClient(null,null,Supervisor(if(secure) "https://ha.example" else "http://ha.example"),http, { storage })
                 val result = client.sliceAndUpload(byteArrayOf(9),2,"model.3mf",printer)
@@ -96,11 +106,38 @@ class SlicerClientTest {
         val said = """"warnings":["It seems object a has floating regions."]}"""
         for (warned in listOf(info.dropLast(1) + "," + said, """{"plates":[],$said""")) HttpClient(MockEngine { request ->
             if (request.url.parameters["upload"] == "1") respond("""{"path":"cache/remote.3mf",${warned.drop(1)}""")
-            else respond(byteArrayOf(1), headers = headersOf("X-Pandy-Result", warned))
+            else respond(slicedFile(), headers = headersOf("X-Pandy-Result", warned))
         }).use { http ->
             for (client in listOf(SlicerClient("slicer.local", null, http = http, storageFactory = { Storage() }), SlicerClient(null, null, Supervisor("https://ha.example"), http)))
                 assertEquals(listOf("It seems object a has floating regions."), client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer).third)
         }
+    }
+
+    @Test fun aSlicedFileIsCheckedBeforeItGoesToThePrinter() = runTest {
+        suspend fun upload(file: ByteArray): Pair<Result<List<String>>, Boolean> {
+            val storage = Storage()
+            return HttpClient(MockEngine { respond(file) }).use { http ->
+                runCatching { SlicerClient("slicer.local", null, http = http, storageFactory = { storage }).sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer).third } to (storage.written != null)
+            }
+        }
+        assertEquals(Result.success(emptyList<String>()) to true, upload(slicedFile()))
+        // Another plate, an empty one, or no 3MF at all: there is nothing to print.
+        for (file in listOf(slicedFile(2), io.github.gccammelli.pandy.studio.io.Zip.write(listOf("Metadata/plate_1.gcode" to byteArrayOf())), byteArrayOf(1, 2, 3))) {
+            val (result, sent) = upload(file)
+            assertEquals("The slicer returned a file without the selected sliced plate.", result.exceptionOrNull()?.message); assertFalse(sent)
+        }
+        val (harmful, sent) = upload(slicedFile(gcode = "G28\nM104 S400\n"))
+        assertTrue("M104 S400" in harmful.exceptionOrNull()?.message.orEmpty(), "$harmful"); assertFalse(sent)
+        // The plate the person picked is the one that prints, so that one is checked, whatever the server calls it.
+        val both = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(1 to "G28\n", 2 to "G28\nM104 S400\n").map { (n, g) -> "Metadata/plate_$n.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + g).encodeToByteArray() })
+        HttpClient(MockEngine { respond(both, headers = headersOf("X-Pandy-Result", """{"plates":[{"index":1}]}""")) }).use { http ->
+            val client = SlicerClient("slicer.local", null, http = http, storageFactory = { error("nothing is sent") })
+            assertTrue("M104 S400" in assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 2, "m.3mf", printer) }.message.orEmpty())
+        }
+        // Too large to check: sent, and the person is asked before it prints. Only the directory says how large it is.
+        val large = tooLarge(slicedFile())
+        assertEquals(Result.success(listOf(SLICED_UNCHECKED)) to true, upload(large))
+        assertFalse(checkSliced(large, 1))
     }
 
     @Test fun healthAndSliceFailuresRemainExplicit() = runTest {
@@ -188,12 +225,12 @@ class SlicerClientTest {
             HttpClient(MockEngine { request ->
                 assertNull(request.headers[HttpHeaders.Authorization])
                 assertNull(request.headers["X-Printer-Code"])
-                respond(byteArrayOf(7),headers=headersOf("X-Pandy-Result",metadata))
+                respond(slicedFile(3),headers=headersOf("X-Pandy-Result",metadata))
             }).use { http ->
                 val client = SlicerClient("slicer.local",null,http=http,storageFactory={ storage })
                 assertEquals(Triple("cache/model.gcode.3mf", expected, emptyList()),
                     client.sliceAndUpload(byteArrayOf(1),3,"m.3mf",printer))
-                assertContentEquals(byteArrayOf(7),storage.written!!.second)
+                assertContentEquals(slicedFile(3),storage.written!!.second)
             }
         }
     }

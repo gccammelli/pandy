@@ -46,6 +46,17 @@ class ModelSitesTest {
         assertEquals(listOf(ModelSite.Cults3D), ModelSite.entries.filter { !it.prints })
     }
 
+    @Test fun onlyCults3dAsksWhetherToPrintOrSaveItsOwnFiles() {
+        val file = "https://downloader.cults3d.com/a/1"; val ready = PrinterAvailability.Ready
+        for (name in listOf("a.stl", "a.3MF", "a.zip", "a.bin", "a", "Vase v1.2", "Vase v1.2.zip", "a.", "rar")) assertTrue(asksToPrint(ModelSite.Cults3D, file, name, ready), name)
+        for (name in listOf("a.rar", "a.7z", "a.PNG", "a.obj", "a.stl.apk", "v1.2.pdf")) assertFalse(asksToPrint(ModelSite.Cults3D, file, name, ready), name)
+        assertTrue(asksToPrint(ModelSite.Cults3D, file, "a.stl", PrinterAvailability.Unavailable)) // the print sheet says the printer is offline
+        assertFalse(asksToPrint(ModelSite.Cults3D, file, "a.stl", PrinterAvailability.None))
+        assertFalse(asksToPrint(ModelSite.Cults3D, "https://makerworld.com/a.stl", "a.stl", ready)) // a link that led to another site
+        assertFalse(asksToPrint(ModelSite.Cults3D, null, "a.stl", ready))
+        for (site in ModelSite.entries - ModelSite.Cults3D) assertFalse(asksToPrint(site, site.home + "/a.stl", "a.stl", ready), site.label)
+    }
+
     @Test fun onlyStlAndThreeMfCanBePrinted() {
         for (n in listOf("a.stl", "A.STL", "b.3mf", "c.stl?token=1")) assertTrue(isPrintableModel(n), n)
         for (n in listOf("a.zip", "a.png", "a.step", "stl")) assertFalse(isPrintableModel(n), n)

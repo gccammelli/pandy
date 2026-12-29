@@ -110,7 +110,7 @@ class SlicerSettingsTest {
                 val sent = json.parseToJsonElement(request.headers["X-Pandy-Slicer-Settings"]!!).jsonObject
                 assertEquals("0.12", sent.s("layer_height")); assertEquals("1", sent.s("enable_support"))
                 assertNull(request.headers["X-Printer-Code"])
-                respond(byteArrayOf(1), headers = headersOf("X-Pandy-Result", """{"applied_settings":{"layer_height":"0.12","enable_support":"1"}}"""))
+                respond(slicedFile(), headers = headersOf("X-Pandy-Result", """{"applied_settings":{"layer_height":"0.12","enable_support":"1"}}"""))
             }
         }).use { http ->
             SlicerClient("slicer.local", "token", http = http, storageFactory = { storage })
@@ -130,7 +130,7 @@ class SlicerSettingsTest {
                     if (case == "old") respond("{}", HttpStatusCode.NotFound) else respond(schema)
                 } else {
                     val response = if (case == "different") """{"applied_settings":{"layer_height":"0.2"}}""" else "{}"
-                    respond(byteArrayOf(1), headers = headersOf("X-Pandy-Result", response))
+                    respond(slicedFile(), headers = headersOf("X-Pandy-Result", response))
                 }
             }).use { http ->
                 val value = if (case == "invalid") "999" else "0.12"

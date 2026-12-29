@@ -94,8 +94,25 @@ object SequenceGcode {
     }
     /** Commands that shift the coordinates of later moves (G29.1 is Bambu's Z trim, set in the start sequence). */
     private val OFFSET = setOf("G10", "G29.1", "G52", "G53", "M206", "M290")
+    /** Beyond any place, length or speed a slicer writes, and far below what a sum of such numbers can't hold. */
+    private const val HUGE = 1e9
+    private fun finite(v: Double) = if (v.isFinite()) v else 0.0
+    /** The number in [text] if it is written as one, for the settings: "1f" or "0x1p3" is one to some readers only. */
+    internal fun number(text: String): Double? {
+        val v = if (DECIMAL.matches(text.trim())) text.trim().toDouble() else Double.NaN
+        return if (v.isFinite()) v else null
+    }
+    private val BARE = setOf("G", "M", "T", "N")
+    /** What follows the "*" of a line number's checksum. */
+    private val CHECKSUM = Regex("""[0-9]+\s*""")
+    /** A number with an exponent or without. */
+    private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
     private val NUMBERED = setOf("G0", "G1", "G2", "G3", "G92")
+    /** G0 to G3 without their leading zeros. */
+    private val MOVES = setOf("G", "G1", "G2", "G3")
+    /** Commands that change how all later moves are read: the plane of arcs, inches, absolute or relative. */
+    private val MODES = setOf("G17", "G18", "G19", "G20", "G21", "G90", "G91", "M82", "M83")
     /** The M commands Pandy reads coordinates from; their words are checked like a G command's. */
     private val M_WITH_AXES = setOf("M206", "M290", "M620.1")
     /** That move exactly as Bambu Studio writes it; the group is the height. */
@@ -229,8 +246,8 @@ object SequenceGcode {
         val c = Clearance.of(model) { values[it] }
         // Any point that is not two finite numbers makes the whole area unknown: the plane is the plate then.
         val parts = values["printable_area"]?.split(',').orEmpty()
-        val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> a.toDoubleOrNull()?.let { x -> b.toDoubleOrNull()?.let { y -> P2(x, y) } } } }
-            .takeIf { pts -> pts.all { it != null && it.x.isFinite() && it.y.isFinite() } }?.filterNotNull().orEmpty()
+        val area = parts.map { p -> p.trim().split('x').takeIf { it.size == 2 }?.let { (a, b) -> number(a)?.let { x -> number(b)?.let { y -> P2(x, y) } } } }
+            .takeIf { pts -> pts.all { it != null } }?.filterNotNull().orEmpty()
         val smooth = values["timelapse_type"] == "1"
         // Without the plate's size, or with an odd one, there is no telling what a scrape comes near.
         val sized = area.size >= 3 && area.maxOf { it.x } - area.minOf { it.x } < FAR && area.maxOf { it.y } - area.minOf { it.y } < FAR
@@ -245,7 +262,7 @@ object SequenceGcode {
      * without naming the height: if the printer skips the block, one short pass is laid that far up.
      */
     fun hop(values: Map<String, String>): Double {
-        fun numbers(key: String) = values[key]?.split(',').orEmpty().map { v -> v.trim().trim('"').toDoubleOrNull()?.takeIf { it.isFinite() } }
+        fun numbers(key: String) = values[key]?.split(',').orEmpty().map { v -> number(v.trim().trim('"')) }
         val printer = numbers("z_hop").filterNotNull().maxOrNull() ?: 0.0
         // A filament's own hop replaces the printer's; "nil" is a filament without its own.
         return (numbers("filament_z_hop").map { it ?: printer }.maxOrNull() ?: printer).coerceIn(0.0, MAX_HOP)
@@ -263,13 +280,14 @@ object SequenceGcode {
 
     /** "; key = value" lines: the config block when there is one, otherwise the whole file. */
     fun config(gcode: CharSequence): Map<String, String> {
-        val text = gcode.toString()
+        val text = gcode
         val start = text.indexOf("; CONFIG_BLOCK_START").takeIf { it >= 0 } ?: 0
         val end = text.indexOf("; CONFIG_BLOCK_END", start).takeIf { it >= 0 } ?: text.length
         val out = HashMap<String, String>()
         var i = start
         while (i < end) {
-            var e = text.indexOf('\n', i); if (e < 0 || e > end) e = end
+            // A CR alone ends a line here, too: a setting mustn't hide behind another.
+            var e = i; while (e < end && text[e] != '\n' && text[e] != '\r') e++
             if (text.startsWith("; ", i)) {
                 // Within this line only: a search to the end of the file for every comment would be quadratic.
                 val eq = text.substring(i, e).indexOf(" = ").let { if (it < 0) -1 else i + it }
@@ -311,6 +329,12 @@ object SequenceGcode {
         private var awayTo: Double? = null
         /** After homing, a G380 (which may stop early) or a skippable block that moved further than a hop in Z, until a move names a height: material laid there has no known top. */
         private var heightLost: Lost? = null
+        /**
+         * Whether a line in the start sequence that isn't written as slicers write it has left the head no known height, until
+         * a move names one. The printer makers' own start codes lay material before they name the height again after
+         * homing, so that alone is not refused there; after such a line it is, and a height named later doesn't make up for it.
+         */
+        private var astray = false
         /** The highest the nozzle can be: [z] is the lowest. They differ after a G380 and after blocks that may be skipped. */
         private var zHigh = Double.POSITIVE_INFINITY
 
@@ -328,10 +352,11 @@ object SequenceGcode {
             var start = 0
             val n = gcode.length
             while (start < n && out.size < MAX_PROBLEMS) {
-                var end = start; while (end < n && gcode[end] != '\n') end++
+                // A CR alone ends a line, too: printers and the temperature check read it so.
+                var end = start; while (end < n) { val ch = gcode[end]; if (ch <= '\r' && (ch == '\n' || ch == '\r')) break; end++ }
                 lineNo++
                 line(gcode, start, end)
-                start = end + 1
+                start = if (end + 1 < n && gcode[end] == '\r' && gcode[end + 1] == '\n') end + 2 else end + 1
             }
             endScrape()
             return out
@@ -359,17 +384,19 @@ object SequenceGcode {
             for (i in from until to) if (t[i] == ';') { semi = i; break }
             // A checksum ("*71") ends the command: what follows it is not part of it.
             var code = semi
-            for (i in from until semi) if (t[i] == '*') { code = i; break }
+            var foreign = false // whether the command has a character that isn't printable ASCII
+            for (i in from until semi) { val ch = t[i]; if (ch == '*') { code = i; break }; if (isForeign(ch)) foreign = true }
             if (semi < to) comment(t.subSequence(semi + 1, to).toString().trim())
             var i = from
             while (i < code && t[i].isWhitespace()) i++
             if (i >= code) return
             word.setLength(0)
+            var first = i
             while (i < code && !t[i].isWhitespace()) { word.append(t[i]); i++ }
             // A line number ("N120 G1 X5*71") goes, with its checksum: the command follows it.
             if (word.length > 1 && word[0].uppercaseChar() == 'N' && word.substring(1).all { it.isDigit() }) {
                 while (i < code && t[i].isWhitespace()) i++
-                word.setLength(0)
+                word.setLength(0); first = i
                 while (i < code && !t[i].isWhitespace()) { word.append(t[i]); i++ }
                 if (word.isEmpty()) return
             }
@@ -378,26 +405,95 @@ object SequenceGcode {
             // So may "N5G1", whose line number isn't apart from its command.
             var odd = written.length > 1 && written[1].isDigit() && (written[0] == 'N' || written[0] in "GMT" && (written.last() == '.' || !isNumber(written, 1, written.length)))
             val cmd = canonical(written)
+            // A control character, or a letter, digit or space outside ASCII, is read one way here and another by a printer:
+            // what follows it may be a command of its own. Only a message for the display may have one.
+            // The same goes for a letter without its number: "M 104 S400".
+            // And for what follows a "*" without being a checksum: "M190*S351".
+            var strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written in BARE
+            // "N-5 G1", "G+1": some printers read a number there.
+            if (written.length > 1 && written[0] in "GMTN" && written[1] in "+-.") strange = true
+            if (code < semi && cmd != "M117" && !CHECKSUM.matches(t.subSequence(code + 1, semi).toString())) strange = true
             args.clear()
+            var glued = odd || written[0].isDigit() // whether a word may hold more than a letter and its number
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
                 if (i >= code) break
                 val letter = t[i].uppercaseChar(); i++
                 val s0 = i
                 while (i < code && !t[i].isWhitespace()) i++
-                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !isNumber(t, s0, i))) odd = true
+                val plain = isNumber(t, s0, i)
+                if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !plain)) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
-                if (letter.isLetter()) t.subSequence(s0, i).toString().substringBefore('*').toDoubleOrNull()?.let { args[letter] = it } ?: run { if (s0 == i) args[letter] = Double.NaN }
+                if (s0 < i && !plain) glued = true
+                if (letter.isLetter()) {
+                    // Also "3e1", but not "0x1p3", "1f" or "Infinity", which some readers take for numbers and others for 0.
+                    val w = if (s0 == i) null else t.subSequence(s0, i).toString()
+                    if (w == null) args[letter] = Double.NaN else if (plain || DECIMAL.matches(w)) {
+                        val v = w.toDouble()
+                        if (abs(v) <= HUGE) args[letter] = v else if (cmd[0] == 'G' || cmd in M_WITH_AXES) odd = true
+                    }
+                }
             }
-            if (odd && printing) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
+            var lays = false
+            if ((glued || odd || strange) && cmd != "M117") {
+                look(t, first, code)
+                lays = laysGlued
+                if (commandGlued) strange = true
+            }
+            if (strange) odd = true
+            // In the start sequence, which is the printer maker's, it isn't refused; but there, too, material is laid nowhere
+            // unknown, and nothing is written with strange characters.
+            if (odd && (printing || strange || lays)) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
-            if (odd && !printing) { kx = false; ky = false; kz = false; eKnown = false; z = min(z, 0.0); heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY }
+            if (odd && !printing) {
+                // Also where "G92 Z" has left no number.
+                x = finite(x); y = finite(y); z = min(finite(z), 0.0)
+                kx = false; ky = false; kz = false; eKnown = false; heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY; astray = true
+            }
         }
 
-        /** "G01" is "G1", "M620.10" stays as it is: leading zeros of the number go. */
-        fun canonical(w: String): String {
+        /** What [look] found: material laid by a G command, and a command that another word hides. */
+        private var laysGlued = false; private var commandGlued = false
+
+        /**
+         * Looks at a line that isn't written as slicers write it for what a printer that needs no spaces may read there.
+         * "G1 X110Y110Z10E100" lays material, and so may "G1 Z3e1" and "G1 X5SE1": in a move every E with a number counts.
+         * In other G commands one within a name doesn't ("G9111 extruderTemp=220 size_e5=1"). A second command within a word
+         * ("M400G1", "G1 X5M104 S400") would go unseen, and so would a mode the later moves depend on ("G91X0", "N5G91").
+         */
+        private fun look(t: CharSequence, from: Int, to: Int) {
+            laysGlued = false; commandGlued = false
+            var start = from
+            if (t[start].uppercaseChar() == 'N') { start++; while (start < to && t[start] in '0'..'9') start++ }
+            var g = false // whether a G command has begun that isn't G92
+            var moves = false // whether G0 to G3 has, however it is spelled
+            var named = false // whether this is within a name
+            for (k in start until to) {
+                val next = if (k + 1 < to) t[k + 1] else ' '
+                val before = if (k > start) t[k - 1] else ' '
+                when (val ch = t[k].uppercaseChar()) {
+                    'G', 'M' -> if (next in '0'..'9') {
+                        if (before in '0'..'9' || before == '.') commandGlued = true
+                        var end = k + 1; while (end < to && t[end] in '0'..'9') end++
+                        val name = ch + t.subSequence(k + 1, end).toString().trimStart('0')
+                        if (k == start && name in MODES && (start > from || end < to && !t[end].isWhitespace())) commandGlued = true
+                        if (ch == 'G' && name != "G92") g = true
+                        if (name in MOVES) moves = true
+                    }
+                    'E' -> if (g && (moves || !named) && (next in "+-.0123456789" || next.isWhitespace() && (before.isWhitespace() || before in '0'..'9'))) laysGlued = true
+                }
+                named = (t[k] == '_' || t[k].isLetter()) && (named || t[k].uppercaseChar() !in "XYZIJKRFE")
+            }
+        }
+
+        private fun isForeign(ch: Char) = ch !in ' '..'~' && ch != '\t'
+
+        /** "G01" is "G1", "M620.01" is "M620.1", "M620.10" stays as it is: leading zeros of the numbers go. */
+        fun canonical(word: String): String {
+            val dot = word.indexOf(".0")
+            val w = if (dot < 0) word else word.substring(0, dot + 1) + word.substring(dot + 1).trimStart('0').ifEmpty { "0" }
             if (w.length < 3 || (w[0] != 'G' && w[0] != 'M') || w[1] != '0') return w
             val digits = w.drop(1).trimStart('0')
             return w[0] + (if (digits.isEmpty() || digits[0] == '.') "0$digits" else digits)
@@ -678,11 +774,13 @@ object SequenceGcode {
                 // The outline of a straight extrusion is its ends; only one crossing the plate's edge needs the part on it.
                 // The path counts also from a height that isn't known; only without a start there is but its end.
                 val points = if (!fromX || !fromY) listOf(P2(nx, ny)) else if (path.all(::onPlate)) path else densify(path)
+                if (astray && points.any(::onPlate)) report("height", "", Lost.MOVED.text)
                 // The start sequence's low purge lines are left out altogether: only its tall deposits count.
                 if (printing || topZ > PURGE_HEIGHT) for (p in points) if (p.x >= s.minX && p.x <= s.maxX && p.y >= s.minY && p.y <= s.maxY) {
                     b.add(topZ, p); if (topZ > top) top = topZ
                 }
             }
+            if (heightLost == null) astray = false
             x = nx; y = ny; z = nz
             // Relative E moves the extruder's coordinate on too, for a later switch to absolute E.
             if (ev != null) e = if (eAbsolute) ev else e + ev

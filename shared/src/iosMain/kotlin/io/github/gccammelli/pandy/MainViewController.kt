@@ -150,7 +150,7 @@ private class IosPlatformUi : PlatformUi {
             val activity = UIActivityViewController(listOf(NSURL.fileURLWithPath(path!!)), null)
             activity.completionWithItemsHandler = { _, completed, _, error ->
                 NSFileManager.defaultManager.removeItemAtPath(path!!, null)
-                if (completed) dispatch_async(dispatch_get_main_queue()) { done(error?.let { Exception(it.localizedDescription ?: "Couldn't save the download") }) }
+                dispatch_async(dispatch_get_main_queue()) { done(error?.let { Exception(it.localizedDescription ?: "Couldn't save the download") } ?: if (completed) null else kotlinx.coroutines.CancellationException("Not saved")) }
             }
             val host = top() ?: error("No screen to save the download")
             // UIActivityViewController is a popover on iPad and needs an anchor before presentation.
