@@ -281,8 +281,10 @@ object ThreeMf {
      */
     internal fun splitCopies(model: ByteArray): Set<String> {
         val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
-        // Both slicers write it just so, once, and no comments: anything else there could hide what the file really says.
-        val own = Regex("""["']Application["']""").findAll(head).singleOrNull() != null && """<metadata name="Application">BambuStudio-""" in head && "<!" !in head
+        // Both slicers write it just so, once, and no comments or instructions but the XML declaration: anything else there
+        // could hide what the file really says.
+        val rest = head.removePrefix("\uFEFF").let { if (it.startsWith("<?xml ")) it.substring(6) else it }
+        val own = Regex("""["']Application["']""").findAll(head).singleOrNull() != null && """<metadata name="Application">BambuStudio-""" in head && "<!" !in head && "<?" !in rest
         return if (own) emptySet() else idsIn(model, "objectid").onEach { require(it != TOO_LONG) { UNCLEAR } }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     }
 

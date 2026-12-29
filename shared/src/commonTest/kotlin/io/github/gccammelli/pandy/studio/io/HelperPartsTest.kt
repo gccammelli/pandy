@@ -154,7 +154,11 @@ class HelperPartsTest {
         val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
         assertTrue(copies(twice, own).isEmpty())
         assertEquals(setOf("9"), copies(twice, """<metadata note=' name="Application"' name="Title">BambuStudio-</metadata>"""))
-        for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>")) assertEquals(setOf("9"), copies(twice, head), head)
+        for (head in listOf("<!--$own-->", own + own.replace("Bambu", "Other"), "<![CDATA[$own]]>", "<?x $own?>")) assertEquals(setOf("9"), copies(twice, head), head)
+        // The declaration that every slicer writes is no such thing.
+        fun declared(before: String) = ThreeMf.splitCopies("""$before<model>$own<resources/>$twice</model>""".encodeToByteArray())
+        for (before in listOf("""<?xml version="1.0" encoding="UTF-8"?>""", "\uFEFF<?xml version=\"1.0\"?>")) assertTrue(declared(before).isEmpty(), before)
+        assertEquals(setOf("9"), ThreeMf.splitCopies("""<?x $own?><model><resources/>$twice</model>""".encodeToByteArray()))
         for (h in listOf(helpers(2), helpers(3, "OrcaSlicer-2.5.5"), helpers(2, id = "09"))) for (o in h) { assertFalse(o.workInPrint); assertTrue(o.canBeLeftOut) }
     }
 
