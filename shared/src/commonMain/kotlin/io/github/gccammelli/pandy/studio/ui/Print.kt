@@ -41,6 +41,7 @@ import io.github.gccammelli.pandy.Repo
 import io.github.gccammelli.pandy.Spool
 import io.github.gccammelli.pandy.colorDistance
 import io.github.gccammelli.pandy.failureText
+import io.github.gccammelli.pandy.hasUsbStorage
 import io.github.gccammelli.pandy.uploadPrint
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.printerPreset
@@ -165,7 +166,7 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
     }
     val (_, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-    val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbCache = lan.model == "P2S") }
+    val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbStorage = hasUsbStorage(lan.model)) }
     val (live, mapping) = ready()
     if (mapping != planned) throw ApiException("The loaded filament has changed. Review the print and try again.")
     withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
