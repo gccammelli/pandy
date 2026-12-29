@@ -42,6 +42,7 @@ import io.github.gccammelli.pandy.Spool
 import io.github.gccammelli.pandy.colorDistance
 import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.uploadPrint
+import io.github.gccammelli.pandy.holding
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.MaterialMismatch
 import io.github.gccammelli.pandy.alikeMaterial
@@ -105,7 +106,7 @@ data class PickedSpool(val tray: Int, val type: String, val color: Long, val fil
 fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<Int> {
     val loaded = p.loadedSpools()
     return print.filaments.mapIndexed { i, f ->
-        val sameType = loaded.filter { it.second.type.equals(f["type"], ignoreCase = true) }
+        val sameType = loaded.holding(f["type"])
         picked[i]?.takeIf { c -> loaded.any { (tray, s) -> PickedSpool(tray, s) == c } }?.tray
             ?: (sameType.filter { it.first !in 247..255 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
             ?: if (print.filaments.size == 1) p.unmatchedFallbackTray() else -1

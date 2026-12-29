@@ -15,6 +15,10 @@ private fun material(type: String?) = type.orEmpty().trim().takeUnless { it == "
 
 fun sameMaterial(a: String?, b: String?) = material(a).equals(material(b), ignoreCase = true)
 
+/** The spools that hold [type], also under its other name ("Sup.PLA" for "PLA-S"). One that names no material never matches by that alone. */
+fun List<Pair<Int, Spool>>.holding(type: String?) =
+    filter { (_, s) -> s.type.equals(type, ignoreCase = true) || (material(type).isNotEmpty() && sameMaterial(type, s.type)) }
+
 /** Like [sameMaterial], but a support filament also counts as its own material, which its profile can name ("PLA" for "PLA-S"). */
 fun alikeMaterial(a: String?, b: String?) = material(a).removeSuffix("-S").equals(material(b).removeSuffix("-S"), ignoreCase = true)
 
