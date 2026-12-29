@@ -188,7 +188,7 @@ interface PrinterFiles {
 expect fun printerStorage(c: LanConfig): PrinterStorage
 
 /** Inflates raw DEFLATE data (zip method 8) of known [size]. */
-expect fun inflateRaw(data: ByteArray, size: Int): ByteArray
+expect fun inflateRaw(data: ByteArray, size: Int, onStep: () -> Unit = {}): ByteArray
 
 /** Saves bytes to the app's cache and returns a local address a player can open. */
 expect suspend fun cacheFile(name: String, bytes: ByteArray): String

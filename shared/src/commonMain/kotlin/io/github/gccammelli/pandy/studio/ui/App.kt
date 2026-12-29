@@ -136,15 +136,16 @@ object StudioSession {
     /**
      * A file opened with Pandy. A model goes to Studio's plate; a 3MF project (plates, profiles: what the editor can't
      * keep) goes to the print sheet MakerWorld models use, unless [project] is false: the print sheet's "Open in Studio"
-     * opens all its plates in the editor, on plate [plate]. False for anything else.
+     * opens all its plates in the editor, on plate [plate]. An open print sheet keeps its model: it is shown, and [refused] gets
+     * the reason. False for anything else.
      */
-    fun open(name: String, bytes: ByteArray, project: Boolean = isProject(name, bytes), plate: Int = 1): Boolean {
+    fun open(name: String, bytes: ByteArray, project: Boolean = isProject(name, bytes), plate: Int = 1, refused: (String) -> Unit = {}): Boolean {
         val lower = name.lowercase()
         if (!lower.endsWith(".stl") && !lower.endsWith(".3mf")) return false
         Nav.stack.clear()
         if (project) {
             Nav.tab = 0
-            debugDownload.value = WebDownload(null, name, null, bytes, printSheet = true)
+            if (!openPrintSheet(WebDownload(null, name, null, bytes, printSheet = true))) refused(PRINT_SHEET_BUSY)
         } else {
             Nav.tab = STUDIO_TAB
             pending += Triple(name, bytes, plate)
@@ -202,12 +203,15 @@ object StudioSession {
 
     enum class HelperAnswer { OpenWithout, Print, Cancel }
 
-    /** The user's answer about the first of [askingHelpers]: opened without those parts, printed as it is, or neither. */
-    fun answerHelpers(answer: HelperAnswer) {
+    /**
+     * The user's answer about the first of [askingHelpers]: opened without those parts, printed as it is, or neither. While a
+     * print sheet is open it can't be printed: the question stays, and [refused] gets the reason.
+     */
+    fun answerHelpers(answer: HelperAnswer, refused: (String) -> Unit = {}) {
         val q = askingHelpers.removeFirstOrNull() ?: return
         when (answer) {
             HelperAnswer.OpenWithout -> startOpening { if (put(q.studio, q.nav, listOf(q.file), q.batch, withoutHelpers = listOf(q.file))) showPlate(q.nav) }
-            HelperAnswer.Print -> open(q.file.first, q.file.second, project = true)
+            HelperAnswer.Print -> open(q.file.first, q.file.second, project = true) { askingHelpers.add(0, q); refused(it) }
             HelperAnswer.Cancel -> Unit
         }
     }
@@ -422,7 +426,8 @@ fun OpenChoiceSheet(studio: Studio) {
 fun HelperPartsSheet() {
     val q = StudioSession.askingHelpers.firstOrNull()?.takeIf { StudioSession.asking == null && StudioSession.opening == null } ?: return
     val print = q.helpers.workInPrint; val open = q.helpers.canBeLeftOut
-    fun answer(a: StudioSession.HelperAnswer) = StudioSession.answerHelpers(a)
+    val ui = io.github.gccammelli.pandy.LocalPlatform.current
+    fun answer(a: StudioSession.HelperAnswer) = StudioSession.answerHelpers(a, ui::toast)
     Sheet({ answer(StudioSession.HelperAnswer.Cancel) }, "Studio can't use all of this project", confirm = if (print) "Print the whole project" else null,
         onConfirm = { answer(StudioSession.HelperAnswer.Print) }) {
         T("${q.file.first} has ${q.helpers}. " + when {

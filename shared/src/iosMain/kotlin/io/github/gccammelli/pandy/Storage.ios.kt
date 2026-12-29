@@ -31,7 +31,7 @@ actual fun printerStorage(c: LanConfig): PrinterStorage = IosFtpsStorage(c)
 /** Notes for Me › Settings › Export diagnostics: in memory, redacted on export. Never logs commands' arguments or the password. */
 private fun ftpLog(message: String) = AppLog.log("D", "PandyFtp", message)
 
-actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
+actual fun inflateRaw(data: ByteArray, size: Int, onStep: () -> Unit): ByteArray {
     require(size >= 0)
     if (size == 0) return ByteArray(0)
     val inputBytes = if (data.isEmpty()) ByteArray(1) else data
@@ -42,11 +42,22 @@ actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
                 val stream = alloc<platform.zlib.z_stream>()
                 stream.next_in = input.addressOf(0).reinterpret()
                 stream.avail_in = data.size.toUInt()
-                stream.next_out = out.addressOf(0).reinterpret()
-                stream.avail_out = size.toUInt()
                 check(platform.zlib.inflateInit2(stream.ptr, -15) == platform.zlib.Z_OK) { "Couldn't initialize zlib" }
                 try {
-                    check(platform.zlib.inflate(stream.ptr, platform.zlib.Z_FINISH) == platform.zlib.Z_STREAM_END && stream.avail_out == 0u) { "Couldn't inflate file" }
+                    // A piece at a time, so that it can be stopped. Once all is out, one more call may be needed to see that this was the end.
+                    var done = 0
+                    while (true) {
+                        onStep()
+                        val piece = minOf(size - done, 1 shl 20)
+                        stream.next_out = out.addressOf(minOf(done, size - 1)).reinterpret()
+                        stream.avail_out = piece.toUInt()
+                        val code = platform.zlib.inflate(stream.ptr, platform.zlib.Z_NO_FLUSH)
+                        val got = piece - stream.avail_out.toInt()
+                        done += got
+                        if (code == platform.zlib.Z_STREAM_END) break
+                        check(code == platform.zlib.Z_OK && got > 0) { "Couldn't inflate file" }
+                    }
+                    check(done == size) { "Couldn't inflate file" }
                 } finally { platform.zlib.inflateEnd(stream.ptr) }
             }
         }

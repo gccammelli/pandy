@@ -38,7 +38,10 @@ interface PlatformUi {
     fun pickImage(done: (ByteArray?) -> Unit)
     /** Saves a JPEG to the phone's photos; [done] gets null on success or the error. */
     fun saveImage(jpeg: ByteArray, name: String, done: (Throwable?) -> Unit)
-    /** Saves a downloaded file (Downloads on Android, the standard Files/share sheet on iOS). */
+    /**
+     * Saves a downloaded file (Downloads on Android, the standard Files/share sheet on iOS). [done] gets null once it is saved, the error,
+     * or a [kotlinx.coroutines.CancellationException] when the person left the system's save screen.
+     */
     fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit)
     /** Opens another app (Bambu Handy), or its store page when it isn't installed. */
     fun openApp(androidPackage: String, storeUrl: String)
@@ -102,7 +105,24 @@ expect fun VideoPlayer(url: String, muted: Boolean, modifier: androidx.compose.u
  * A file a web page handed over: an address to fetch (with the page's [cookies] for it), or the [bytes] themselves
  * when the page made the file in the browser (a blob).
  */
-class WebDownload(val url: String?, val name: String, val cookies: String?, val bytes: ByteArray? = null, val printSheet: Boolean = false)
+class WebDownload(val url: String?, val name: String, val cookies: String?, val bytes: ByteArray? = null, val printSheet: Boolean = false, val original: OriginalDownload? = null)
+
+/**
+ * The [file] a model on the print sheet came from, which the sheet can still save when it can't use the model: the model itself, or the
+ * ZIP it was in. A ZIP takes memory beside the model, so it is given up ([release]) as soon as that is needed or the model is read;
+ * saving fetches it again then.
+ */
+class OriginalDownload(file: WebDownload) {
+    var file = file
+        private set
+
+    /** Lets go of the bytes unless they are the [model]'s own or can't be fetched again. Whether that freed any. */
+    fun release(model: ByteArray?): Boolean {
+        if (file.bytes == null || file.bytes === model || file.url == null) return false
+        file = WebDownload(file.url, file.name, file.cookies)
+        return true
+    }
+}
 
 /**
  * A web page (MakerWorld). [onDownload] gets each file the page downloads, and each "open in Bambu Studio" link, instead

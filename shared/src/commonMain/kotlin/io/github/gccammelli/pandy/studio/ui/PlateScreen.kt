@@ -366,7 +366,7 @@ private fun PreviewPanel(studio: Studio, done: SliceState.Done) {
                 }
             }
             RoundIcon(Icons.Default.SaveAlt, "Save") {
-                done.run.sliced?.let { bytes -> ui.saveFile(name, "application/octet-stream", bytes) { e -> message = e?.message ?: "Saved to Downloads." } }
+                done.run.sliced?.let { bytes -> ui.saveFile(name, "application/octet-stream", bytes) { e -> if (e !is kotlinx.coroutines.CancellationException) message = e?.message ?: "Saved to Downloads." } }
             }
         }
         message?.let { Gap(6.dp); T(it, 13.sp, C.Sub) }

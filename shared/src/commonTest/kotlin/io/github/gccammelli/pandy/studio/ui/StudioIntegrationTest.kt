@@ -11,6 +11,8 @@ import io.github.gccammelli.pandy.Entity
 import io.github.gccammelli.pandy.FakeHomeAssistant
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.printers
+import io.github.gccammelli.pandy.WebDownload
+import io.github.gccammelli.pandy.ui.PRINT_SHEET_BUSY
 import io.github.gccammelli.pandy.ui.debugDownload
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.nozzleFlowLabel
@@ -111,6 +113,15 @@ class StudioIntegrationTest {
         Nav.tab = 2
         assertFalse(StudioSession.open("notes.pdf", byteArrayOf(1)))
         assertEquals(2, Nav.tab)
+    }
+
+    @Test fun aProjectFromAnotherAppNeverReplacesAnOpenPrintSheet() {
+        val said = mutableListOf<String>()
+        assertTrue(StudioSession.open("first.3mf", project3mf, refused = said::add)); assertTrue(said.isEmpty())
+        Nav.tab = 2
+        assertTrue(StudioSession.open("second.3mf", project3mf, refused = said::add))
+        assertEquals("first.3mf", debugDownload.value!!.name); assertEquals(0, Nav.tab) // the open sheet is shown
+        assertEquals(listOf("Finish or close the current print first"), said)
     }
 
     @Test fun sharedFilesWithoutAUsableNameAreNamedByTheirContent() {
@@ -238,6 +249,12 @@ class StudioIntegrationTest {
         assertFailsWith<IllegalArgumentException> { s.addFile("holes.3mf", helperProject("negative_part")) }
         assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.read("holes.3mf", helperProject("negative_part")), 1, replace = false, withoutHelpers = true) }
         assertFailsWith<IllegalArgumentException> { s.openProject(modifiers) }
+
+        // An open print sheet keeps its model, and the question stays for later.
+        val open = WebDownload(null, "other.3mf", null, ByteArray(1), printSheet = true); debugDownload.value = open; val told = mutableListOf<String>()
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Print, told::add)
+        assertSame(open, debugDownload.value); assertEquals(listOf(PRINT_SHEET_BUSY), told); assertEquals("holes.3mf", StudioSession.askingHelpers.single().file.first)
+        debugDownload.value = null
 
         // Print gets the file as it is.
         val holes = StudioSession.askingHelpers.single().file.second

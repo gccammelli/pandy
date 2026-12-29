@@ -220,7 +220,7 @@ fun Sheet(state: SheetState, onDismiss: () -> Unit, title: String? = null, cente
                 if (title != null && centeredTitle) T(title, 17.sp, weight = FontWeight.Medium, modifier = Modifier.align(Alignment.Center))
                 Icon(Icons.Default.Close, "Close", Modifier.align(Alignment.CenterEnd).size(28.dp).clickable(onClick = onDismiss), tint = C.Text)
             }
-            if (title != null && !centeredTitle) T(title, 18.sp, weight = FontWeight.Medium, modifier = Modifier.padding(bottom = 12.dp))
+            if (title != null && !centeredTitle) T(title, 18.sp, weight = FontWeight.Medium, modifier = Modifier.padding(bottom = 12.dp), maxLines = 3)
             content()
             if (confirm != null) { Gap(24.dp); AccentButton(confirm, enabled = confirmEnabled, onClick = onConfirm); Gap(20.dp) }
         }
