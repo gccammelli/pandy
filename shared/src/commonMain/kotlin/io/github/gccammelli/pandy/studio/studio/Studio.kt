@@ -140,7 +140,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         library = null; schema = null; engine = null; printer = null; process = null
         scene.bed = Bed() // the previous printer's bed must not stay if the new engine fails to load
         printers = emptyList(); processes = emptyList(); filamentChoices = emptyList()
-        overrides.clear(); filaments.clear(); fromSpools.clear(); chosenNozzles.clear(); tuned.clear(); notice = null; syncColors()
+        val changed = tuned.filterValues { it.changes.isNotEmpty() }.keys.sorted().mapNotNull { i -> filamentIn(i)?.let { tuned[i]?.preset ?: shortName(it) } }.distinct()
+        notice = if (changed.isEmpty()) null else "The changed filament settings (${changed.joinToString(", ")}) are not carried over to another slicer. " +
+            "Your saved presets stay with the slicer they were made for."
+        overrides.clear(); filaments.clear(); fromSpools.clear(); chosenNozzles.clear(); tuned.clear(); syncColors()
         scene.allObjects.forEach { it.filament = 0 }
         return load(preferred, preferRequested = true)
     }
@@ -561,6 +564,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         val base = filamentChoices.firstOrNull { it.name == p.base } ?: return
         val at = slot.coerceAtMost(filaments.size)
         if (filamentIn(at)?.name != base.name) setFilament(at, base, color ?: colorOf(base))
+        else if (tuned[at]?.preset == p.name) return // it is in use: picking it again must not undo what was changed since
         tuned[at] = Tuned(p.changes, p.name)
         invalidate()
     }
@@ -601,8 +605,9 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** [from]: the loaded spool it was picked from, which the print sheet then offers first. */
     fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset), from: SpoolSource? = null) {
         val at = slot.coerceAtMost(filaments.size)
-        // The same filament from a loaded spool keeps the settings the user gave it; picked from the list, it is the slicer's own.
-        if (from == null || filamentIn(at)?.name != preset.name) tuned.remove(at)
+        // The same filament keeps the changes made to it, so picking it again loses nothing. Picking it from the list
+        // while one of the user's presets is in use goes back to the slicer's own.
+        if (filamentIn(at)?.name != preset.name || from == null && tuned[at]?.preset != null) tuned.remove(at)
         if (at < filaments.size) filaments[at] = preset to color else filaments.add(preset to color)
         if (from != null) fromSpools[at] = FromSpool(from, shortName(preset), color) else fromSpools.remove(at)
         chosenNozzles.remove(at).takeIf { from == null }?.let { chosenNozzles[at] = it } // a spool brings its own nozzle

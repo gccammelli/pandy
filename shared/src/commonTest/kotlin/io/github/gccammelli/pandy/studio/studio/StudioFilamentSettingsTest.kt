@@ -178,7 +178,8 @@ class StudioFilamentSettingsTest {
         removeFilament(1)
         assertEquals(listOf(emptyMap(), mapOf<String, Setting>("nozzle_temperature" to many("260", "270"))), sent(), "they follow their filament")
         setColor(1, "#000000"); assertEquals(setOf("nozzle_temperature"), changedFilamentSettings(1))
-        setFilament(1, choice(abs)); assertEquals(emptyList(), sent(), "picked again, it is the slicer's own")
+        setFilament(1, choice(abs)); assertEquals(setOf("nozzle_temperature"), changedFilamentSettings(1), "picking the same filament again loses nothing")
+        setFilament(1, choice(pla)); setFilament(1, choice(abs)); assertEquals(emptyList(), sent(), "after another one, it is the slicer's own")
     }
 
     @Test fun checksThatReadTheFilamentSeeTheChangedValues() {
@@ -387,6 +388,27 @@ class StudioFilamentSettingsTest {
         setFilamentSetting(1, "nozzle_temperature", "260"); setFilamentSetting(2, "fan_min_speed", "70"); saveFilamentPreset(3, "Plain")
         choosePrinter(printers.flatMap { it.nozzles }.first { it.name == mini })
         assertTrue("(Bambu ABS, Bambu PLA Basic)" in notice!!, notice); assertEquals(emptyList(), sent()); assertNull(filamentPreset(3), "a preset without changes goes without a word")
+    }
+
+    /** Picking what is in use already, from the list or among the presets, keeps what was changed since. */
+    @Test fun pickingWhatIsInUseKeepsUnsavedChanges() = studio {
+        setFilamentSetting(0, "fan_min_speed", "70"); saveFilamentPreset(0, "Mine"); setFilamentSetting(0, "fan_min_speed", "80")
+        chooseFilamentPreset(0, filamentPresets().single()); assertEquals(listOf("80"), filamentShown(0, "fan_min_speed")); assertTrue(filamentUnsaved(0))
+        setFilament(0, choice(pla)); assertNull(filamentPreset(0)); assertEquals(emptyList(), sent(), "the slicer's own, chosen over the preset")
+    }
+
+    @Test fun anotherEngineSaysWhichChangesItDoesNotTake() = studio {
+        setFilamentSetting(0, "fan_min_speed", "70"); chooseEngine("orca")!!.join()
+        assertTrue("(Bambu PLA Basic)" in notice!!, notice); assertEquals(emptyList(), sent())
+        chooseEngine("bambu")!!.join(); assertNull(notice, "nothing was changed")
+        setFilamentSetting(0, "fan_min_speed", "70"); saveFilamentPreset(0, "Mine"); chooseEngine("orca")!!.join()
+        assertTrue("(Mine)" in notice!!, notice)
+    }
+
+    @Test fun everyNozzleTemperatureStopsAtWhatAPrintMaySet() {
+        val keys = listOf("filament_flush_temp", "filament_flush_temp_fast", "filament_pre_cooling_temperature", "filament_pre_cooling_temperature_nc", "filament_tower_interface_print_temp")
+        profiles["pandy/schema.json"] = """{${keys.joinToString { "\"$it\":{\"type\":\"coInts\",\"label\":\"T\",\"max\":1500}" }}}"""
+        studio { for (key in keys) assertEquals(Safety.MAX_NOZZLE.toDouble(), filamentOption(key)?.max, key) }
     }
 
     @Test fun savedPresetsAreReadOrLeftAlone() {
