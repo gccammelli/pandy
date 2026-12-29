@@ -72,7 +72,7 @@ private fun archivedModels(archive: ZipArchive, onStep: () -> Unit): List<Archiv
         val folder = folders.joinToString("/")
         // Names that differ only in what can't be seen get a number.
         val name = shown.next(folder + "/" + shownName).substringAfterLast('/')
-        ArchivedModel(archive, entry, folder, name, archive.size(entry))
+        ArchivedModel(archive, entry, folder, name, archive.size(entry)!!)
     }.sortedWith(compareBy<ArchivedModel> { it.folder.lowercase() }.thenBy { it.name.lowercase() })
 }
 

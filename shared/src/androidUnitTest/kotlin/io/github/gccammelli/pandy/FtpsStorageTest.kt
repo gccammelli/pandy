@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import javax.net.ssl.*
 import kotlin.concurrent.thread
 import kotlin.test.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -31,6 +32,9 @@ class FtpsStorageTest {
         val storRefusal: ((String) -> String?)? = null,
         val storCompletion: ((String) -> Int)? = null,
         val onMkd: ((String) -> String)? = null,
+        /** A port to name for the data connection instead of the peer's own, and what to do once it is named. */
+        val portOverride: Int? = null,
+        val onPasv: () -> Unit = {},
     ) : AutoCloseable {
         val commands = ConcurrentLinkedQueue<String>()
         val failures = ConcurrentLinkedQueue<Throwable>()
@@ -68,8 +72,8 @@ class FtpsStorageTest {
                                 "PBSZ", "PROT", "TYPE" -> reply("200 OK")
                                 "PASV" -> {
                                     data = listen()
-                                    val p = data.localPort
-                                    reply("227 Entering passive mode (127,0,0,1,${p / 256},${p % 256})")
+                                    val p = portOverride ?: data.localPort
+                                    reply("227 Entering passive mode (127,0,0,1,${p / 256},${p % 256})"); onPasv()
                                 }
                                 "REST" -> { offset = command.substringAfter(' ').toInt(); reply("350 Restart accepted") }
                                 "LIST", "RETR", "STOR" -> {
@@ -123,6 +127,43 @@ class FtpsStorageTest {
             closing = true; server.close(); worker.join(6000)
             check(!worker.isAlive) { "FTPS test peer did not stop" }
             failures.firstOrNull()?.let { throw AssertionError("FTPS test peer failed", it) }
+        }
+    }
+
+    /** A read can be given up between the printer's answer with the port and the connection to it: that one must not be waited for either. */
+    @Test fun aSocketOpenedAfterTheCutIsClosedToo() {
+        java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { peer ->
+            val before = java.net.Socket(InetAddress.getLoopbackAddress(), peer.localPort); val sockets = Sockets()
+            sockets.add(before); assertFalse(before.isClosed)
+            sockets.cut(); assertTrue(before.isClosed)
+            val late = java.net.Socket(); sockets.add(late); assertTrue(late.isClosed)
+            assertFailsWith<SocketException> { late.connect(java.net.InetSocketAddress(InetAddress.getLoopbackAddress(), peer.localPort), 10_000) }
+        }
+    }
+
+    @Test fun aReadGivenUpWhenThePrinterNamesThePortEndsAtOnce() = runBlocking<Unit> {
+        val opened = java.util.concurrent.atomic.AtomicInteger(); val named = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // The printer names a port where nothing answers: its queue is full, so the connection would wait for ten seconds.
+        val silent = java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress()); val queued = List(2) { runCatching { java.net.Socket().apply { connect(silent.localSocketAddress, 300) } } }
+        Peer(portOverride = silent.localPort, onPasv = { opened.incrementAndGet(); named.complete(Unit) }).use { peer ->
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { peer.storage().list("/") }
+            named.await(); kotlinx.coroutines.delay(300); val began = System.currentTimeMillis()
+            job.cancel(); job.join(); assertTrue(System.currentTimeMillis() - began < 3_000, "${System.currentTimeMillis() - began} ms"); assertEquals(1, opened.get())
+        }
+        queued.forEach { it.getOrNull()?.close() }; silent.close()
+    }
+
+    @Test fun aReadNobodyWaitsForIsCutOffAtOnce() = runBlocking<Unit> {
+        java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val accepted = kotlinx.coroutines.CompletableDeferred<java.net.Socket>()
+            thread(isDaemon = true) { runCatching { accepted.complete(silent.accept()) } }
+            val storage = FtpsStorage(LanConfig("127.0.0.1", "TEST-CUT", "test-access-code", "X1C"), { testTlsContext().socketFactory }, silent.localPort, handshakeMs = 20_000)
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) { storage.list("/") }
+            val peer = accepted.await(); val began = System.currentTimeMillis()
+            job.cancel(); job.join()
+            assertTrue(System.currentTimeMillis() - began < 5_000); assertTrue(job.isCancelled)
+            peer.soTimeout = 3000
+            assertTrue(runCatching { peer.getInputStream().let { while (it.read() >= 0) {} }; true }.getOrDefault(false))
         }
     }
 

@@ -15,8 +15,8 @@ enum class ZipObstacle { Password, Packing }
 abstract class ZipArchive {
     /** The entries' names, in the archive's order. */
     abstract val names: Set<String>
-    /** How many bytes entry [name], one of [names], says it has unpacked. [read] never returns more. */
-    abstract fun size(name: String): Long
+    /** How many bytes entry [name] has unpacked, which [read] never goes past; null when the archive has none. */
+    abstract fun size(name: String): Long?
     /** What keeps entry [name], one of [names], from being unpacked; null when nothing does. [read] throws for such an entry only. */
     abstract fun obstacle(name: String): ZipObstacle?
     /** Entry [name], unpacked; null when the archive has none. A damaged one throws. [onStep] is called all along; throwing from it stops that. */

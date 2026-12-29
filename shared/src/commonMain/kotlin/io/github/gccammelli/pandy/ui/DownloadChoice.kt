@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,12 +57,13 @@ private sealed interface Choice {
  * (false), the question comes back; true ends it, also when the person closed it meanwhile.
  * [save] gets the download, with its bytes when they are here already. Closing the sheet at any point stops and forgets it all.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownload) -> Unit, print: (WebDownload) -> Boolean) {
     var stage by remember(d) { mutableStateOf<Choice>(Choice.Ask) }
     var fetched by remember(d) { mutableStateOf(d.bytes) }
     var status by remember(d) { mutableStateOf("") }
-    val sheet = remember(d) { SheetOpen() }
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     fun saveIt() = save(fetched?.let { WebDownload(null, d.name, null, it) } ?: d)
 
     (stage as? Choice.Open)?.let { open ->
@@ -72,7 +76,7 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
                     is PrintableDownload.Several -> Choice.Pick(found.models)
                     is PrintableDownload.Model -> {
                         // Not once the sheet is on its way out: it is closed then, and this stops with it.
-                        snapshotFlow { sheet.now }.first { it }
+                        snapshotFlow { sheet.targetValue }.first { it != SheetValue.Hidden }
                         val taken = print(WebDownload(null, found.name, null, found.bytes, printSheet = true, original = OriginalDownload(WebDownload(d.url, d.name, d.cookies, bytes))))
                         if (taken) return@LaunchedEffect
                         Choice.Ask
@@ -87,7 +91,7 @@ internal fun DownloadChoice(d: WebDownload, close: () -> Unit, save: (WebDownloa
         }
     }
 
-    Sheet(close, if (stage is Choice.Pick) "Which model do you want to print?" else d.name, confirm = null, open = sheet) {
+    Sheet(sheet, close, if (stage is Choice.Pick) "Which model do you want to print?" else d.name, confirm = null) {
         when (val now = stage) {
             Choice.Ask -> {
                 T("Print it with Pandy, or save it to this phone?", 14.sp, C.Sub, lh = 19.sp)

@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -200,15 +201,16 @@ fun SpoolDot(color: Color, size: Dp = 18.dp, bordered: Boolean = true) =
 /** Whether the screen is locked while something with a card of its own goes on: a [Sheet] is a window above it all, and closes to let that be seen. */
 val LocalScreenLocked = compositionLocalOf { false }
 
-/** Tells whether a [Sheet] is open: no longer from the moment it starts to close (Back, a swipe), a little before it is gone. */
-class SheetOpen { internal var ask: () -> Boolean = { true }; val now get() = ask() }
-
 /** Handy's bottom sheet: centred title, close X top right, content, then an optional green button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, open: SheetOpen? = null, content: @Composable ColumnScope.() -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    open?.ask = { state.targetValue != androidx.compose.material3.SheetValue.Hidden }
+fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
+    Sheet(rememberModalBottomSheetState(skipPartiallyExpanded = true), onDismiss, title, centeredTitle, confirm, onConfirm, confirmEnabled, content)
+
+/** The same for who needs to know its [state]: after a swipe, Back or a tap beside it the sheet slides away first, and only then calls [onDismiss]. */
+@ExperimentalMaterial3Api
+@Composable
+fun Sheet(state: SheetState, onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val screenLocked = LocalScreenLocked.current
     LaunchedEffect(screenLocked) { if (screenLocked) onDismiss() }
     ModalBottomSheet(onDismiss, sheetState = state, containerColor = C.Card,

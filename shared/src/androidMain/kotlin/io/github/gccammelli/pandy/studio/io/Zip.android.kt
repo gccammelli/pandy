@@ -37,7 +37,7 @@ actual object Zip {
 
     private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
         override val names get() = listed.keys
-        override fun size(name: String) = listed.getValue(name).length
+        override fun size(name: String) = listed[name]?.length
         override fun obstacle(name: String) = listed.getValue(name).obstacle
         override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { entry -> Steps(onStep).run { reading { unpack(bytes, entry, this) } } }
     }
