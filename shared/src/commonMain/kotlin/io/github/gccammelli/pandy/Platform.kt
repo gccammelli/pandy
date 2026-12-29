@@ -38,7 +38,10 @@ interface PlatformUi {
     fun pickImage(done: (ByteArray?) -> Unit)
     /** Saves a JPEG to the phone's photos; [done] gets null on success or the error. */
     fun saveImage(jpeg: ByteArray, name: String, done: (Throwable?) -> Unit)
-    /** Saves a downloaded file (Downloads on Android, the standard Files/share sheet on iOS). */
+    /**
+     * Saves a downloaded file (Downloads on Android, the standard Files/share sheet on iOS). [done] gets null once it is saved, the error,
+     * or a [kotlinx.coroutines.CancellationException] when the person left the system's save screen.
+     */
     fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit)
     /** Opens another app (Bambu Handy), or its store page when it isn't installed. */
     fun openApp(androidPackage: String, storeUrl: String)

@@ -161,10 +161,12 @@ class ZipDamageTest {
         }
     }
 
-    @Test fun lookingForTheEndOfAFileThatIsntAnArchiveCanBeStopped() {
-        val long = "PK\u0003\u0004".encodeToByteArray() + ByteArray(1_000_000) { -1 }; var steps = 0
-        assertFailsWith<IllegalArgumentException> { Zip.open(long, { steps++ }) }
-        if (steps > 0) assertFailsWith<IllegalStateException> { Zip.open(long, { error("closed") }) } // Android's reader looks at the last 64 KB only
+    @Test fun lookingForTheEndOfAnArchiveFarFromTheEndOfTheFileCanBeStopped() {
+        fun steps(bytes: ByteArray): Int { var n = 0; assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.open(bytes, { n++ }).names.toList()); return n }
+        val long = file + ByteArray(1_000_000) { -1 }; val all = steps(long)
+        assertTrue(all > steps(file), "$all") // the search, or on Android going through the file instead, has steps of its own
+        for (at in 1..all) { var n = 0; assertFailsWith<IllegalStateException> { Zip.open(long, { if (++n == at) error("closed") }) }; assertEquals(at, n) }
+        assertFailsWith<IllegalArgumentException> { Zip.open("PK\u0003\u0004".encodeToByteArray() + ByteArray(1_000_000) { -1 }) } // not an archive at all
     }
 
     @Test fun aNumberThatIsTakenIsPassedOver() = UniqueNames {}.run {

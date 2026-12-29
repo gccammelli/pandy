@@ -408,7 +408,7 @@ fun SettingsScreen() {
                     )
                     val report = io.github.gccammelli.pandy.diagnosticsReport(info, io.github.gccammelli.pandy.AppLog.snapshot())
                     pl.saveFile("pandy-diagnostics.txt", "text/plain", report.encodeToByteArray()) { error ->
-                        pl.toast(error?.message ?: "Diagnostics saved")
+                        if (error !is kotlinx.coroutines.CancellationException) pl.toast(error?.message ?: "Diagnostics saved")
                     }
                 }
                 NavRow("Report a problem") { pl.openUrl("$REPO_URL/issues/new?template=bug.yml") }

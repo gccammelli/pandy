@@ -53,7 +53,8 @@ class ScreenTest {
         override fun setDarkBars(dark: Boolean) = Unit
         override fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit) {
             savedFiles += Triple(name,mime,bytes)
-            if (!saveCancelled) done(saveFileError)
+            val end={ done(if (saveCancelled) kotlinx.coroutines.CancellationException("Not saved") else saveFileError) }
+            if (saveHeld) endSave=end else end()
         }
         override fun openApp(androidPackage: String, storeUrl: String) = Unit
         override fun landscape(on: Boolean) = Unit
@@ -71,8 +72,11 @@ class ScreenTest {
     private val savedFiles = java.util.concurrent.CopyOnWriteArrayList<Triple<String,String,ByteArray>>()
     private var saveImageError: Throwable?=null
     private var saveFileError: Throwable?=null
-    /** As when the person leaves the system's save screen: nobody hears of it. */
+    /** As when the person leaves the system's save screen. */
     private var saveCancelled=false
+    /** As on a phone that is still writing: the save ends with [endSave]. */
+    private var saveHeld=false
+    private var endSave: (() -> Unit)?=null
     private var commandFailure: String?=null
     private var filesFailure: String?=null
     private var filesFailureWithoutMessage=false
@@ -1057,6 +1061,8 @@ class ScreenTest {
     }
     private fun waitForText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isNotEmpty() }
     private fun noText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isEmpty() }
+    /** Until the 3D preview shows the model or the plate's picture: it says "Loading…" first, and "3D preview unavailable" when there is neither. */
+    private fun waitForPreview() = compose.waitUntil(5000) { compose.waitForIdle(); listOf("Loading…","3D preview unavailable").all { compose.onAllNodesWithText(it).fetchSemanticsNodes().isEmpty() } }
     private fun saved(): Triple<String,String,ByteArray> { compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }; return savedFiles.single() }
     private val choice="Print it with Pandy, or save it to this phone?"
     private val twoModels get() = zipStored(listOf("Box/Parts/lid.stl" to stlBytes(), "Box/box.stl" to stlBytes(), "__MACOSX/Parts/._lid.stl" to byteArrayOf(1), "read me.txt" to byteArrayOf(1)))
@@ -1302,6 +1308,26 @@ class ScreenTest {
             org.junit.Assert.assertTrue(savedFiles.all { it.third.contentEquals(zip) }); assertEquals(1,fetched())
         }
     }
+
+    @Test fun saveStaysOffUntilThePhoneHasSavedTheFile() = cults3dDownload("part.stl",{ hollowStl }) { _,again ->
+        compose.onNodeWithText("Print").performClick(); waitForText("has no model in it"); saveHeld=true
+        fun save(times: Int) {
+            compose.onNodeWithText("Save").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.size==times }
+            compose.onNodeWithText("Saving…").assertIsNotEnabled().performClick(); compose.waitForIdle(); assertEquals(times,savedFiles.size)
+        }
+        fun end() { compose.runOnIdle { endSave!!() }; compose.waitForIdle() }
+        saveCancelled=true; save(1); messages.clear(); end(); compose.onNodeWithText("Save").assertIsEnabled(); org.junit.Assert.assertTrue(messages.isEmpty()) // left the save screen
+        saveCancelled=false; saveFileError=java.io.IOException("Disk full"); save(2); end(); compose.onNodeWithText("Save").assertIsEnabled(); org.junit.Assert.assertTrue("Disk full" in messages)
+        saveFileError=null; save(3); val unheard=endSave!!
+        // Even if the phone never says how it ended, only this sheet's button stays off.
+        compose.onNodeWithContentDescription("Back").performClick(); again(); compose.onNodeWithText("Print").performClick(); waitForText("has no model in it")
+        save(4); compose.runOnIdle { unheard() }; compose.onNodeWithText("Saving…").assertIsNotEnabled(); org.junit.Assert.assertNotNull(debugDownload.value) // an older save ends nothing here
+        end(); org.junit.Assert.assertNull(debugDownload.value)
+    }
+
+    @Test fun a3mfWithItsModelInAnotherFolderGoesToThePrintSheet() = printsStraightAway("pack.zip",zipStored(listOf("project.3mf" to movedThreeMf)),"project.3mf")
+    private val movedThreeMf get() = zipStored(io.github.gccammelli.pandy.studio.io.Zip.open(stlTo3mf(stlBytes())).let { a -> a.names.map { it.replace("3D/3dmodel","Models/main") to
+        a.read(it)!!.let { bytes -> if (it=="_rels/.rels") bytes.decodeToString().replace("3D/3dmodel.model","Models/main.model").encodeToByteArray() else bytes } } })
 
     /** The model gets ready after the X was pressed, but before the closed question has left the screen. */
     @Test fun closingTheQuestionJustAsTheModelGetsReadyOpensNothing() {
@@ -2448,7 +2474,7 @@ class ScreenTest {
         compose.onNodeWithText("Ready",substring=false).assertExists()
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("3D preview unavailable").assertDoesNotExist()
+        waitForPreview()
         compose.onAllNodes(isToggleable()).onFirst().performClick()
         compose.onNodeWithText("3D preview unavailable").assertExists()
         compose.onNodeWithText("Confirm").performClick()
@@ -2463,7 +2489,7 @@ class ScreenTest {
         compose.onAllNodesWithText("⌄").assertCountEquals(0)
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("3D preview unavailable").fetchSemanticsNodes().isEmpty() }
+        waitForPreview()
         compose.onNodeWithText("Show the plate").assertExists()
         // Nothing to customise on a plain model: the reason is shown instead of a Customize colors row.
         compose.onNodeWithText("Customize colors").assertDoesNotExist()
@@ -3114,6 +3140,7 @@ class ScreenTest {
         compose.onNodeWithText("◎ 2g").assertExists()
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
+        noText("Loading…") // there is no model in it to show
         compose.onNodeWithText("Model colors").assertExists()
         compose.onRoot().performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width*.4f,height*.4f),androidx.compose.ui.geometry.Offset(width*.6f,height*.5f),300) }
         compose.onNodeWithContentDescription("Back").performClick()
@@ -4258,7 +4285,7 @@ class ScreenTest {
             assertEquals(listOf("session=test-cookie"),cookies.toList())
             compose.onNodeWithText("Next").performClick()
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
-            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("3D preview unavailable").fetchSemanticsNodes().isEmpty() }
+            waitForPreview()
             fun frame(): IntArray = compose.runOnIdle {
                 val view=compose.activity.window.decorView
                 val bitmap=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)

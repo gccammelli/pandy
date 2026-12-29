@@ -139,6 +139,7 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     val web = remember { WebState() }
     var printDownload by debugDownload
     var fileDownload by remember { mutableStateOf<WebDownload?>(null) }
+    var saving by remember { mutableStateOf<WebDownload?>(null) } // the print sheet's, given to the phone, which hasn't said yet that it is saved
     var choice by remember { mutableStateOf<WebDownload?>(null) } // print or save?
     var sheetBack by remember { mutableStateOf<(() -> Unit)?>(null) }
     val platform = LocalPlatform.current
@@ -157,7 +158,8 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
                 if (printDownload == null) choice = d else platform.toast(PRINT_SHEET_BUSY)
             } else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
-        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null) fileDownload = it }, saving = fileDownload != null) { sheetBack = it } }
+        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null && saving !== it) fileDownload = it },
+            saving = fileDownload != null || saving != null && saving === d.original?.file) { sheetBack = it } }
     }
     choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
         // Closed in the moment the model got ready: nothing opens any more.
@@ -167,14 +169,17 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
         LaunchedEffect(d) {
             try {
                 val bytes = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
+                if (printDownload?.original?.file === d) saving = d
                 platform.saveFile(d.name, downloadMime(d.name), bytes) { e ->
+                    if (saving === d) saving = null
                     // Asked for on the print sheet: that stays until the file is saved, to try again after a failure or a cancel.
                     if (e == null && printDownload?.original?.file === d) printDownload = null
-                    platform.toast(e?.message ?: "Saved ${d.name}")
+                    if (e !is CancellationException) platform.toast(e?.message ?: "Saved ${d.name}")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (saving === d) saving = null
                 platform.toast(if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) io.github.gccammelli.pandy.OUT_OF_MEMORY else e.message ?: "Couldn't download ${d.name}")
             } finally {
                 if (fileDownload === d) fileDownload = null
@@ -496,7 +501,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             val original = d.original?.file
             if (original != null && save != null) {
                 Gap(20.dp)
-                AccentButton(if (saving) "Downloading…" else if (original.bytes === d.bytes) "Save" else "Save the whole file", enabled = !saving) { save(original) }
+                AccentButton(if (saving) (if (original.bytes == null) "Downloading…" else "Saving…") else if (original.bytes === d.bytes) "Save" else "Save the whole file", enabled = !saving) { save(original) }
             }
         }
         return
