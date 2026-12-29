@@ -612,8 +612,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         (toolsUsed().size > 1 || option("timelapse_type") == "1" || option("enable_wrapping_detection") == "1")
 
     /**
-     * 1-based filaments the plate prints with: each object's, and those that supports or OrcaSlicer's "Filament for
-     * features" name for themselves (0 = the object's).
+     * 1-based filaments the plate prints with: each object's, and those that supports or the "Filament for
+     * features" settings name for themselves (0 = the object's).
      */
     private fun toolsUsed(): Set<Int> {
         val used = scene.objects.map { it.filament + 1 }.toMutableSet()
@@ -857,10 +857,11 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
         /** OrcaSlicer's "Filament for features" settings: the filament each one is printed with, 0 for the object's. */
         private val FEATURE_FILAMENTS = listOf("outer_wall_filament_id", "inner_wall_filament_id", "sparse_infill_filament_id",
-            "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id", "wipe_tower_filament")
+            "internal_solid_filament_id", "top_surface_filament_id", "bottom_surface_filament_id", "wipe_tower_filament",
+            "wall_filament", "sparse_infill_filament", "solid_infill_filament") // the last three are Bambu Studio's names
         private val SUPPORT_FILAMENTS = listOf("support_filament", "support_interface_filament")
         /** Every setting whose value is a filament's number, Bambu Studio's own ones included. */
-        private val FILAMENT_NUMBERS = FEATURE_FILAMENTS + SUPPORT_FILAMENTS + listOf("wall_filament", "sparse_infill_filament", "solid_infill_filament")
+        private val FILAMENT_NUMBERS = FEATURE_FILAMENTS + SUPPORT_FILAMENTS
 
         /** Bambu Studio's CLI logs its steps; these map to the progress shown while slicing. */
         private val STEPS = listOf(

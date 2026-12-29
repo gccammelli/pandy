@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalSpool
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
@@ -334,7 +335,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
                         val s = match?.second
                         val slot = a?.slotForTrayId(t)
                         SpoolDot(Color(s?.color ?: 0xFFDDDDDD))
-                        Spacer(Modifier.width(8.dp)); T(if (a?.model == "AMS 3H") "Tool ${slot?.plus(1)} ${s?.type.orEmpty()}" else if (a?.isSingleSlot() == true) "HT ${s?.type.orEmpty()}" else "${a?.let { 'A' + it.index - 1 }}${slot?.plus(1) ?: ""} ${s?.type.orEmpty()}", 13.sp)
+                        Spacer(Modifier.width(8.dp)); T(if (a?.model == "AMS 3H") "Tool ${slot?.plus(1)} ${s?.type.orEmpty()}" else if (a?.isSingleSlot() == true) "HT ${s?.type.orEmpty()}" else "${if (a != null && slot != null) a.slotLabel(slot) else ""} ${s?.type.orEmpty()}", 13.sp)
                     }
                 }
             }

@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.externalTitle
 import androidx.compose.foundation.Canvas
@@ -276,7 +277,7 @@ fun FilamentScreen(p: Printer) {
                     Gap(12.dp)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         trays.forEachIndexed { i, s ->
-                            Box(Modifier.weight(1f).clickable(enabled = s != null) { open = s }) { SlotTile(s, "${'A' + a.index - 1}${i + 1}", Modifier.fillMaxWidth()) }
+                            Box(Modifier.weight(1f).clickable(enabled = s != null) { open = s }) { SlotTile(s, a.slotLabel(i), Modifier.fillMaxWidth()) }
                         }
                     }
                     Gap(10.dp)

@@ -50,7 +50,7 @@ class PrintersFromTest {
         assertFalse(first.ids.values.any { it == "sensor.unkeyed" || it == "sensor.disabled" || it == "sensor.foreign" })
         assertEquals(listOf("a0", "a1", "ht", "ht2", "ht3", "lite"), first.ams.map { it.haId })
         assertEquals(mapOf(1 to "sensor.tray1", 3 to "sensor.tray_n"), first.ams[0].trays) // a tray without a number is ignored
-        assertEquals(listOf(0, 1, 128, 129, 129, 2), first.ams.map { it.protocolId }) // units without an id take the next free one of their kind
+        assertEquals(listOf(0, 1, 128, 130, 129, 2), first.ams.map { it.protocolId }) // units without an id take the next free one of their kind, never one another unit has
         assertEquals(listOf("sensor.external"), first.external); assertEquals("ext", first.externalDevice)
         val second = printers.last()
         assertEquals("SERIAL2", second.name); assertEquals("", second.model); assertNull(second.firmware)
@@ -68,6 +68,17 @@ class PrintersFromTest {
         assertEquals(listOf(128, 0, 4), trays("ht" to "AMS HT", "a" to "AMS", "b" to "AMS 2 Pro"))
         assertEquals(listOf(0, 128, 4, 129), trays("a" to "AMS", "ht" to "AMS HT", "b" to "AMS", "ht2" to "AMS HT"))
         assertEquals(listOf(0, 4), trays("a" to "AMS", "b" to "AMS"))
+    }
+
+    /** The letters shown for trays are the print sheet's: by the unit's number, not its place in Home Assistant's list. */
+    @Test fun unitLettersFollowTheirNumbersAndTwoHtsNeverShareOne() {
+        val models = listOf("h" to "AMS HT", "a" to "AMS", "b" to "AMS", "i" to "AMS HT")
+        val devices = array("[" + (listOf("""{"id":"p","name":"P","model":"X1C","identifiers":[["bambu_lab","S"]]}""") +
+            models.map { (id, model) -> """{"id":"$id","via_device_id":"p","model":"$model","identifiers":[["bambu_lab","${if (id == "i") "S_AMS_128" else "0060$id"}"]]}""" }).joinToString(",") + "]")
+        val ams = printersFrom(devices, array("[" + models.joinToString(",") { (id, _) -> entity("sensor.$id", id, "tray", "S_${id}_tray_1") } + "]")).single().ams
+        assertEquals(listOf("HT B", "A1", "B1", "HT A"), ams.map { it.slotLabel(0) })
+        assertEquals(listOf(129, 0, 4, 128), ams.map { it.trayId(0) })
+        assertEquals("AMS A", ams[1].displayName())
     }
 
     /** Older integrations name the trays only by entity id; another device of the printer isn't an AMS. */
