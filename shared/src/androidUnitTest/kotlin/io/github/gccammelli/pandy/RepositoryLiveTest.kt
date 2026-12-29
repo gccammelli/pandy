@@ -154,6 +154,7 @@ class RepositoryLiveTest {
         val demo=FakeHomeAssistant()
         init(demo)
         val config=LanConfig("192.0.2.1","COMBINED-TEST","test-code","P1S","Workshop")
+        val onPrinter=slicedFile(gcode="G28\nM104 S400\n")
         val direct=DirectPrinter(config,true,{ object : LanLink {
             override suspend fun run(onConnected: ()->Unit,onMessage: (String)->Unit) {
                 onConnected(); onMessage("""{"print":{"command":"push_status","gcode_state":"IDLE"}}""")
@@ -161,6 +162,10 @@ class RepositoryLiveTest {
             }
             override fun publish(payload: String)=Unit
             override fun close()=Unit
+        } },{ object : PrinterStorage {
+            override suspend fun list(dir: String)=if(dir=="/cache") listOf(FileEntry("a.3mf",onPrinter.size.toLong(),"",false)) else emptyList()
+            override suspend fun read(path: String,offset: Long,length: Int)=onPrinter.copyOfRange(offset.toInt(),offset.toInt()+length)
+            override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit)=error("unused")
         } })
         try {
             Repo.connectPrinter(config) { direct }
@@ -176,12 +181,17 @@ class RepositoryLiveTest {
                 assertNotNull(Repo.slicer)
                 val live=withContext(Dispatchers.Default) { withTimeout(5000) { Repo.state.first { it.live && !it.printers.isNullOrEmpty() } } }
                 assertEquals(config.serial,live.printers!!.single().serial)
+                // The printer's own file is the one it would print; nothing is known here about another printer's.
+                val file=CachedFile("a.3mf","COMBINED-TEST/prints/cache/a.3mf",onPrinter.size.toLong(),"",null)
+                assertIs<PrintFileCheck.Problems>(Repo.checkPrint(config.serial,file,1))
+                assertEquals(PrintFileCheck.Unknown,Repo.checkPrint("OTHER",file.copy(size=20_000_000),1)) // too large to fetch from Home Assistant
                 Repo.removeDirectPrinter()
                 assertFalse(Repo.connected); assertNull(Repo.lan); assertTrue(Repo.extras is HaHttp)
                 assertEquals(peer.url,Repo.haUrl); assertNotNull(Repo.slicer)
                 Repo.removeHa()
                 assertNull(Repo.haUrl); assertNull(Repo.ha); assertNull(Repo.extras); assertNull(Repo.slicer)
                 assertFalse(Repo.state.value.on)
+                assertEquals(PrintFileCheck.Unknown,Repo.checkPrint(config.serial,file,1))
             }
         } finally { Repo.logout(); Dispatchers.resetMain() }
     }
