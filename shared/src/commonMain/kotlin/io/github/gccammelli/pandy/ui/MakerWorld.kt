@@ -349,8 +349,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         requireReady(Repo.state.value.printer())
     }
 
-    /** [accepted]: the spools of another material the user agreed to print from. */
-    fun beginPrint(accepted: List<MaterialMismatch>) {
+    /** [accepted]: the spools of another material the user agreed to print from. [onSheet]: the tray shown for each of the project's filaments. */
+    fun beginPrint(accepted: List<MaterialMismatch>, onSheet: List<Int>) {
         if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
         if (p.model == "H3C") return err(H3C_PRINT_BLOCK)
         val bytes = data ?: return
@@ -420,7 +420,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val valid = livePrinter.loadedTrayIds()
                     // A plain model prints in the spool the user picked; a project's filaments are matched to the loaded ones.
                     val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
-                        (if (selectedPresets) manualMapping[filamentKey(filament["type"].orEmpty(), filament["color"].orEmpty())]
+                        // Picked under the project's name for the filament, which the slicer can change ("PLA-S" for "PLA").
+                        val (type, colour) = projectNow.filaments.getOrNull(ids[i] - 1) ?: (filament["type"].orEmpty() to filament["color"].orEmpty())
+                        (if (selectedPresets) manualMapping[filamentKey(type, colour)]
                             ?.takeIf { slot -> slot in valid || slot in p.loadedTrayIds() }?.let(::kept) // never another one than the user picked
                             else null) ?: matched(i)
                     }
@@ -432,6 +434,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                         !(sameMaterial(planned, m.loaded) && slicedAs(planned, m.slicedFor)) &&
                             accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) && slicedAs(it.slicedFor, m.slicedFor) }
                     }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Load ${it.slicedFor}, or open the model in Pandy Studio, choose the ${it.loaded} there and slice it again.") }
+                    // The slicer can name a filament otherwise than the project, which matches another tray than the sheet showed: never print from that unseen.
+                    if (plainSpool == null) chosen.forEachIndexed { i, tray ->
+                        val type = sliced.filaments[i]["type"]
+                        val seen = onSheet.getOrNull(ids[i] - 1) ?: throw ApiException("The slicer used a filament the project doesn't name ($type); refusing to print")
+                        if (seen != tray) throw ApiException("The plate was sliced for $type, which matches ${chipLabel(livePrinter, tray)}, not ${chipLabel(p, seen)} as shown. " +
+                            "Under Match my filament, tap the filament, choose the spool to print from and try again.")
+                    }
                     if (chosen.isEmpty()) null else List(ids.maxOrNull() ?: 0) { slot ->
                         ids.indexOf(slot + 1).let { i -> if (i < 0) -1 else chosen[i] }
                     }
@@ -553,7 +562,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 if (Repo.demo) {
                     Repo.act(err) { startPrint(p, "cache/$name.gcode.3mf", plate, null, timelapse, leveling, flow, buildPlateCode(buildPlate)) }
                     close(); Nav.stack.clear(); Nav.tab = 1
-                } else if (!phone && slicer == null) err("Set up Pandy Slicer in Me › Settings first") else beginPrint(mismatches)
+                } else if (!phone && slicer == null) err("Set up Pandy Slicer in Me › Settings first") else beginPrint(mismatches, trays)
             }) { T(if (mismatches.isNotEmpty()) "Print anyway" else "Start", color = if (mismatches.isNotEmpty()) C.Red else C.Accent, weight = FontWeight.Medium) }
         },
         dismissButton = { TextButton(onClick = { confirmPrint = false }) { T("Cancel", color = C.Sub) } },

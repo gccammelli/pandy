@@ -816,7 +816,7 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model","lan_name","lan_printers") // a started print saves the printer
         val before = keys.associateWith { store.settings.getString(it) }
@@ -827,6 +827,7 @@ class ScreenTest {
             val id = printer.info.ids.getValue(role)
             values[id] = Entity(id,state,JsonObject(emptyMap()))
         }
+        swapped?.let { values[it.id] = it }
         Repo.state.value = st.copy(printers=listOf(Printer((if(keepAms) printer.info else printer.info.copy(ams=emptyList())).let { if(noSpools) it.copy(external=emptyList()) else it },values)))
         val uploads = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val http = io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { request ->
@@ -1437,6 +1438,46 @@ class ScreenTest {
 
     @Test fun aSupportFilamentIsNotTakenForAnotherMaterial() = org.junit.Assert.assertTrue(printsWhenSlicedAs { "$it-S" })
 
+    /**
+     * A project that calls its support filament "PLA" comes back as "PLA-S", with plain PLA and a support spool (named [support]) loaded.
+     * Prints from what the sheet matched, or with [pick] from that tray, picked by hand; returns the tray of the print, null when it was refused.
+     */
+    private fun printsSupport(support: String, pick: ((Int, Int) -> Int)? = null): Int? {
+        val plain = printer.loadedSpools().first { it.second.type == "PLA" && isAmsTrayId(it.first) }
+        val other = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val tray = Entity(other.second.entityId,support,json.parseToJsonElement("""{"name":"Support","type":"$support","color":"#000000FF","empty":"false","filament_id":"GFS02"}""") as JsonObject)
+        val before = Repo.filamentPreset(printer.serial)
+        val colour = colorHex(plain.second.color)
+        val picked = pick?.invoke(plain.first,other.first)
+        if (picked != null) Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA",colour) to picked))
+        try {
+            val asks = picked == other.first
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA-S","color":"$colour"}]""",keepAms=true,swapped=tray,question=if (asks) "Print $support with PLA settings?" else "Start print?",
+                model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["PLA"],"filament_colour":["$colour"]}""".toByteArray())),
+                beforePrint={ if (picked != null) { compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() } })
+            liveStatus("idle",swapped=tray)
+            compose.onNodeWithText(if (asks) "Print anyway" else "Start",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); messages.isNotEmpty() || closed.get() }
+            assertEquals(if (closed.get()) 1 else 0,startedPrints())
+            if (!closed.get()) org.junit.Assert.assertTrue(messages.toString(),messages.any { it.contains("sliced for PLA-S, which matches") && it.contains("as shown") })
+            return commands.firstOrNull { it.first.endsWith("/print_project_file") }?.let { json.parseToJsonElement(it.second).jsonObject.s("ams_mapping")!!.toInt() }
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    // "Sup.PLA" through Home Assistant, "PLA-S" on the direct connection.
+    @Test fun aSupportSpoolIsNotPrintedFromWhenPlainPlaWasShown() = assertEquals(null,printsSupport("Sup.PLA"))
+    @Test fun aSupportSpoolOnTheDirectConnectionIsNotPrintedFromWhenPlainPlaWasShown() = assertEquals(null,printsSupport("PLA-S"))
+
+    @Test fun aSupportSpoolPickedByHandIsPrintedFrom() {
+        var support = -1
+        assertEquals(printsSupport("Sup.PLA") { _,other -> other.also { support = it } },support)
+    }
+
+    @Test fun plainPlaPickedByHandForASupportFilamentIsPrintedFrom() {
+        var plain = -1
+        assertEquals(printsSupport("PLA-S") { own,_ -> own.also { plain = it } },plain)
+    }
+
     @Test fun aPlainModelWhoseSlicerSaysNothingAboutTheFilamentAsksBeforePrinting() {
         val (_,closed) = prepareRealPrint(null,keepAms=true,model=stlBytes())
         compose.onNodeWithText("Start",substring=false).performClick()
@@ -1534,7 +1575,8 @@ class ScreenTest {
     }
 
     @Test fun amsPrintUsesSparseSlicerFilamentIdsWithoutAssigningUnusedSlots() {
-        val (_,closed)=prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"},{"id":"3","type":"PETG","color":"#00AE42"}]""",keepAms=true)
+        val (_,closed)=prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"},{"id":"3","type":"PETG","color":"#00AE42"}]""",keepAms=true,
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["PLA","PETG","PETG"],"filament_colour":["#FFFFFF","#000000","#00AE42"]}""".toByteArray())))
         compose.onNodeWithText("Start",substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
         val body=json.parseToJsonElement(commands.first { it.first.endsWith("/print_project_file") }.second).jsonObject
