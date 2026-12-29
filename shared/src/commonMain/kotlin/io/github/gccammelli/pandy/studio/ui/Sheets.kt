@@ -168,7 +168,7 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -
             if (p != null && loaded.isNotEmpty()) {
                 item { T("Loaded on ${p.name}", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 4.dp, bottom = 2.dp)) }
                 items(loaded) { f ->
-                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }
+                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (current == null && f.source.nozzle == null) studio.chooseNozzle(slot, nozzle); onDismiss() } // a spool brings its own nozzle
                 }
                 item { T("All filaments", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
             } else if (p != null && query.isBlank()) spoolsHint(studio, p)?.let { hint ->

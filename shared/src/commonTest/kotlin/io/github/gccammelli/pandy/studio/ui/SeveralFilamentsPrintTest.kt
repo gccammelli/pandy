@@ -65,6 +65,13 @@ class SeveralFilamentsPrintTest {
         assertEquals(listOf(0, 0), studioMapping(plate, p, mapOf(0 to p.pick(0))))
     }
 
+    @Test fun aChoiceThatFreesASpoolGivesItToTheFilamentLeftWithout() {
+        val p = printer(Unit(0, listOf(red, petg)))
+        val plate = print(f(1, red), f(2, red))
+        assertEquals(listOf(0, -1), studioTrays(plate, p))
+        assertEquals(listOf(1, 0), studioTrays(plate, p, mapOf(0 to p.pick(1))))
+    }
+
     @Test fun anExternalSpoolIsNotForAPlateThatChangesFilaments() {
         val p = printer(Unit(0, listOf(red)), ext = blue)
         val plate = print(f(1, red), f(2, blue))

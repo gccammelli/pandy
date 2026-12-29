@@ -72,7 +72,9 @@ slicer** again.
   out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It
   gets wider with more filaments and thinner layers and isn't shown on the plate; if an object stands in its way, or
   it doesn't fit, the slice stops and says so.
-  * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto (the slicer decides).
+  * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto. With Auto, a filament
+    goes to the nozzle its spool's AMS feeds, one without that goes with the first filament whose nozzle is known, and
+    when none is known the slicer decides.
   * Bambu Studio's command line doesn't refuse filaments whose temperatures don't go together, such as PLA with ABS, so
     Studio does. OrcaSlicer refuses them itself, PLA with PETG HF too.
   * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
