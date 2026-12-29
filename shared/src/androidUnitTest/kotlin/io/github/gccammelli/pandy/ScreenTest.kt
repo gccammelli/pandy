@@ -805,7 +805,7 @@ class ScreenTest {
                     written+=name
                     zip.putNextEntry(java.util.zip.ZipEntry(name)); zip.write(overrides[name] ?: text.toByteArray()); zip.closeEntry()
                 }
-                put("Metadata/slice_info.config", """<config><plate><metadata key="index" value="1"/><metadata key="prediction" value="3900"/><metadata key="weight" value="12.5"/><object identify_id="1"/></plate><plate><metadata key="index" value="2"/><metadata key="prediction" value="120"/><metadata key="weight" value="2"/><object identify_id="2"/><object identify_id="3"/></plate></config>""")
+                put("Metadata/slice_info.config", """<config><plate><metadata key="index" value="1"/><metadata key="prediction" value="3900"/><metadata key="weight" value="12.5"/><object identify_id="1"/><filament id="1" type="PLA" color="#FFFFFF"/></plate><plate><metadata key="index" value="2"/><metadata key="prediction" value="120"/><metadata key="weight" value="2"/><object identify_id="2"/><object identify_id="3"/></plate></config>""")
                 put("Metadata/project_settings.config", """{"printer_model":"Bambu Lab X1 Carbon","filament_type":["PLA","PETG"],"filament_colour":["#FFFFFF","#00AE42"]}""")
                 put("Metadata/model_settings.config", """<config><plate><metadata key="plater_id" value="1"/><metadata key="plater_name" value="Body"/></plate><plate><metadata key="plater_id" value="2"/></plate></config>""")
                 put("3D/3dmodel.model", """<model><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2" p1="1"/></triangles></mesh></object></resources><build><item objectid="1"/></build></model>""")
@@ -816,9 +816,9 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
-        val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model")
+        val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model","lan_name","lan_printers") // a started print saves the printer
         val before = keys.associateWith { store.settings.getString(it) }
         restorePrintSettings = { before.forEach { (k,v) -> store.settings.putString(k,v) } }
         store.settings.putString("demo","false"); store.settings.putString("mode","ha"); store.settings.putString("lan_serial",null)
@@ -827,6 +827,7 @@ class ScreenTest {
             val id = printer.info.ids.getValue(role)
             values[id] = Entity(id,state,JsonObject(emptyMap()))
         }
+        swapped?.let { values[it.id] = it }
         Repo.state.value = st.copy(printers=listOf(Printer((if(keepAms) printer.info else printer.info.copy(ams=emptyList())).let { if(noSpools) it.copy(external=emptyList()) else it },values)))
         val uploads = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val http = io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { request ->
@@ -866,7 +867,8 @@ class ScreenTest {
         compose.onNodeWithText("Printer access code").performScrollTo().performTextInput("12345678")
         beforePrint()
         compose.onNodeWithText("Print current plate",substring=false).performClick()
-        compose.onNodeWithText("Start print?").assertExists()
+        compose.onNodeWithText(question).assertExists()
+        liveStatus("idle",loaded=!noSpools,ams=keepAms) // what the printer says when it is read again before the start
         return uploads to closed
     }
 
@@ -892,7 +894,7 @@ class ScreenTest {
     @Test fun aPrintSendsTheChosenAdvancedSettingsToTheSlicer() {
         val headers = mutableListOf<String>()
         val (uploads, closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"},{"id":"2","type":"PETG","color":"#00AE42"}]""",
-            settingsHeaders = headers, beforePrint = {
+            keepAms = true, settingsHeaders = headers, beforePrint = {
                 compose.onNodeWithText("Advanced slicer settings").performScrollTo().performClick()
                 compose.waitUntil(5000) { compose.onAllNodesWithText("Generate support").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Generate support").performClick()
@@ -913,6 +915,7 @@ class ScreenTest {
             compose.onNodeWithText("Load a filament in the printer to choose it here.").performScrollTo().assertExists()
             compose.onNodeWithText("This model has no filament of its own",substring=true).assertDoesNotExist()
         })
+        compose.onNodeWithText("No loaded filament is known, so this model is sliced for PLA",substring=true).assertExists()
     }
 
     @Test fun longPressingMakerWorldOffersThingiverseAndPrintables() {
@@ -1097,11 +1100,11 @@ class ScreenTest {
     private fun startedPrints() = commands.count { it.first.endsWith("/print_project_file") }
 
     /** Home Assistant's live stream then reports the printer as prepareRealPrint set it up, with its status as [status], and unless [loaded] without any spool, or without its [ams]. Without a [status] it never reports. */
-    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null, ams: Boolean = true) {
+    private fun liveStatus(status: String?, loaded: Boolean = true, unloaded: String? = null, ams: Boolean = true, swapped: Entity? = null) {
         val field = Repo::class.java.getDeclaredField("ha").apply { isAccessible = true }
-        val backend = field.get(Repo) as HaBackend
+        val backend = (liveBackend ?: field.get(Repo) as HaBackend).also { liveBackend = it }
         val spools = printer.info.ams.flatMap { it.trays.values }.toSet() + printer.info.external
-        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) } + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
+        val states = snapshot.values.filter { it.id != unloaded && (loaded || it.id !in spools) && it.id != swapped?.id } + listOfNotNull(swapped) + listOf("sensor.print_status" to status.orEmpty(), "binary_sensor.online" to "on", "sensor.ip_address" to "127.0.0.1")
             .map { (role, state) -> Entity(printer.info.ids.getValue(role), state, JsonObject(emptyMap())) }
         field.set(Repo, object : HaBackend by backend {
             override suspend fun ws(commands: List<JsonObject>) = backend.ws(commands).let { all ->
@@ -1114,8 +1117,10 @@ class ScreenTest {
         })
     }
 
-    private fun startAndWaitForTheWarnings() {
-        compose.onNodeWithText("Start",substring=false).performClick()
+    private var liveBackend: HaBackend? = null
+
+    private fun startAndWaitForTheWarnings(start: String = "Start") {
+        compose.onNodeWithText(start,substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isNotEmpty() }
         floating.forEach { compose.onNodeWithText(it).assertExists() }
         assertEquals(0,startedPrints())
@@ -1217,6 +1222,22 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    /** The external spool is changed to PETG while the slicer works, which has no warnings to ask about: the usual case. */
+    private fun swapsWhileSlicing(details: (Spool) -> String?) {
+        val external = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint(details(external),model=modelBytes(mapOf("Metadata/project_settings.config" to
+            """{"filament_type":["${external.type}"],"filament_colour":["${colorHex(external.color)}"]}""".toByteArray())))
+        val other = if (external.type == "PETG") "ABS" else "PETG"
+        liveStatus("idle",ams=false,swapped=Entity(external.entityId,other,buildJsonObject { put("type",other); put("color",colorHex(external.color)) }))
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolSwappedWhileSlicingIsNotPrintedFrom() = swapsWhileSlicing { """[{"id":"1","type":"${it.type}","color":"${colorHex(it.color)}"}]""" }
+
+    @Test fun aSpoolSwappedWhileSlicingIsNoticedWithoutTheSlicersDetails() = swapsWhileSlicing { null }
+
     @Test fun aPlateWithoutWarningsStartsWithoutAQuestion() {
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",warnings=emptyList())
         compose.onNodeWithText("Start",substring=false).performClick()
@@ -1314,14 +1335,177 @@ class ScreenTest {
         val before = Repo.filamentPreset(printer.serial)
         Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot)) // not the one Pandy would pick
         try {
-            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,warnings=floating,
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,warnings=floating,question="Print ${spool.type} with PLA settings?",
                 beforePrint={ compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() }) // use my filament presets
             liveStatus("idle",unloaded=spool.entityId)
-            startAndWaitForTheWarnings()
+            startAndWaitForTheWarnings("Print anyway")
             compose.onNodeWithText("Print",substring=false).performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("filament has changed") } || closed.get() }
             assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
         } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    /** The print sheet with a spool of another material than PLA picked for the project's PLA, up to the question; returns its tray. */
+    private fun pickAnotherMaterial(test: (Int, Spool, java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial)
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",keepAms=true,question="Print ${spool.type} with PLA settings?",beforePrint={
+                compose.onNodeWithText("temperatures, which can ruin",substring=true).assertDoesNotExist() // the matched spool is PLA
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() // use my filament presets
+                val chip = printer.ams.first { it.first.slotForTrayId(slot) != null }.first.let { "${'A' + it.index - 1}${it.slotForTrayId(slot)!! + 1}" }
+                compose.onNodeWithText("$chip holds ${spool.type}, but this print is prepared for PLA. It would run at PLA temperatures",substring=true).performScrollTo().assertIsDisplayed()
+            })
+            test(slot,spool,closed)
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun aSpoolOfAnotherMaterialIsNotPrintedFromWhenTheQuestionIsCancelled() = pickAnotherMaterial { _,_,closed ->
+        compose.onNodeWithText("Start",substring=false).assertDoesNotExist()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aSpoolOfAnotherMaterialIsPrintedFromOnceAccepted() = pickAnotherMaterial { slot,_,closed ->
+        compose.onNodeWithText("Print anyway").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        val body = json.parseToJsonElement(commands.single { it.first.endsWith("/print_project_file") }.second).jsonObject
+        assertEquals("$slot",body.s("ams_mapping"))
+    }
+
+    /** Agrees to print the external spool with "Other" settings, for a file that comes back from the slicer as [sliced]; returns whether it printed. */
+    private fun printsAcceptedSpool(sliced: String, unset: Boolean = false, refusal: String): Boolean {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"$sliced","color":"#FFFFFF"}]""",question="Print ${spool.type} with Other settings?",
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["Other"],"filament_colour":["#FFFFFF"]}""".toByteArray())))
+        if (unset) liveStatus("idle",unloaded=spool.entityId,ams=false)
+        compose.onNodeWithText("Print anyway").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains(refusal) } || closed.get() }
+        assertEquals(if (closed.get()) 1 else 0,startedPrints())
+        return closed.get()
+    }
+
+    @Test fun aYesForOneMaterialsSettingsDoesNotCountForAnothers() = org.junit.Assert.assertFalse(printsAcceptedSpool("Third",refusal="was sliced for Third"))
+
+    @Test fun aYesCountsForTheSupportFilamentsNameOfTheSameMaterial() = org.junit.Assert.assertTrue(printsAcceptedSpool("Other-S",refusal="was sliced for"))
+
+    @Test fun anAcceptedSpoolThatIsUnsetWhileSlicingIsNotPrintedFrom() = org.junit.Assert.assertFalse(printsAcceptedSpool("Other",unset=true,refusal="filament has changed"))
+
+    @Test fun onlyTheFilamentsOfTheChosenPlateAreAskedAbout() {
+        // No AMS: every filament of the project would come from the one external spool, and only plate 1's list says it needs PLA alone.
+        prepareRealPrint("[]",question="Print PLA with PETG settings?",
+            model=modelBytes(mapOf("Metadata/slice_info.config" to """<config><plate><metadata key="index" value="1"/><filament id="2" type="PETG" color="#00AE42"/></plate></config>""".toByteArray())))
+    }
+
+    @Test fun theTemperaturesOfAProjectAreReadOnlyWhenTheyBelongToOneFilamentEach() {
+        fun read(settings: String) = kotlinx.coroutines.runBlocking { readProject(modelBytes(mapOf("Metadata/project_settings.config" to settings.toByteArray()))) }
+        val two = read("""{"filament_type":["PLA","PETG"],"nozzle_temperature":["220","255"],"textured_plate_temp":["55","70"]}""")
+        assertEquals("220 °C nozzle, 55 °C bed",two.temperatures(0,"textured_plate")); assertEquals("255 °C nozzle",two.temperatures(1,"hot_plate"))
+        val twoNozzles = read("""{"filament_type":["PLA","PETG"],"nozzle_temperature":["220","225","255","260"]}""")
+        assertEquals(null,twoNozzles.temperatures(0,"textured_plate"))
+        assertEquals("220 °C nozzle",read("""{"filament_type":["PLA"],"nozzle_temperature":["220","225"]}""").temperatures(0,"textured_plate"))
+        assertEquals(null,read("""{"filament_type":["PLA"],"nozzle_temperature":["nil"]}""").temperatures(0,"textured_plate"))
+    }
+
+    @Test fun anExternalSpoolThatIsNotSetIsAskedAboutByName() {
+        prepareRealPrint("[]",noSpools=true,beforePrint={ compose.onNodeWithText("Pandy doesn't know what",substring=true).assertDoesNotExist() })
+        compose.onNodeWithText("Pandy doesn't know what Ext holds. This print is prepared for PLA: check that it's loaded.").assertExists()
+    }
+
+    @Test fun aFilamentTheProjectDidNotNameIsNotPrintedFromAnotherMaterial() {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"5","type":"ABS","color":"#FFFFFF"}]""",
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["${spool.type}"],"filament_colour":["#FFFFFF"]}""".toByteArray())))
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("was sliced for ABS") } || closed.get() }
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    /** Starts a project made for the external spool's own material that comes back from the slicer as [sliced]; returns whether it printed. */
+    private fun printsWhenSlicedAs(sliced: (String) -> String): Boolean {
+        val spool = printer.loadedSpools().single { it.second.entityId in printer.info.external }.second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${sliced(spool.type)}","color":"#FFFFFF"}]""",
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["${spool.type}"],"filament_colour":["#FFFFFF"]}""".toByteArray())))
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.any { it.contains("The file was sliced for") } || closed.get() }
+        assertEquals(if (closed.get()) 1 else 0,startedPrints())
+        return closed.get()
+    }
+
+    @Test fun aFileSlicedForAnotherMaterialThanItsProjectIsNotPrinted() = org.junit.Assert.assertFalse(printsWhenSlicedAs { "Other" })
+
+    @Test fun aSupportFilamentIsNotTakenForAnotherMaterial() = org.junit.Assert.assertTrue(printsWhenSlicedAs { "$it-S" })
+
+    /**
+     * A project that calls its support filament "PLA" comes back as "PLA-S", with plain PLA and a support spool (named [support]) loaded.
+     * Prints from what the sheet matched, or with [pick] from that tray, picked by hand; returns the tray of the print, null when it was refused.
+     */
+    private fun printsSupport(support: String, pick: ((Int, Int) -> Int)? = null): Int? {
+        val plain = printer.loadedSpools().first { it.second.type == "PLA" && isAmsTrayId(it.first) }
+        val other = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val tray = Entity(other.second.entityId,support,json.parseToJsonElement("""{"name":"Support","type":"$support","color":"#000000FF","empty":"false","filament_id":"GFS02"}""") as JsonObject)
+        val before = Repo.filamentPreset(printer.serial)
+        val colour = colorHex(plain.second.color)
+        val picked = pick?.invoke(plain.first,other.first)
+        if (picked != null) Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA",colour) to picked))
+        try {
+            val asks = picked == other.first
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA-S","color":"$colour"}]""",keepAms=true,swapped=tray,question=if (asks) "Print $support with PLA settings?" else "Start print?",
+                model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["PLA"],"filament_colour":["$colour"]}""".toByteArray())),
+                beforePrint={ if (picked != null) { compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle() } })
+            liveStatus("idle",swapped=tray)
+            compose.onNodeWithText(if (asks) "Print anyway" else "Start",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); messages.isNotEmpty() || closed.get() }
+            assertEquals(if (closed.get()) 1 else 0,startedPrints())
+            if (!closed.get()) org.junit.Assert.assertTrue(messages.toString(),messages.any { it.contains("sliced for PLA-S, which matches") && it.contains("as shown") })
+            return commands.firstOrNull { it.first.endsWith("/print_project_file") }?.let { json.parseToJsonElement(it.second).jsonObject.s("ams_mapping")!!.toInt() }
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    // "Sup.PLA" through Home Assistant, "PLA-S" on the direct connection.
+    @Test fun aSupportSpoolIsNotPrintedFromWhenPlainPlaWasShown() = assertEquals(null,printsSupport("Sup.PLA"))
+    @Test fun aSupportSpoolOnTheDirectConnectionIsNotPrintedFromWhenPlainPlaWasShown() = assertEquals(null,printsSupport("PLA-S"))
+
+    @Test fun aSupportSpoolPickedByHandIsPrintedFrom() {
+        var support = -1
+        assertEquals(printsSupport("Sup.PLA") { _,other -> other.also { support = it } },support)
+    }
+
+    @Test fun plainPlaPickedByHandForASupportFilamentIsPrintedFrom() {
+        var plain = -1
+        assertEquals(printsSupport("PLA-S") { own,_ -> own.also { plain = it } },plain)
+    }
+
+    @Test fun aPlainModelWhoseSlicerSaysNothingAboutTheFilamentAsksBeforePrinting() {
+        val (_,closed) = prepareRealPrint(null,keepAms=true,model=stlBytes())
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("The slicer didn't say which filament settings it used",substring=true).assertExists()
+        assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun aPlainModelIsPrintedFromTheOnlyHolderWhoseSpoolIsNotKnown() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",noSpools=true,model=stlBytes())
+        liveStatus("idle",loaded=false,ams=false)
+        compose.onNodeWithText("No loaded filament is known, so this model is sliced for PLA.",substring=true).assertExists()
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.isNotEmpty() || closed.get() }
+        assertEquals(emptyList<String>(),messages.toList()); assertEquals(1,startedPrints()); org.junit.Assert.assertTrue(closed.get())
+    }
+
+    @Test fun aPlainModelSlicedForAnotherMaterialThanThePickedSpoolAsksBeforePrinting() {
+        val spool = printer.loadedSpools().first().second
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"Other","color":"#FFFFFF"}]""",keepAms=true,model=stlBytes())
+        liveStatus("idle")
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Print anyway?").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("no matching ${spool.type} profile",substring=true).assertExists()
+        assertEquals(0,startedPrints())
+        compose.onNodeWithText("Print",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        assertEquals(1,startedPrints())
     }
 
     @Test fun aSpoolThatWasChangedWhileTheWarningsWereOpenIsNotPrintedWith() {
@@ -1400,7 +1584,8 @@ class ScreenTest {
     }
 
     @Test fun amsPrintUsesSparseSlicerFilamentIdsWithoutAssigningUnusedSlots() {
-        val (_,closed)=prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"},{"id":"3","type":"PETG","color":"#00AE42"}]""",keepAms=true)
+        val (_,closed)=prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"},{"id":"3","type":"PETG","color":"#00AE42"}]""",keepAms=true,
+            model=modelBytes(mapOf("Metadata/project_settings.config" to """{"filament_type":["PLA","PETG","PETG"],"filament_colour":["#FFFFFF","#000000","#00AE42"]}""".toByteArray())))
         compose.onNodeWithText("Start",substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
         val body=json.parseToJsonElement(commands.first { it.first.endsWith("/print_project_file") }.second).jsonObject
@@ -4299,6 +4484,7 @@ class ScreenTest {
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
         compose.onNodeWithText("Printer access code").assertDoesNotExist()
+        liveStatus("idle",ams=false)
         compose.onNodeWithText("Print current plate",substring=false).performClick()
         compose.onNodeWithText("Start",substring=false).performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
