@@ -98,6 +98,14 @@ G1 X0 Y2 Z0.4 E0.5
         assertEquals(1, cache.size)
     }
 
+    @Test fun offeredSidesAreDrawnWithTheObjectsAndDroppedAfterwards() {
+        val r = renderer(); val objects = frame(); val sides = Shapes.box(9f, 9f, 9f)
+        r.frame = Frame(objects.bed, objects.objects, objects.colors, 0, null, 1, 1, false, emptySet(), sides to Mat4.identity()); r.onDrawFrame(null)
+        assertEquals(setOf(objects.objects[0].first, sides), (field(r, "meshCache") as Map<*, *>).keys.toSet())
+        r.frame = objects; r.onDrawFrame(null)
+        assertEquals(setOf<Any?>(objects.objects[0].first), (field(r, "meshCache") as Map<*, *>).keys.toSet())
+    }
+
     @Test fun missingColoursFallBackToTheFirstOne() {
         val r = renderer(); r.frame = frame(objects = 2, colors = 1, selected = -1)
         r.onDrawFrame(null)

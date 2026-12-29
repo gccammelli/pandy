@@ -14,7 +14,8 @@ data class Box(val min: Vec3, val max: Vec3) {
 
 /** Triangle mesh with packed XYZ positions and three indices per triangle. */
 class Mesh(val positions: FloatArray, val indices: IntArray) {
-    init { require(positions.size % 3 == 0) { "Positions must contain XYZ triples" }; require(indices.size % 3 == 0) { "Indices must contain triangle triples" }; require(indices.all { it in 0 until vertexCount }) { "Mesh index out of range" } }
+    init { require(positions.size % 3 == 0) { "Positions must contain XYZ triples" }; require(indices.size % 3 == 0) { "Indices must contain triangle triples" }; requireIndices() }
+    private fun requireIndices() = require(indices.all { it in 0 until vertexCount }) { "Mesh index out of range" }
     val vertexCount get() = positions.size / 3
     val triangleCount get() = indices.size / 3
     private fun vertex(i: Int) = Vec3(positions[i*3], positions[i*3+1], positions[i*3+2])
@@ -24,6 +25,16 @@ class Mesh(val positions: FloatArray, val indices: IntArray) {
         var min = vertex(0); var max = min
         for (i in 1 until vertexCount) { val p=vertex(i); min=Vec3(minOf(min.x,p.x),minOf(min.y,p.y),minOf(min.z,p.z)); max=Vec3(maxOf(max.x,p.x),maxOf(max.y,p.y),maxOf(max.z,p.z)) }
         return Box(min,max)
+    }
+    /** The bounds of this mesh moved by [matrix] (a rotation, scale and move), without making the moved mesh. */
+    fun bounds(matrix: Mat4): Box {
+        requireIndices() // as making it would
+        val m = matrix.m; val lo = FloatArray(3) { Float.POSITIVE_INFINITY }; val hi = FloatArray(3) { Float.NEGATIVE_INFINITY }
+        for (i in positions.indices step 3) {
+            val x = positions[i]; val y = positions[i + 1]; val z = positions[i + 2]
+            for (k in 0..2) { val v = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v }
+        }
+        return Box(Vec3(lo[0], lo[1], lo[2]), Vec3(hi[0], hi[1], hi[2]))
     }
     fun transformed(matrix: Mat4): Mesh { val p=FloatArray(positions.size); for(i in 0 until vertexCount) { val v=matrix.transformPoint(vertex(i)); p[i*3]=v.x;p[i*3+1]=v.y;p[i*3+2]=v.z }; return Mesh(p,indices.copyOf()) }
     /**

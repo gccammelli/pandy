@@ -52,6 +52,7 @@ private class PlateView(context: Context, private val scene: Scene, private var 
             objs.map { GlRenderer.hex(scene.colors.getOrElse(it.filament) { scene.colors.firstOrNull() ?: "#E0409C" }) },
             objs.indexOfFirst { it.id == scene.selected }, if (scene.mode == ViewMode.PREVIEW) scene.preview else null,
             scene.layerLow, scene.layerHigh, dark, out,
+            scene.offeredSides?.let { it.mesh to it.target.transform() },
         )
         requestRender()
     }
@@ -66,7 +67,7 @@ private class PlateView(context: Context, private val scene: Scene, private var 
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 lastX = e.x; lastY = e.y; downX = e.x; downY = e.y; moved = false
-                dragging = if (editable) pick(e.x, e.y)?.takeIf { it.id == scene.selected } else null
+                dragging = if (editable && scene.offeredSides == null) pick(e.x, e.y)?.takeIf { it.id == scene.selected } else null
                 dragging?.let { o -> camera.onPlane(e.x, e.y)?.let { p -> grab = Vec3(p.x - o.x, p.y - o.y, 0f) } }
             }
             MotionEvent.ACTION_POINTER_DOWN -> if (e.pointerCount == 2) {
@@ -102,7 +103,7 @@ private class PlateView(context: Context, private val scene: Scene, private var 
                 lastX = e.x; lastY = e.y
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved && editable) { scene.selected = pick(e.x, e.y)?.id; scene.touch() }
+                if (!moved && editable && camera.ray(e.x, e.y)?.let { (from, towards) -> scene.tapSide(from, towards) } != true) { scene.selected = pick(e.x, e.y)?.id; scene.touch() }
                 dragging = null
             }
             MotionEvent.ACTION_POINTER_UP -> { lastX = e.getX(if (e.actionIndex == 0) 1 else 0); lastY = e.getY(if (e.actionIndex == 0) 1 else 0); lastSpan = 0f }
@@ -143,7 +144,7 @@ actual fun Viewport(scene: Scene, dark: Boolean, modifier: Modifier, locked: Boo
         update = { v -> v.show(dark, locked, onMoved) },
     )
     LaunchedEffect(scene) {
-        snapshotFlow { listOf(scene.version, scene.mode, scene.preview, scene.layerLow, scene.layerHigh, scene.selected, scene.bed, scene.colors,
+        snapshotFlow { listOf(scene.version, scene.mode, scene.preview, scene.layerLow, scene.layerHigh, scene.selected, scene.bed, scene.colors, scene.offeredSides,
             scene.objects.map { listOf(it.x, it.y, it.rotX, it.rotY, it.rotZ, it.scale, it.filament) }) }
             .collect { holder[0]?.push() }
     }

@@ -17,7 +17,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -31,11 +35,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.gcode.Feature
+import io.github.gccammelli.pandy.studio.model.Axis
 import io.github.gccammelli.pandy.studio.model.Vec3
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.slicer.SliceJob
@@ -108,6 +116,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
             PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
             studio.notice?.let { Banner(it, C.Orange, Modifier.align(Alignment.TopCenter)) { studio.notice = null } }
             StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
+            studio.orienter.busy?.let { Working(it, Modifier.align(Alignment.Center)) { studio.orienter.cancel() } }
             when (state) {
                 is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.align(Alignment.TopCenter).padding(12.dp)) {
                     // The plugin is too old for this slice: the update is right here.
@@ -181,6 +190,14 @@ private fun Banner(text: String, color: Color, modifier: Modifier, onClose: (() 
 private fun SlicingCard(state: SliceState.Running, modifier: Modifier, onCancel: () -> Unit) =
     BusyCard("Slicing", state.status, modifier, onCancel) { Bar(state.progress ?: .1f, C.Accent) }
 
+/** Says what is being worked out, once that has taken a moment: most of it is done before anyone could read it. */
+@Composable
+internal fun Working(what: String, modifier: Modifier, onCancel: () -> Unit) {
+    var slow by remember(what) { mutableStateOf(false) }
+    LaunchedEffect(what) { kotlinx.coroutines.delay(300); slow = true }
+    if (slow) BusyCard(what, "A big model takes a while", modifier, onCancel) { CircularProgressIndicator(Modifier.size(28.dp), color = C.Accent, strokeWidth = 3.dp) }
+}
+
 @Composable
 private fun ToolButton(icon: ImageVector, label: String, tint: Color = C.Text, enabled: Boolean = true, onClick: () -> Unit) =
     Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp).widthIn(min = 56.dp),
@@ -214,9 +231,10 @@ private fun PlatePanel(studio: Studio, nav: StudioNav, onAdd: () -> Unit) {
             }, tint = C.Red)
         }
         QuickSettings(studio, nav)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceEvenly) {
             ToolButton(Icons.Default.Add, "Add", C.Accent, onClick = onAdd)
             ToolButton(Icons.Default.GridView, "Arrange", enabled = studio.scene.objects.isNotEmpty()) { studio.arrange() }
+            ToolButton(Icons.Default.AutoFixHigh, "Auto orient", enabled = studio.scene.objects.isNotEmpty()) { studio.orienter.auto() }
             ToolButton(Icons.Default.Tune, "Settings") { nav.go(StudioScreen.Settings()) }
             ToolButton(Icons.Default.DeleteSweep, "Clear", C.Red, enabled = studio.scene.objects.isNotEmpty()) { studio.scene.objects.clear(); studio.scene.selected = null; studio.scene.touch(); studio.invalidate() }
         }
@@ -265,6 +283,7 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
     val scene = studio.scene
     var moving by remember { mutableStateOf(false) }
     var layering by remember { mutableStateOf(false) }
+    var turning by remember(o.id) { mutableStateOf(false) }
     fun changed() { scene.touch(); studio.invalidate() }
     fun scaleTo(percent: Float) {
         if (studio.state is SliceState.Running) return // a finger already on the slider when the plate locked, or an arrow key
@@ -286,6 +305,14 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
             Spacer(Modifier.width(10.dp))
             Icon(Icons.Default.Close, "Deselect", Modifier.size(22.dp).clickable { scene.selected = null; scene.touch() }, tint = C.Sub)
         }
+        if (scene.offeredSides != null) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                T("Tap the blue side that should lie on the plate. Turn the view with one finger to see the others.", 14.sp, C.Sub, modifier = Modifier.weight(1f), lh = 19.sp)
+                T("Cancel", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { studio.orienter.cancel() }.padding(10.dp))
+            }
+            return@Column
+        }
+        if (turning) { TurnPanel(studio, o) { turning = false }; return@Column }
         if (studio.filaments.size > 1) {
             Gap(8.dp)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -313,9 +340,9 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
             T("${pct.toInt()}%", 13.sp, modifier = Modifier.width(44.dp))
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceBetween) {
-            ToolButton(Icons.AutoMirrored.Filled.RotateLeft, "−90° Z") { o.rotZ -= 90f; changed() }
-            ToolButton(Icons.AutoMirrored.Filled.RotateRight, "+90° Z") { o.rotZ += 90f; changed() }
-            ToolButton(Icons.Default.ScreenRotation, "Tip over") { o.rotX = (o.rotX + 90f) % 360f; changed() }
+            ToolButton(Icons.Default.ScreenRotation, "Rotate") { studio.orienter.cancel(); turning = true }
+            ToolButton(Icons.Default.VerticalAlignBottom, "Lay on face") { studio.orienter.offerSides(o.id) }
+            ToolButton(Icons.Default.AutoFixHigh, "Auto orient") { studio.orienter.auto(o.id) }
             ToolButton(Icons.Default.Restore, "Reset") { o.rotX = 0f; o.rotY = 0f; o.rotZ = 0f; o.scale = Vec3(1f, 1f, 1f); changed() }
             ToolButton(Icons.Default.ContentCopy, "Duplicate") { studio.duplicate(o.id) }
             ToolButton(Icons.Default.Delete, "Delete", C.Red) { scene.remove(o.id); studio.invalidate() }
@@ -323,6 +350,66 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
     }
     if (moving) MovePlateSheet(studio, o) { moving = false }
     if (layering) LayersSheet(studio, o) { layering = false }
+}
+
+/** Turns [o] about one of the bed's axes, from how it stood when the axis was chosen: with the slider, by quarter turns, or by a typed angle. */
+@Composable
+private fun TurnPanel(studio: Studio, o: PlateObject, onDone: () -> Unit) {
+    var axis by remember { mutableStateOf(Axis.Z) }
+    val from = remember(axis) { o.rotation }
+    var angle by remember(axis) { mutableFloatStateOf(0f) }
+    var typing by remember { mutableStateOf(false) }
+    fun turnTo(degrees: Float) {
+        if (studio.state is SliceState.Running) return // a finger already on the slider when the plate locked, or an arrow key
+        angle = if (degrees > 180f) degrees - 360f else if (degrees < -180f) degrees + 360f else degrees
+        studio.orienter.turn(o.id, axis, angle, from)
+    }
+    Gap(10.dp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        T("Turn about", 13.sp, C.Sub); Spacer(Modifier.width(10.dp))
+        Segmented(Axis.entries.map { it.name }, axis.ordinal) { axis = Axis.entries[it] }
+        Spacer(Modifier.weight(1f))
+        T("Done", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable(onClick = onDone).padding(10.dp))
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Slider(angle, { turnTo(kotlin.math.round(it)) }, Modifier.weight(1f).semantics { contentDescription = "Angle" }, valueRange = -180f..180f,
+            colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Track))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.widthIn(min = 72.dp).clip(RoundedCornerShape(8.dp)).background(C.Fill).clickable { typing = true }.padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            T("${angle.degrees()}°", 14.sp)
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        // Up is counter-clockwise, as in the desktop slicers.
+        ToolButton(Icons.AutoMirrored.Filled.RotateRight, "−90° $axis") { turnTo(angle - 90f) }
+        ToolButton(Icons.AutoMirrored.Filled.RotateRight, "−45° $axis") { turnTo(angle - 45f) }
+        ToolButton(Icons.AutoMirrored.Filled.RotateLeft, "+45° $axis") { turnTo(angle + 45f) }
+        ToolButton(Icons.AutoMirrored.Filled.RotateLeft, "+90° $axis") { turnTo(angle + 90f) }
+    }
+    if (typing) AngleSheet(axis, angle, { typing = false }) { typing = false; turnTo(it) }
+}
+
+/** An angle without a needless ".0", to a tenth of a degree. */
+private fun Float.degrees() = fmt(1).removeSuffix(".0")
+
+@Composable
+private fun AngleSheet(axis: Axis, angle: Float, onDismiss: () -> Unit, onAngle: (Float) -> Unit) {
+    var text by remember { mutableStateOf(angle.degrees()) }
+    // Many number keyboards have no minus, so the sign has a button; a comma is a decimal point in much of the world.
+    val value = text.replace(',', '.').replace('−', '-').toFloatOrNull()?.takeIf { it in -360f..360f }
+    fun set() { value?.let { onAngle(kotlin.math.round(it * 10) / 10) } }
+    Sheet(onDismiss, "Turn about $axis", confirm = "Turn", confirmEnabled = value != null, onConfirm = ::set) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(C.Fill).clickable { text = if (text.startsWith("-")) text.drop(1) else "-$text" }
+                .semantics { contentDescription = "Turn the other way" }, contentAlignment = Alignment.Center) { T("±", 20.sp) }
+            Spacer(Modifier.width(8.dp))
+            OutlinedTextField(text, { t -> text = t.filter { it.isDigit() || it in "-−.," }.take(6) }, Modifier.weight(1f).testTag("angle"), singleLine = true, isError = value == null,
+                trailingIcon = { T("°", 16.sp, C.Sub) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { set() }))
+        }
+        Gap(8.dp)
+        T("From -360 to 360 degrees, counter-clockwise seen from ${when (axis) { Axis.X -> "the right"; Axis.Y -> "behind"; Axis.Z -> "above" }}.", 13.sp, C.Sub, lh = 18.sp)
+    }
 }
 
 fun Float.fmt(d: Int = 1): String { val p = listOf(1f, 10f, 100f)[d.coerceIn(0, 2)]; val v = kotlin.math.round(this * p) / p; return if (d == 0) v.toInt().toString() else v.toString() }

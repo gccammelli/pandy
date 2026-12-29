@@ -117,6 +117,20 @@ slicer** again.
     compensation stop the slice with what to change. After slicing it checks that every planned layer is in the file.
   * Layer heights are read from 3MF files made by Bambu Studio and OrcaSlicer (their height profile and height
     ranges) and written with every slice, with Pandy's own settings alongside.
+* **Turning an object**: tap it, then
+  * **Rotate** turns it about the bed's X, Y or Z axis: with the slider, by 45 or 90 degrees, or by an angle you type
+    (tap the number), to a tenth of a degree. The number is how far it has turned since you chose the axis.
+  * **Lay on face** marks the sides it can stand on in blue; tap the one that should lie on the plate. As in the desktop
+    slicers these are the sides of its outer shape, so four feet or the rim of a cup make one side. Something round has
+    none.
+  * **Auto orient** turns it the way it prints with the least support and a good footing. It counts surfaces flatter than
+    the process's support threshold angle (30° when the slicer chooses it). This is Pandy's own reckoning, the same with
+    both engines, and not always the side Bambu Studio or OrcaSlicer would choose. An object that already stands well
+    stays as it is. With no object selected, **Auto orient** does every object on the plate and then arranges them.
+  * The object stays in the same place on the plate, with its lowest point on it. Adaptive layers are worked out again;
+    a layer height profile that came with a file no longer fits once the object is tipped, so it isn't used until the
+    object stands as it did. Arrange leaves room for a turned object's whole width and depth, and objects are checked
+    against the plate's edges and the X1's no-go corner as they are turned.
 * **Slice**, then **Preview** shows the layers, time and filament. While a plate is being sliced it is locked: the
   view still turns and zooms, but objects and settings stay as they are until slicing ends or you tap **Cancel**. Moving
   an object afterwards drops the result, so slice again. A plate for the connected printer is sliced for the

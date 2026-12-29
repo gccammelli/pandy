@@ -28,6 +28,8 @@ class Frame(
     val layerHigh: Int,
     val dark: Boolean,
     val outside: Set<Int>,
+    /** The sides an object can be laid on, drawn over it. */
+    val sides: Pair<Mesh, Mat4>? = null,
 )
 
 /** Orbit camera around a target point on the bed; angles in degrees, Z up like the printer. */
@@ -110,23 +112,27 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
 
     private fun drawObjects(f: Frame, vp: Mat4) {
         // Drop meshes no longer on the plate, before new ones need the room.
-        val live = f.objects.map { it.first }.toSet()
+        val live = (f.objects.map { it.first } + listOfNotNull(f.sides?.first)).toSet()
         meshCache.keys.filter { it !in live }.forEach { m -> glDeleteBuffers(1, intArrayOf(meshCache.remove(m)!!.first), 0) }
         glUseProgram(meshProgram)
         val eye = camera.eye()
-        f.objects.forEachIndexed { i, (mesh, model) ->
+        fun draw(mesh: Mesh, model: Mat4, c: FloatArray, selected: Boolean) {
             val (vbo, count) = meshCache.getOrPut(mesh) { upload(mesh) }
             glUniformMatrix4fv(glGetUniformLocation(meshProgram, "uMvp"), 1, false, (vp * model).m, 0)
             glUniformMatrix4fv(glGetUniformLocation(meshProgram, "uModel"), 1, false, model.m, 0)
-            val c = when { i in f.outside -> floatArrayOf(.9f, .28f, .3f, 1f); else -> f.colors.getOrElse(i) { f.colors.first() } }
             glUniform4fv(glGetUniformLocation(meshProgram, "uColor"), 1, c, 0)
-            glUniform1f(glGetUniformLocation(meshProgram, "uSelected"), if (i == f.selected) 1f else 0f)
+            glUniform1f(glGetUniformLocation(meshProgram, "uSelected"), if (selected) 1f else 0f)
             glUniform3f(glGetUniformLocation(meshProgram, "uEye"), eye.x, eye.y, eye.z)
             glBindBuffer(GL_ARRAY_BUFFER, vbo)
             glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
             glEnableVertexAttribArray(1); glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
+        f.objects.forEachIndexed { i, (mesh, model) ->
+            draw(mesh, model, if (i in f.outside) floatArrayOf(.9f, .28f, .3f, 1f) else f.colors.getOrElse(i) { f.colors.first() }, i == f.selected)
+        }
+        // Last, as they let the object show through.
+        f.sides?.let { (mesh, model) -> draw(mesh, model, SIDES_COLOR, false) }
     }
 
     /** Hands the mesh to the graphics chip a piece at a time: a big one that just fits in memory must not need it three times over. */
@@ -263,6 +269,8 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
         private const val PIECE = 8192
         /** Bytes per extrusion instance: start xyz, end xyz, width and height (floats), then RGBA as bytes. */
         const val INSTANCE_BYTES = 36
+        /** The sides an object can be laid on: a see-through blue, unlike the filaments' usual colours and the red of an object off the plate. */
+        private val SIDES_COLOR = floatArrayOf(.25f, .62f, 1f, .75f)
         /**
          * Points around the tube's cross-section. Six gives the bead a flat top and smooth shading; every extra side
          * costs two vertices per segment, which is what limits a big print on a phone GPU.

@@ -78,6 +78,8 @@ data class SpoolSource(val printer: String, val tray: Int, val type: String, val
 /** The app's state: presets, the plate, the user's setting changes and the last slice. */
 class Studio(private var platform: Platform, private val scope: CoroutineScope) {
     val scene = Scene()
+    /** Turning objects: by hand, onto a side, or the way they print best. */
+    val orienter = Orienter(this, scope)
     var library by mutableStateOf<PresetLibrary?>(null); private set
     var schema by mutableStateOf<io.github.gccammelli.pandy.studio.slicer.Schema?>(null); private set
     var printers by mutableStateOf<List<PrinterModel>>(emptyList()); private set
@@ -990,7 +992,11 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     /** Whether there is something to slice (cheap: does not build the job). */
     val canSlice get() = printer != null && process != null && filaments.isNotEmpty() && scene.objects.isNotEmpty()
 
+    /** The angle from level (degrees) under which the plate's supports would hold a surface; the slicers' usual 30 when they choose it themselves. */
+    fun supportAngle(): Double = option("support_threshold_angle")?.toDoubleOrNull()?.takeIf { it > 0 } ?: 30.0
+
     fun slice() {
+        orienter.cancel()
         nozzleProblem()?.let { sliceJob?.cancel(); state = SliceState.Failed(it); return }
         sequenceProblems(fresh = true).firstOrNull()?.let { sliceJob?.cancel(); state = SliceState.Failed("Can't print one object after another: $it"); return }
         filamentProblem()?.let { sliceJob?.cancel(); state = SliceState.Failed(it); return }
