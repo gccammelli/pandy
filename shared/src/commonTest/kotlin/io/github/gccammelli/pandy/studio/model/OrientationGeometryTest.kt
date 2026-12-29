@@ -100,6 +100,13 @@ class OrientationGeometryTest {
         assertNull(Hull.of(Shapes.gear(), 4), "after the last try there is none")
     }
 
+    @Test fun nothingHasNoDirection() { assertEquals(D3(0.0, 0.0, 0.0), D3(0.0, 0.0, 0.0).normalized()) }
+
+    @Test fun anAngleBeyondSquareCountsOnlyWhatFacesTheBed() {
+        val hangs = Orient.weigh(Shapes.box(10f, 10f, 10f), one, listOf(down), 10.0, 120.0).single()
+        assertEquals(0.0, hangs.overhang, 1e-9)
+    }
+
     @Test fun trianglesWithoutAnAreaWeighNothing() {
         val box = Shapes.box(10f, 10f, 10f); val more = Mesh(box.positions, box.indices + intArrayOf(0, 0, 1, 2, 2, 2))
         fun weighed(mesh: Mesh) = Orient.weigh(mesh, one, listOf(D3(.6, 0.0, -.8)), 10.0, 30.0).single().let { listOf(it.overhang, it.support, it.contact, it.height, it.cost) }

@@ -294,9 +294,13 @@ class PlateScreenTest {
         text("-12.5°").performClick(); compose.onNodeWithContentDescription("Turn the other way").performClick(); compose.onNodeWithTag("angle").performImeAction() // the keyboard's own Done
         compose.runOnIdle { assertEquals(12.5f, o.rotZ) }; text("12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("−12.5"); text("Turn").performClick()
         text("-12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("-"); text("Turn").assertIsNotEnabled()
+        compose.onNodeWithTag("angle").performImeAction(); compose.runOnIdle { assertEquals(12.5f, -o.rotZ) } // nothing to turn by yet
+        compose.onNodeWithTag("angle").performTextReplacement("-999"); text("Turn").assertIsNotEnabled()
+        compose.onNodeWithTag("angle").performTextReplacement("1a2"); text("Turn").assertIsEnabled()
         compose.onNodeWithTag("angle").performTextReplacement("999"); text("Turn").assertIsNotEnabled(); compose.onNodeWithContentDescription("Close").performClick()
         // Past the half turn it goes on from the other end; another axis starts from here, at nothing.
         text("−90° Z").performClick(); text("−90° Z").performClick(); text("167.5°").assertExists()
+        text("+90° Z").performClick(); text("+90° Z").performClick(); text("-12.5°").assertExists() // and back again, past the other end
         text("Y").performClick(); text("0°").assertExists(); text("−45° Y").performClick(); compose.runOnIdle { assertEquals(31.01f, o.worldBounds().size.z, 0.01f) }
         text("−45° Y").assertExists(); text("-45°").performClick(); text("From -360 to 360 degrees, counter-clockwise seen from behind.").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
         text("X").performClick(); text("0°").performClick(); text("From -360 to 360 degrees, counter-clockwise seen from the right.").assertExists(); compose.onNodeWithContentDescription("Close").performClick()

@@ -129,10 +129,17 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
             glDrawArrays(GL_TRIANGLES, 0, count)
         }
         f.objects.forEachIndexed { i, (mesh, model) ->
-            draw(mesh, model, if (i in f.outside) floatArrayOf(.9f, .28f, .3f, 1f) else f.colors.getOrElse(i) { f.colors.first() }, i == f.selected)
+            draw(mesh, model, colorOf(f, i), i == f.selected)
         }
         // Last, as they let the object show through.
         f.sides?.let { (mesh, model) -> draw(mesh, model, SIDES_COLOR, false) }
+    }
+
+    /** Red off the plate, else the filament's; grey while its sides are offered, as the blue marking doesn't show on blue. */
+    internal fun colorOf(f: Frame, i: Int): FloatArray = when {
+        f.sides != null && i == f.selected -> CHOOSING_COLOR
+        i in f.outside -> floatArrayOf(.9f, .28f, .3f, 1f)
+        else -> f.colors.getOrElse(i) { f.colors.first() }
     }
 
     /** Hands the mesh to the graphics chip a piece at a time: a big one that just fits in memory must not need it three times over. */
@@ -269,6 +276,7 @@ class GlRenderer(private val camera: OrbitCamera) : GLSurfaceView.Renderer {
         private const val PIECE = 8192
         /** Bytes per extrusion instance: start xyz, end xyz, width and height (floats), then RGBA as bytes. */
         const val INSTANCE_BYTES = 36
+        private val CHOOSING_COLOR = floatArrayOf(.62f, .62f, .62f, 1f)
         /** The sides an object can be laid on: a see-through blue, unlike the filaments' usual colours and the red of an object off the plate. */
         private val SIDES_COLOR = floatArrayOf(.25f, .62f, 1f, .75f)
         /**

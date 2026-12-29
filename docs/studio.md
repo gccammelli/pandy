@@ -120,7 +120,7 @@ slicer** again.
 * **Turning an object**: tap it, then
   * **Rotate** turns it about the bed's X, Y or Z axis: with the slider, by 45 or 90 degrees, or by an angle you type
     (tap the number), to a tenth of a degree. The number is how far it has turned since you chose the axis.
-  * **Lay on face** marks the sides it can stand on in blue; tap the one that should lie on the plate. As in the desktop
+  * **Lay on face** marks the sides it can stand on in blue (the object turns grey meanwhile); tap the one that should lie on the plate. As in the desktop
     slicers these are the sides of its outer shape, so four feet or the rim of a cup make one side. Something round has
     none.
   * **Auto orient** turns it the way it prints with the least support and a good footing. It counts surfaces flatter than
