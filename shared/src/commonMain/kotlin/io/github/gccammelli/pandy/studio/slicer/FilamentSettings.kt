@@ -98,6 +98,10 @@ private val SECOND_FAN = setOf("close_optional_fan_first_x_layers", "first_x_lay
 private val PLATES = mapOf("supertack_plate_temp" to "Cool Plate SuperTack", "cool_plate_temp" to "Cool Plate", "textured_cool_plate_temp" to "Textured Cool Plate",
     "eng_plate_temp" to "Engineering Plate", "hot_plate_temp" to "High Temp Plate", "textured_plate_temp" to "Textured PEI Plate", "effect_plate_temp" to "Effect Plate")
 
+/** The settings that are a temperature of the nozzle, by whatever name the slicers give the moment. */
+private val NOZZLE_TEMPERATURES = setOf("nozzle_temperature", "nozzle_temperature_initial_layer", "filament_flush_temp", "filament_flush_temp_fast",
+    "filament_pre_cooling_temperature", "filament_pre_cooling_temperature_nc", "filament_tower_interface_print_temp")
+
 /** Names for settings that the slicers tell apart only by where they stand in their window ("Fan speed", five times). */
 private val NAMES = mapOf(
     "nozzle_temperature_initial_layer" to "Nozzle, first layer", "nozzle_temperature" to "Nozzle, other layers",
@@ -133,7 +137,7 @@ private fun filamentName(key: String, def: OptionDef): String? {
  */
 fun Schema.filamentOption(key: String): OptionDef? = this[key]?.let { def ->
     val limit = when {
-        key == "nozzle_temperature" || key == "nozzle_temperature_initial_layer" || key.startsWith("filament_flush_temp") -> Safety.MAX_NOZZLE
+        key in NOZZLE_TEMPERATURES -> Safety.MAX_NOZZLE
         plateOf(key) != null -> Safety.MAX_BED
         key.startsWith("chamber_") -> Safety.MAX_CHAMBER
         else -> null

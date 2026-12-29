@@ -111,7 +111,24 @@ class SeveralFilamentsPrintTest {
             assertEquals("Pandy doesn't know which nozzle AMS A1 feeds, and this filament is for the left one.", trayProblem(print(f(1, red), f(2, blue), nozzles = listOf("left", "left")), q, 0, 0))
         }
         assertNull(studioMapping(print(f(1, red), f(2, blue)), p))
-        assertEquals(listOf(0), studioMapping(print(f(1, red)), p)) // one filament goes as before
+        assertEquals(listOf(0), studioMapping(print(f(1, red)), p)) // one filament and no nozzle named goes as before
+    }
+
+    /** The side chosen in Studio holds for a plate with one filament too: its G-code is for that nozzle. */
+    @Test fun oneFilamentSlicedForANozzleIsNotPrintedFromTheOtherSide() {
+        val p = printer(Unit(0, listOf(red, blue), "left"), Unit(1, listOf(blue), "right"), ext = red, model = "H2D")
+        // Red is on the left only: the right nozzle takes the right AMS's spool, or the external one.
+        val plate = print(f(1, red), nozzles = listOf("right"))
+        assertEquals(listOf(4), studioTrays(plate, p))
+        assertNull(studioMapping(plate, p, mapOf(0 to p.pick(0))))
+        assertTrue(trayProblem(plate, p, 0, 0)!!.startsWith("This filament was sliced for the right nozzle"))
+        assertNull(trayProblem(plate, p, 0, 254))
+        assertEquals(listOf(254), studioMapping(plate, p, mapOf(0 to p.pick(254))))
+        // Only the wrong side holds the type: shown, so the sheet can say why it can't print.
+        val wrong = printer(Unit(0, listOf(red), "left"), model = "H2D")
+        assertEquals(listOf(0), studioTrays(plate, wrong)); assertNull(studioMapping(plate, wrong))
+        // A printer that doesn't say which nozzle its AMS feeds goes as before.
+        assertEquals(listOf(0), studioMapping(plate, printer(Unit(0, listOf(red)), model = "H2D")))
     }
 
     @Test fun aSpoolRemembersTheNozzleItsAmsFeeds() {

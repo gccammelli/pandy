@@ -2,6 +2,8 @@ package io.github.gccammelli.pandy.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import io.github.gccammelli.pandy.amsId
+import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -818,7 +820,7 @@ private fun chipLabel(p: Printer, slot: Int): String {
         ams == null -> "--"
         ams.model == "AMS 3H" -> "Tool ${ams.slotForTrayId(slot)!! + 1}"
         ams.isSingleSlot() -> "HT"
-        else -> "${'A' + ams.index - 1}${ams.slotForTrayId(slot)!! + 1}"
+        else -> ams.slotLabel(ams.slotForTrayId(slot)!!)
     }
 }
 
@@ -1060,7 +1062,7 @@ private fun FilamentPicker(p: Printer, project: Project, index: Int, auto: List<
             val (slot, spool) = tray
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { choose(slot) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 SpoolDot(Color(spool.color), 28.dp, bordered = false)
-                Spacer(Modifier.width(10.dp)); T(if (ams.model == "AMS 3H") "Tool ${spool.slot}" else if (ams.isSingleSlot()) "AMS HT" else "AMS ${ams.index} · slot ${slot % 4 + 1}", 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub); if (slot == current) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
+                Spacer(Modifier.width(10.dp)); T(if (ams.model == "AMS 3H") "Tool ${spool.slot}" else if (ams.isSingleSlot()) "AMS HT" else "AMS ${ams.amsId() + 1} · slot ${slot % 4 + 1}", 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub); if (slot == current) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
             }
         }
         // Only loaded holders, as for the AMS above: an empty one cannot be printed from, so the pick would be dropped.

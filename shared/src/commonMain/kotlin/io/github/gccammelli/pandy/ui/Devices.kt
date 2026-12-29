@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.LocalPlatform
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.amsSlotArt
@@ -514,7 +515,7 @@ private fun FilamentCard(p: Printer, onClick: () -> Unit) = Card(padding = andro
         }
         Gap(8.dp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            trays.forEachIndexed { i, s -> SlotTile(s, "${'A' + a.index - 1}${i + 1}", Modifier.weight(1f)) }
+            trays.forEachIndexed { i, s -> SlotTile(s, a.slotLabel(i), Modifier.weight(1f)) }
         }
     }
     if (p.ams.isNotEmpty() && visibleExt.isNotEmpty()) Gap(12.dp)
