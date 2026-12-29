@@ -102,13 +102,15 @@ object SequenceGcode {
         val v = if (DECIMAL.matches(text.trim())) text.trim().toDouble() else Double.NaN
         return if (v.isFinite()) v else null
     }
-    private val BARE = setOf("G", "M", "T")
+    private val BARE = setOf("G", "M", "T", "N")
     /** What follows the "*" of a line number's checksum. */
     private val CHECKSUM = Regex("""[0-9]+\s*""")
     /** A number with an exponent or without. */
     private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
     private val NUMBERED = setOf("G0", "G1", "G2", "G3", "G92")
+    /** G0 to G3 without their leading zeros. */
+    private val MOVES = setOf("G", "G1", "G2", "G3")
     /** Commands that change how all later moves are read: the plane of arcs, inches, absolute or relative. */
     private val MODES = setOf("G17", "G18", "G19", "G20", "G21", "G90", "G91", "M82", "M83")
     /** The M commands Pandy reads coordinates from; their words are checked like a G command's. */
@@ -408,6 +410,8 @@ object SequenceGcode {
             // The same goes for a letter without its number: "M 104 S400".
             // And for what follows a "*" without being a checksum: "M190*S351".
             var strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written in BARE
+            // "N-5 G1", "G+1": some printers read a number there.
+            if (written.length > 1 && written[0] in "GMTN" && written[1] in "+-.") strange = true
             if (code < semi && cmd != "M117" && !CHECKSUM.matches(t.subSequence(code + 1, semi).toString())) strange = true
             args.clear()
             var glued = odd || written[0].isDigit() // whether a word may hold more than a letter and its number
@@ -455,15 +459,17 @@ object SequenceGcode {
 
         /**
          * Looks at a line that isn't written as slicers write it for what a printer that needs no spaces may read there.
-         * "G1 X110Y110Z10E100" lays material. So may "G1 Z3e1", but not "extruderTemp=220". A second command within a word
+         * "G1 X110Y110Z10E100" lays material, and so may "G1 Z3e1" and "G1 X5SE1": in a move every E with a number counts.
+         * In other G commands one within a name doesn't ("G9111 extruderTemp=220 size_e5=1"). A second command within a word
          * ("M400G1", "G1 X5M104 S400") would go unseen, and so would a mode the later moves depend on ("G91X0", "N5G91").
          */
         private fun look(t: CharSequence, from: Int, to: Int) {
             laysGlued = false; commandGlued = false
             var start = from
             if (t[start].uppercaseChar() == 'N') { start++; while (start < to && t[start] in '0'..'9') start++ }
-            var moves = false
-            var named = false // whether this is within a name ("temperature-5"); "G1 XYE5" has none
+            var g = false // whether a G command has begun that isn't G92
+            var moves = false // whether G0 to G3 has, however it is spelled
+            var named = false // whether this is within a name
             for (k in start until to) {
                 val next = if (k + 1 < to) t[k + 1] else ' '
                 val before = if (k > start) t[k - 1] else ' '
@@ -473,9 +479,10 @@ object SequenceGcode {
                         var end = k + 1; while (end < to && t[end] in '0'..'9') end++
                         val name = ch + t.subSequence(k + 1, end).toString().trimStart('0')
                         if (k == start && name in MODES && (start > from || end < to && !t[end].isWhitespace())) commandGlued = true
-                        if (ch == 'G' && name != "G92") moves = true
+                        if (ch == 'G' && name != "G92") g = true
+                        if (name in MOVES) moves = true
                     }
-                    'E' -> if (moves && !named && (next in "+-.0123456789" || next.isWhitespace() && (before.isWhitespace() || before in '0'..'9'))) laysGlued = true
+                    'E' -> if (g && (moves || !named) && (next in "+-.0123456789" || next.isWhitespace() && (before.isWhitespace() || before in '0'..'9'))) laysGlued = true
                 }
                 named = (t[k] == '_' || t[k].isLetter()) && (named || t[k].uppercaseChar() !in "XYZIJKRFE")
             }

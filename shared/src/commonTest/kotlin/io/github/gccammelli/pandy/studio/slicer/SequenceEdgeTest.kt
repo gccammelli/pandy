@@ -250,7 +250,7 @@ class SequenceEdgeTest {
         // No trailing newline; bare letters; words that only look like line numbers or tool changes.
         assertEquals(emptyList(), problems(high + "G1 Z22"))
         for (g in listOf("G1 X", "G1 E", "G1 Z22 E")) assertTrue(problems(high + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
-        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").one().contains("N may move"))
+        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").let { p -> p.size == 2 && "not written as slicers write it" in p[0] && "N may move" in p[1] })
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nNOPE\n").one().contains("NOPE may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nTX\n").one().contains("TX may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nX10 Y20\n").one().contains("X10 may move"))
