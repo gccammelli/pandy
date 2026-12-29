@@ -43,6 +43,9 @@ object Safety {
         val levels = "G29" in commands || "M1002" in commands
         if (!homes || !levels) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
         for (line in gcode.lineSequence()) {
+            // Only these set a temperature ("M104" to "M191"). Patterns are slow on a phone, and a file has a million lines.
+            val first = line.indexOfFirst { !it.isWhitespace() }
+            if (first < 0 || !line.startsWith("M1", first, ignoreCase = true)) continue
             val code = line.substringBefore(';').trim()
             val cmd = command.find(code)?.groupValues?.get(1)?.uppercase() ?: continue
             val limit = when (cmd) { "M104", "M109" -> MAX_NOZZLE; "M140", "M190" -> MAX_BED; "M141", "M191" -> MAX_CHAMBER; else -> continue }
