@@ -115,6 +115,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.cos
@@ -487,14 +488,19 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     // A filament the plate doesn't print with needs no question. What the slicer then really used is checked again before the start.
     val used = pr.plates.firstOrNull { it.index == plate }?.filaments
     val mismatches = materialMismatches(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
-    // Whether the slicer can slice for these spools. Until it says so, or when it can't, the print keeps the designer's settings and asks.
+    // Whether the slicer can slice for these spools, null while it's being asked: Print waits for that, so the question doesn't
+    // change under the user's finger. A slicer that can't, or doesn't answer, leaves the designer's settings and the question.
     val differs = mismatches.isNotEmpty() && !Repo.demo
-    val slicesForSpools by androidx.compose.runtime.produceState(false, differs, phone, slicer) {
-        value = differs && try {
-            withContext(Dispatchers.Default) { if (phone) io.github.gccammelli.pandy.phoneSlicesForSpools(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")) else slicer?.slicesForSpools() == true }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
+    // Not keyed on [slicer], which can be a new object on every recomposition.
+    var slicesForSpools by remember(differs, phone) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(differs, phone) {
+        slicesForSpools = differs && try {
+            withTimeoutOrNull(10_000) {
+                withContext(Dispatchers.Default) { if (phone) io.github.gccammelli.pandy.phoneSlicesForSpools(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")) else slicer?.slicesForSpools() == true }
+            } == true
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
     }
-    val replaces = slicesForSpools && spoolProfiles(p, pr.filaments.size, mismatches) != null
+    val replaces = slicesForSpools == true && spoolProfiles(p, pr.filaments.size, mismatches) != null
     val replacedNote = if (replaces) replacementText(mismatches, (used ?: pr.filaments).size > 1) { chipLabel(p, it) } else null
     val unknownNote = unknownMaterials(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
         .takeIf { it.isNotEmpty() }?.let { found -> unknownText(found) { chipLabel(p, it) } }
@@ -533,7 +539,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             slicerSettingsCount = slicerSettings.size, openSlicerSettings = { view = PrepareView.SlicerSettings },
             print = {
                 confirmPrint = true
-            }, step = step, needsAccessCode = p.model != "H3C" && !Repo.demo && savedLan == null, canPrint = Repo.demo || (p.model != "H3C" && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady), code = code,
+            }, step = step, needsAccessCode = p.model != "H3C" && !Repo.demo && savedLan == null, canPrint = Repo.demo || (p.model != "H3C" && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null)), code = code,
             setCode = { code = it }, modelNotice = shortModel(pr.printerModel)?.takeIf { it != p.model }?.let { "Prepared for ${p.model}; the designer's ${it} profile will be converted by Pandy Slicer." },
             mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { p.model == "H3C" }, help = { help = it }, printFailure = printFailure,
             // Studio's tab offers the plugin while it is missing.
