@@ -65,7 +65,19 @@ class RepositoryLiveTest {
             Repo.stop()
             assertEquals(listOf("Metering failed"), sent.toList())
             assertEquals(listOf("Metering failed"), Repo.pastAlerts.map { it.text })
-        } finally { Repo.stop(); Repo.notifier = before }
+            // On screen it is listed without a notification; with notifications off, or in the demo, neither.
+            fun another() = Repo::class.java.getDeclaredMethod("alert", List::class.java, List::class.java).apply { isAccessible = true }.let { alert ->
+                fun at(status: String) = listOf(Printer(info, mapOf(info.ids.getValue("sensor.print_status").let { it to Entity(it, status, JsonObject(emptyMap())) })))
+                alert.invoke(Repo, at("running"), at("finish"))
+            }
+            Repo.visible = true; another()
+            assertEquals(2, Repo.pastAlerts.size); assertEquals(1, sent.size)
+            Repo.setNotify(false); another()
+            Repo.setNotify(true); Repo.setSetting("demo", "true"); another()
+            assertEquals(2, Repo.pastAlerts.size); assertEquals(1, sent.size)
+            Repo.setSetting("demo", null); Repo.setSetting("past_alerts", "not a list")
+            assertEquals(emptyList(), Repo.pastAlerts)
+        } finally { Repo.stop(); Repo.notifier = before; Repo.visible = false }
     }
 
     @Test fun liveDemoUpdatesStateAndStopsWithoutARealPrinter() = runTest {

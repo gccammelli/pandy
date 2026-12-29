@@ -240,6 +240,15 @@ class NotifyTest {
         assertEquals(listOf("Problem 1"), told(at(2), at(50, 1), at(0), at(50, 1))) // a zero is a reading that is missing
     }
 
+    @Test fun aMessageWithoutACodeIsKnownByItsWords() {
+        fun without(hms: Int) = printer("running", hms, code = { "" })
+        assertEquals(listOf("Problem 1"), told(running(), without(1), running(), without(1)))
+    }
+
+    @Test fun aPastTimeIsShownAsDayAndClock() {
+        assertTrue(Regex("""\d{1,2} Dec \d\d:\d\d""").matches(io.github.gccammelli.pandy.ui.formatPastTime(1_797_854_400_000)))
+    }
+
     @Test fun oldNotificationsSurviveSaving() {
         val alert = PastAlert(1L, "SN", "X1C needs attention", "Problem 1")
         assertEquals(listOf(alert), json.decodeFromString<List<PastAlert>>(json.encodeToString(listOf(alert))))
