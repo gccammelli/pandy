@@ -1,5 +1,8 @@
 package io.github.gccammelli.pandy
 
+import kotlin.time.Clock
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -54,6 +57,7 @@ object Repo {
     private val liveJob = MutableStateFlow<Job?>(null)
     /** Shows print alerts; null where the platform can't (iOS). */
     var notifier: Notifier? = null
+    private val alerts = PrintAlerts()
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
     var visible = false
 
@@ -395,10 +399,19 @@ object Repo {
     }
 
     private fun alert(before: List<Printer>?, now: List<Printer>) {
-        val n = notifier ?: return
-        if (visible || !notify || demo) return
-        for (p in now) printEvent(before?.firstOrNull { it.serial == p.serial }, p)?.let { n.showEvent(it) }
+        for (p in now) {
+            // Followed also while nothing is shown: what was on the screen is not news afterwards.
+            val event = alerts.next(before?.firstOrNull { it.serial == p.serial }, p) ?: continue
+            if (demo || !notify) continue
+            remember(PastAlert(Clock.System.now().toEpochMilliseconds(), p.serial, event.title, event.text))
+            if (!visible) notifier?.showEvent(event)
+        }
     }
+
+    /** Newest first; see [PAST_ALERTS]. */
+    val pastAlerts: List<PastAlert> get() = readSetting("past_alerts")?.let { runCatching { json.decodeFromString<List<PastAlert>>(it) }.getOrNull() }.orEmpty()
+
+    private fun remember(alert: PastAlert) = writeSetting("past_alerts", json.encodeToString((listOf(alert) + pastAlerts).take(PAST_ALERTS)))
 
     /** Dispatches a printer control action (pause, resume, stop) by serial, e.g. from a push notification action. */
     /** Returns the running action so callers can wait for it, or null when the printer is not known (yet). */

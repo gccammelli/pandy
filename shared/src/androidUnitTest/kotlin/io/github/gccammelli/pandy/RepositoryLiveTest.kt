@@ -32,6 +32,42 @@ class RepositoryLiveTest {
         for (field in listOf("ha","extras")) Repo::class.java.getDeclaredField(field).apply { isAccessible=true }.set(Repo,backend)
     }
 
+    @Test fun aMessageThatBlinksIsNotifiedOnceAndListed() = runTest {
+        val demo = FakeHomeAssistant()
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val before = Repo.notifier
+        try {
+            val info = demo.printers().single()
+            fun reading(message: Boolean) = buildJsonObject {
+                putJsonObject("a") {
+                    fun add(key: String, state: String, attrs: String = "{}") = putJsonObject(info.ids.getValue(key)) {
+                        put("s", state); put("a", json.parseToJsonElement(attrs))
+                    }
+                    add("sensor.print_status", "running")
+                    add("binary_sensor.hms_errors", if (message) "on" else "off",
+                        if (message) """{"Count":"1","1-Code":"HMS_0C00_0200_0002_0001","1-Error":"Metering failed"}""" else "{}")
+                }
+            }
+            val fed = kotlinx.coroutines.CompletableDeferred<Unit>()
+            init(object : HaBackend by demo {
+                override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                    listOf(false, true, false, true, false, true).forEach { onEvent(reading(it)) }
+                    fed.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+            })
+            Repo.notifier = object : Notifier {
+                override fun show(key: String, title: String, text: String) { sent += text }
+            }
+            Repo.visible = false
+            Repo.start()
+            withContext(Dispatchers.Default) { withTimeout(5000) { fed.await() } }
+            Repo.stop()
+            assertEquals(listOf("Metering failed"), sent.toList())
+            assertEquals(listOf("Metering failed"), Repo.pastAlerts.map { it.text })
+        } finally { Repo.stop(); Repo.notifier = before }
+    }
+
     @Test fun liveDemoUpdatesStateAndStopsWithoutARealPrinter() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         try {

@@ -2,6 +2,9 @@ package io.github.gccammelli.pandy
 
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
+import kotlinx.serialization.encodeToString
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -167,6 +170,22 @@ class ScreenTest {
                 }
             }
         }
+    }
+
+    @Test fun machineAssistantListsRecentNotifications() {
+        val p = st.printers.orEmpty().first()
+        Repo.setSetting("past_alerts", json.encodeToString(listOf(
+            PastAlert(1_798_551_660_000, p.serial, "${p.name} needs attention", "Filament exposure metering failed."),
+            PastAlert(1_798_551_000_000, "another printer", "Other", "Not this one"),
+        )))
+        try {
+            show("Recent notifications") { AssistantScreen(p) }
+            compose.onNodeWithText("Filament exposure metering failed.").assertExists()
+            compose.onNodeWithText("Not this one").assertDoesNotExist()
+            System.getenv("PANDY_SHOT")?.let { path -> java.io.File(path).outputStream().use { out ->
+                compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, out)
+            } }
+        } finally { Repo.setSetting("past_alerts", null) }
     }
 
     @Test fun connectionShowsDirectSetup() = show("Pandy") { Connect() }
