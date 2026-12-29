@@ -138,6 +138,51 @@ class OrienterTest {
         o.scale = Vec3(0f, 1f, 1f); assertNull(offered.hit(c + Vec3(0f, 0f, 200f), Vec3(0f, 0f, -1f)))
     }
 
+    @Test fun whatIsDoneToAnObjectWhileAutoOrientWorksStays() = studio { s ->
+        val a = s.put("A", mushroom); val b = s.put("B", mushroom); val c = s.put("C", mushroom)
+        s.orienter.auto(); a.rotZ = 40f; b.scale = Vec3(2f, 2f, 2f); s.done()
+        assertEquals(listOf(0f, 0f), listOf(a.rotX, b.rotX)); assertEquals(40f, a.rotZ); assertEquals(180f, kotlin.math.abs(c.rotX))
+        s.orienter.auto(a.id); a.rotZ = 50f; s.done(); assertEquals(0f, a.rotX); assertNull(s.notice, "it was never judged as it stands now")
+    }
+
+    @Test fun goingToAnotherPlateStopsAutoOrientingTheFirst() = studio { s ->
+        val a = s.put("A", mushroom); s.put("B", mushroom)
+        s.orienter.auto(); s.addPlate(); s.done()
+        assertEquals(0f, a.rotX); assertEquals("Auto orient stopped, because you went to another plate.", s.notice)
+        // One object is turned wherever it is.
+        s.selectPlate(0); s.orienter.auto(a.id); s.selectPlate(1); s.done(); assertEquals(180f, kotlin.math.abs(a.rotX))
+    }
+
+    @Test fun autoOrientingThePlateArrangesItEvenWhenNothingTurns() = studio { s ->
+        val a = s.put("A", Shapes.box(20f, 20f, 5f)); val b = s.put("B", Shapes.box(20f, 20f, 5f))
+        a.x = 100f; a.y = 100f; b.x = 100f; b.y = 100f
+        s.orienter.auto(); s.done()
+        assertTrue(a.x != b.x || a.y != b.y); assertEquals("Every object already stands the way it prints best.", s.notice)
+    }
+
+    @Test fun aFilesLayerHeightsOutlastSettingsChangedWhileTipped() = studio { s ->
+        val fromFile = LayerHeights(imported = listOf(0.0, 0.2, 10.0, 0.1))
+        val o = s.put("box", Shapes.box(10f, 10f, 10f)); o.layers = fromFile
+        val range = listOf(HeightRange(0.0, 2.0, 0.1))
+        o.rotX = 90f; s.setLayers(o.id, o.layers.copy(ranges = range)); s.shareLayers(o.id); s.setLayers(o.id, o.layers.copy(ranges = emptyList()))
+        o.rotX = 0f; assertEquals(fromFile, o.layers)
+        o.rotX = 90f; s.resetLayers(o.id); o.rotX = 0f; assertEquals(LayerHeights.UNIFORM, o.layers)
+        s.resetLayers(99)
+        // Adaptive chosen while tipped is what counts once it stands again.
+        o.layers = fromFile; o.rotX = 90f; s.setLayers(o.id, LayerHeights(adaptive = io.github.gccammelli.pandy.studio.layers.Adaptive())); o.rotX = 0f
+        assertNull(o.layers.imported); assertNotNull(o.layers.adaptive)
+    }
+
+    @Test fun anOutlineMovesWithItsObjectWithoutBeingWorkedOutAgain() {
+        val o = PlateObject.of(1, SceneObject("gear", Shapes.gear(), Mat4.identity())); o.rotX = 30f; o.x = 50f; o.y = 60f
+        val (first, height) = o.footprint()
+        o.x = 80f; o.y = 40f; val (moved, _) = o.footprint()
+        assertEquals(o.worldBounds().size.z.toDouble(), height, 1e-4)
+        assertEquals(first.map { it.x + 30 to it.y - 20 }.size, moved.size)
+        first.zip(moved).forEach { (p, q) -> assertEquals(p.x + 30, q.x, 1e-6); assertEquals(p.y - 20, q.y, 1e-6) }
+        val b = o.worldBounds(); assertEquals(b.min.x.toDouble(), moved.minOf { it.x }, 1e-3); assertEquals(b.max.y.toDouble(), moved.maxOf { it.y }, 1e-3)
+    }
+
     private val mushroom = Shapes.lathe(listOf(0f to 0f, 6f to 0f, 6f to 35f, 25f to 35f, 25f to 40f, 0f to 40f))
 
     @Test fun autoOrientTurnsOneObjectAndLeavesTheOthersWhereTheyAre() = studio { s ->

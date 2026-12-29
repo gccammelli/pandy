@@ -61,6 +61,10 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
     /** Turns object [id], or every object of the plate being edited, the way it prints best; several are then arranged, as they may no longer fit where they stood. */
     fun auto(id: Long? = null) {
         val targets = scene.objects.filter { id == null || it.id == id }.ifEmpty { return }
+        val plate = scene.current
+        // What each object is like now: one that is turned or resized while this works keeps what was done to it.
+        fun shape(o: PlateObject) = listOf(o.rotX, o.rotY, o.rotZ, o.scale)
+        val before = targets.map(::shape)
         run(if (targets.size == 1) "Finding the best way up" else "Finding the best way up for ${targets.size} objects") {
             val angle = studio.supportAngle()
             // Copies of one model that stand alike need working out only once.
@@ -73,11 +77,16 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
                 }.firstOrNull()
             }
             if (studio.state is SliceState.Running) return@run
-            val turned = targets.zip(ways).filter { (o, down) -> down != null && o in scene.objects }
-            if (turned.isEmpty()) { say(if (targets.size == 1) "${targets[0].name} already stands the way it prints best." else "Every object already stands the way it prints best."); return@run }
-            turned.forEach { (o, down) -> o.face(down!!) }
-            if (id == null && scene.objects.size > 1) studio.arrange()
-            changed()
+            if (id == null && scene.current != plate) { say("Auto orient stopped, because you went to another plate."); return@run }
+            val untouched = targets.indices.filter { targets[it] in scene.allObjects && shape(targets[it]) == before[it] }
+            val turned = untouched.mapNotNull { i -> ways[i]?.let { targets[i] to it } }
+            turned.forEach { (o, down) -> o.face(down) }
+            // The whole plate is arranged even when nothing had to turn: that is what was asked for.
+            val arranged = id == null && scene.objects.size > 1
+            if (arranged) studio.arrange()
+            if (turned.isNotEmpty() || arranged) changed()
+            if (turned.isEmpty() && untouched.size == targets.size)
+                say(if (targets.size == 1) "${targets[0].name} already stands the way it prints best." else "Every object already stands the way it prints best.")
         }
     }
 

@@ -920,6 +920,12 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         o.layers = layers; scene.touch(); invalidate()
     }
 
+    /** Gives an object uniform layers again, forgetting a profile from its file. */
+    fun resetLayers(id: Long) {
+        val o = scene.allObjects.firstOrNull { it.id == id } ?: return
+        o.resetLayers(); scene.touch(); invalidate()
+    }
+
     /** Gives every object on the plate being edited the layer settings of object [id]. */
     fun shareLayers(id: Long) {
         val from = scene.objects.firstOrNull { it.id == id } ?: return

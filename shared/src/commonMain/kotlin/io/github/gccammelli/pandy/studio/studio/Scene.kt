@@ -72,11 +72,15 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
     private var ownLayers by mutableStateOf(io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM)
     /**
      * How this object's layer heights are made: uniform, adaptive, ranges or a profile from its file. That profile is for
-     * the object as it stood in the file: tipped over, the object goes without it, and has it back when it stands up again.
+     * the object as it stood in the file: tipped over, the object goes without it, and has it back when it stands up again,
+     * whatever other layer settings change meanwhile. Only [resetLayers] then drops it.
      */
     var layers: io.github.gccammelli.pandy.studio.layers.LayerHeights
-        get() = ownLayers.let { if (it.imported != null && !rotation.upright) it.copy(imported = null) else it }
-        set(value) { ownLayers = value }
+        get() = ownLayers.let { if (it.imported != null && (it.adaptive != null || !rotation.upright)) it.copy(imported = null) else it }
+        set(value) { ownLayers = if (!rotation.upright && value.imported == null) value.copy(imported = ownLayers.imported) else value }
+
+    /** Back to uniform layers, without the file's profile too. */
+    fun resetLayers() { ownLayers = io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM }
 
     /** How the object is turned; [rotX], [rotY] and [rotZ] in one. */
     var rotation: Rotation
@@ -112,21 +116,31 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
         return Box(b.min + move, b.max + move)
     }
 
+    private var outlineMemo: Pair<List<Any>, List<io.github.gccammelli.pandy.studio.model.P2>>? = null
     private var footprintMemo: Pair<List<Any>, Pair<List<io.github.gccammelli.pandy.studio.model.P2>, Double>>? = null
 
     /**
-     * The object's outline on the bed (convex hull of its placed mesh) and its height, for the by-object check. Kept
-     * until the object moves, turns or is scaled: a drag asks for it at every frame.
+     * The object's outline on the bed (convex hull of its placed mesh) and its height. The outline's shape is kept until
+     * the object turns or is scaled, and only moved with it: a drag asks for it at every frame.
      */
     fun footprint(): Pair<List<io.github.gccammelli.pandy.studio.model.P2>, Double> {
         val key = listOf(x, y, rotX, rotY, rotZ, scale)
         footprintMemo?.let { (k, v) -> if (k == key) return v }
-        val placed = mesh.transformed(transform())
-        val p = placed.positions
-        val pts = (0 until placed.vertexCount).map { io.github.gccammelli.pandy.studio.model.P2(p[it * 3].toDouble(), p[it * 3 + 1].toDouble()) }
-        val out = io.github.gccammelli.pandy.studio.model.Planar.hull(pts) to placed.bounds().size.z.toDouble()
+        val b = localBounds()
+        val dx = (x - b.center.x).toDouble(); val dy = (y - b.center.y).toDouble()
+        val out = outline().map { io.github.gccammelli.pandy.studio.model.P2(it.x + dx, it.y + dy) } to (b.max.z - b.min.z).toDouble()
         footprintMemo = key to out
         return out
+    }
+
+    /** The outline after rotation and scale, before moving on the bed. */
+    private fun outline(): List<io.github.gccammelli.pandy.studio.model.P2> {
+        val key = listOf(rotX, rotY, rotZ, scale)
+        outlineMemo?.let { (k, v) -> if (k == key) return v }
+        val placed = mesh.transformed(orientation())
+        val p = placed.positions
+        val pts = (0 until placed.vertexCount).map { io.github.gccammelli.pandy.studio.model.P2(p[it * 3].toDouble(), p[it * 3 + 1].toDouble()) }
+        return io.github.gccammelli.pandy.studio.model.Planar.hull(pts).also { outlineMemo = key to it }
     }
 
     fun copy(newId: Long) = PlateObject(newId, name, mesh).also {
