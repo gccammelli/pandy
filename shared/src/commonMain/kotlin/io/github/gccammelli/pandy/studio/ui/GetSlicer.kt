@@ -20,6 +20,11 @@ import io.github.gccammelli.pandy.ApiException
 import io.github.gccammelli.pandy.LocalPlatform
 import io.github.gccammelli.pandy.failureText
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -112,16 +117,72 @@ fun reconcilePluginUpdate(ui: io.github.gccammelli.pandy.PlatformUi): Boolean {
 }
 
 /**
+ * The slicer plugin being downloaded, for the first install and for updates. It belongs to Pandy's session, not to a screen:
+ * it goes on when the user opens another tab, and its end (or failure) is there when they come back.
+ */
+object SlicerDownload {
+    /** One download. Each has its own progress: one that was cancelled but hasn't stopped yet can't change the next one's. */
+    private class Attempt { var progress by mutableStateOf<Float?>(null) }
+    private var current by mutableStateOf<Attempt?>(null)
+    val busy get() = current != null
+    /** 0–1 of the download; null while the release, or a file downloaded earlier, is checked. */
+    val progress get() = current?.progress
+    var error by mutableStateOf<String?>(null); private set
+    /** The release that was on offer when [error] happened: it says nothing about a later one. */
+    var errorFor: String? = null; private set
+    /** Android was asked to install the plugin for the first time ([GetSlicer]). */
+    var handed by mutableStateOf(false)
+    /** What was started last is the first install, not an update. */
+    private var first = false
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+    private var job: Job? = null
+
+    /** Runs [work], which reports its progress, unless a download is running already. */
+    fun start(first: Boolean = false, work: suspend (progress: (Float) -> Unit) -> Unit) {
+        if (busy) return
+        this.first = first
+        val me = Attempt()
+        current = me; error = null
+        // Undispatched: a tap is answered at once, also when there is nothing to download.
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try { work { me.progress = it } }
+            catch (e: CancellationException) { throw e }
+            catch (e: Throwable) { if (current === me) { errorFor = StudioSession.pluginUpdate?.version; error = failureText(e) } }
+            finally { if (current === me) current = null }
+        }
+    }
+
+    /** Stops the download, and forgets an earlier failure. What has arrived is kept for the next one. */
+    fun cancel() { current = null; job?.cancel(); job = null; error = null }
+
+    /** Studio found the plugin installed: the first install is over, however it went. An update is left alone. */
+    fun installed() { if (first) reset() }
+
+    fun reset() { cancel(); handed = false; first = false }
+}
+
+@Composable
+private fun DownloadProgress() {
+    val p = SlicerDownload.progress
+    if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
+    else LinearProgressIndicator({ p }, Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
+    Gap(8.dp)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        T(if (p == null) "Checking…" else "Downloading… ${(p * 100).toInt()}%", 13.sp, C.Sub, modifier = Modifier.weight(1f))
+        T("Cancel", 14.sp, C.Sub, modifier = Modifier.clickable(onClick = SlicerDownload::cancel).padding(4.dp))
+    }
+}
+
+/**
  * Updates the installed slicer plugin through the same checked download as the first install (the release's SHA-256,
  * Pandy's signature). [why]: what the update fixes, when a slice needed it.
  */
 @Composable
 fun UpdateSlicer(why: String? = null, onClose: (() -> Unit)? = null) {
     val ui = LocalPlatform.current
-    val scope = rememberCoroutineScope()
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val busy = SlicerDownload.busy
+    // Goes with the card (the notice stays): the next card may offer a newer one.
+    DisposableEffect(Unit) { onDispose { if (SlicerDownload.error == NO_NEWER_SLICER) SlicerDownload.cancel() } }
     val next = StudioSession.pluginUpdate
     // Kept for the session, so leaving Studio while Android installs it doesn't lose it.
     val target = StudioSession.pluginInstalling
@@ -138,46 +199,35 @@ fun UpdateSlicer(why: String? = null, onClose: (() -> Unit)? = null) {
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Update the slicer", 16.sp, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (onClose != null) T("Not now", 14.sp, C.Sub, modifier = Modifier.clickable(onClick = onClose).padding(4.dp))
+            if (onClose != null) T("Not now", 14.sp, C.Sub, modifier = Modifier.clickable { SlicerDownload.cancel(); onClose() }.padding(4.dp))
         }
         why?.let { Gap(4.dp); T(it, 14.sp, C.Red, lh = 20.sp) }
         Gap(4.dp)
         T(pluginVersions(ui.slicerPluginVersion(), next?.version) + " " + UPDATE_CHECKS, 14.sp, C.Sub, lh = 20.sp)
         Gap(12.dp)
         if (busy) {
-            val p = progress
-            if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
-            else LinearProgressIndicator({ p }, Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
-            Gap(8.dp)
-            T(if (p == null) "Checking…" else "Downloading… ${(p * 100).toInt()}%", 13.sp, C.Sub)
+            DownloadProgress()
         } else AccentButton(if (handed) "Update again" else "Update slicer") {
-            busy = true; error = null; progress = null
-            scope.launch {
-                try {
-                    // Already installed meanwhile: nothing to do. Nothing newer published: don't download it again.
-                    if (reconcilePluginUpdate(ui)) return@launch
-                    val latest = ui.latestSlicerPlugin()
-                    // Read after the release: Android may have installed it meanwhile.
-                    if (reconcilePluginUpdate(ui)) return@launch
-                    val have = ui.slicerPluginVersion()
-                    if (have != null && !pluginUpdateAvailable(have, latest.version)) {
-                        // Said where it outlives this card: the stale offer (and with it the card) goes.
-                        error = NO_NEWER_SLICER; StudioSession.notice = NO_NEWER_SLICER; StudioSession.pluginUpdate = null
-                    }
-                    else {
-                        if (StudioSession.notice == NO_NEWER_SLICER) StudioSession.notice = null // a newer one replaces it
-                        StudioSession.pluginUpdate = latest
-                        ui.updateSlicerPlugin(latest) { progress = it } // the release just checked, not a new read
-                        StudioSession.pluginInstalling = latest.version; StudioSession.pluginAttempt++
-                    }
+            SlicerDownload.start { progress ->
+                // Already installed meanwhile: nothing to do. Nothing newer published: don't download it again.
+                if (reconcilePluginUpdate(ui)) return@start
+                val latest = ui.latestSlicerPlugin()
+                // Read after the release: Android may have installed it meanwhile.
+                if (reconcilePluginUpdate(ui)) return@start
+                val have = ui.slicerPluginVersion()
+                if (have != null && !pluginUpdateAvailable(have, latest.version)) {
+                    // Said where it outlives this card: the stale offer (and with it the card) goes.
+                    StudioSession.notice = NO_NEWER_SLICER; StudioSession.pluginUpdate = null
+                    throw ApiException(NO_NEWER_SLICER)
                 }
-                catch (e: CancellationException) { throw e }
-                catch (e: Throwable) { error = failureText(e) }
-                finally { busy = false }
+                if (StudioSession.notice == NO_NEWER_SLICER) StudioSession.notice = null // a newer one replaces it
+                StudioSession.pluginUpdate = latest
+                ui.updateSlicerPlugin(latest, progress) // the release just checked, not a new read
+                StudioSession.pluginInstalling = latest.version; StudioSession.pluginAttempt++
             }
         }
         if (handed && !busy) { Gap(8.dp); T("Confirm the update when Android asks, then slice again.", 13.sp, C.Sub, lh = 18.sp) }
-        error?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+        SlicerDownload.error?.takeIf { SlicerDownload.errorFor == next?.version }?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
     }
 }
 
@@ -190,11 +240,8 @@ const val SLICER_CONSENT = "The add-on is downloaded from GitHub, not from your 
 @Composable
 fun GetSlicer() {
     val ui = LocalPlatform.current
-    val scope = rememberCoroutineScope()
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var handed by remember { mutableStateOf(false) }
+    val busy = SlicerDownload.busy
+    val handed = SlicerDownload.handed
     Column(Modifier.fillMaxSize().background(C.Bg).verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp)) {
         Gap(20.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -218,22 +265,12 @@ fun GetSlicer() {
             T(SLICER_CONSENT, 14.sp, C.Sub, lh = 20.sp)
             Gap(16.dp)
             if (busy) {
-                val p = progress
-                if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
-                else LinearProgressIndicator({ p }, Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Track)
-                Gap(8.dp)
-                T(if (p == null) "Checking…" else "Downloading… ${(p * 100).toInt()}%", 13.sp, C.Sub)
+                DownloadProgress()
             } else AccentButton(if (handed) "Install again" else "Download and install") {
-                busy = true; error = null; progress = null
-                scope.launch {
-                    try { ui.installSlicerPlugin { progress = it }; handed = true }
-                    catch (e: CancellationException) { throw e }
-                    catch (e: Throwable) { error = failureText(e) }
-                    finally { busy = false }
-                }
+                SlicerDownload.start(first = true) { progress -> ui.installSlicerPlugin(progress); SlicerDownload.handed = true }
             }
             if (handed && !busy) { Gap(8.dp); T("Confirm the installation when Android asks. Studio opens here as soon as it is done.", 13.sp, C.Sub, lh = 18.sp) }
-            error?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+            SlicerDownload.error?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
         }
         Gap(12.dp)
         SetupNote("How Pandy slices on the phone, and how the slicer is tested against Bambu Studio.", "docs/studio.md")
