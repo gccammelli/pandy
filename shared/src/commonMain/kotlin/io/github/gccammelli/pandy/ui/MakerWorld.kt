@@ -435,7 +435,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                             accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) && slicedAs(it.slicedFor, m.slicedFor) }
                     }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Load ${it.slicedFor}, or open the model in Pandy Studio, choose the ${it.loaded} there and slice it again.") }
                     // The slicer can name a filament otherwise than the project, which matches another tray than the sheet showed: never print from that unseen.
-                    if (plainSpool == null) chosen.forEachIndexed { i, tray ->
+                    if (projectNow.filaments.isNotEmpty()) chosen.forEachIndexed { i, tray ->
                         val type = sliced.filaments[i]["type"]
                         val seen = onSheet.getOrNull(ids[i] - 1) ?: throw ApiException("The slicer used a filament the project doesn't name ($type); refusing to print")
                         if (seen != tray) throw ApiException("The plate was sliced for $type, which matches ${chipLabel(livePrinter, tray)}, not ${chipLabel(p, seen)} as shown. " +

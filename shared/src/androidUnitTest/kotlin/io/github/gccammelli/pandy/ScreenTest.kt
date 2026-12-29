@@ -1486,6 +1486,15 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    @Test fun aPlainModelIsPrintedFromTheOnlyHolderWhoseSpoolIsNotKnown() {
+        val (_,closed) = prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",noSpools=true,model=stlBytes())
+        liveStatus("idle",loaded=false,ams=false)
+        compose.onNodeWithText("No loaded filament is known, so this model is sliced for PLA.",substring=true).assertExists()
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.isNotEmpty() || closed.get() }
+        assertEquals(emptyList<String>(),messages.toList()); assertEquals(1,startedPrints()); org.junit.Assert.assertTrue(closed.get())
+    }
+
     @Test fun aPlainModelSlicedForAnotherMaterialThanThePickedSpoolAsksBeforePrinting() {
         val spool = printer.loadedSpools().first().second
         val (_,closed) = prepareRealPrint("""[{"id":"1","type":"Other","color":"#FFFFFF"}]""",keepAms=true,model=stlBytes())
