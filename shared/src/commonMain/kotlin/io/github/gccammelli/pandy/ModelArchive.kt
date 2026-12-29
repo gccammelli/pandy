@@ -66,11 +66,12 @@ private fun archivedModels(archive: ZipArchive, onStep: () -> Unit): List<Archiv
     return archive.names.mapNotNull { entry ->
         onStep()
         val parts = entry.split('/', '\\')
-        if (!isPrintableModel(parts.last()) || parts.any { it == "__MACOSX" || it.startsWith(".") && it != "." && it != ".." }) return@mapNotNull null
-        val folders = parts.dropLast(1).map(::visibleName).filter { it.isNotBlank() && it != "." && it != ".." }
+        val shownName = trimmedName(parts.last())
+        if (shownName.substringAfterLast('.', "").lowercase() !in MODEL_ENDINGS || parts.any { it == "__MACOSX" || it.startsWith(".") && it != "." && it != ".." }) return@mapNotNull null
+        val folders = parts.dropLast(1).map(::trimmedName).filter { it.isNotBlank() && it != "." && it != ".." }
         val folder = folders.joinToString("/")
         // Names that differ only in what can't be seen get a number.
-        val name = shown.next(folder + "/" + visibleName(parts.last())).substringAfterLast('/')
+        val name = shown.next(folder + "/" + shownName).substringAfterLast('/')
         ArchivedModel(archive, entry, folder, name, archive.size(entry))
     }.sortedWith(compareBy<ArchivedModel> { it.folder.lowercase() }.thenBy { it.name.lowercase() })
 }

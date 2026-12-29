@@ -106,12 +106,18 @@ fun downloadName(guessed: String): String {
 /** [name] without what can't be seen: text-direction and other control characters. */
 internal fun visibleName(name: String) = name.filterNot { it in DIRECTION_CONTROLS || it.isISOControl() }
 
+/** [visibleName] without the spaces, line ends and invisible signs around it, which would hide its ending. */
+internal fun trimmedName(name: String) = visibleName(name).trim { it.isWhitespace() || it.category == CharCategory.FORMAT }
+
 /** Whether [name] ends like a 3D model or an archive of them, so that it can be trusted over a server's missing file type. */
 fun isModelOrArchive(name: String) = '.' in name && name.substringAfterLast('.').lowercase() in
     setOf("stl", "3mf", "obj", "step", "stp", "iges", "igs", "ply", "amf", "zip", "7z", "rar")
 
 /** Files Pandy can slice: STL and 3MF. [name] may carry a query string. */
-fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in setOf("stl", "3mf") }
+fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in MODEL_ENDINGS }
+
+/** Endings of files Pandy can slice. */
+internal val MODEL_ENDINGS = setOf("stl", "3mf")
 
 /**
  * Thingiverse and Printables pages. Thingiverse makes its downloads in the page and saves them as an anonymous blob, so this

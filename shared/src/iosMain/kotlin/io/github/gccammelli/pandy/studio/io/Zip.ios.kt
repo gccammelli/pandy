@@ -5,7 +5,6 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.crc32
 import io.github.gccammelli.pandy.inflateRaw
 import io.github.gccammelli.pandy.zipStored
-import kotlin.coroutines.cancellation.CancellationException
 
 actual fun isOutOfMemory(e: Throwable) = e is OutOfMemoryError
 
@@ -31,16 +30,18 @@ actual object Zip {
         override val names get() = listed.keys
         override fun size(name: String) = listed.getValue(name).size
         override fun obstacle(name: String) = listed.getValue(name).obstacle
-        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { e ->
+        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { e -> Steps(onStep).run { reading { unpack(name, e, this) } } }
+
+        private fun unpack(name: String, e: Listed, onStep: () -> Unit): ByteArray {
             if (e.obstacle != null) bad("$name can't be unpacked (${e.obstacle})")
             onStep()
             val raw = bytes.copyOfRange(e.start, e.start + e.packed)
             val data = when (e.method) {
                 0 -> raw.also { if (e.packed.toLong() != e.size) bad("invalid stored entry") }
-                else -> runCatching { inflateRaw(raw, e.size.toInt(), onStep) }.getOrElse { if (isOutOfMemory(it) || it is CancellationException) throw it; bad("invalid data") }
+                else -> runCatching { inflateRaw(raw, e.size.toInt(), onStep) }.getOrElse { if (isOutOfMemory(it)) throw it; bad("invalid data") }
             }
             if (crc32(data, onStep).toLong() and 0xffffffffL != e.crc) bad("$name is damaged")
-            data
+            return data
         }
     }
 
@@ -49,14 +50,17 @@ actual object Zip {
      * Unlike Android's reader this one needs a sound directory: it refuses an archive without one, and one that gives a wrong count or
      * place for its entries.
      */
-    actual fun open(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): ZipArchive {
-        val e = endRecord(bytes)
+    actual fun open(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): ZipArchive = Steps(onStep).run { reading { listed(bytes, this, maxEntries) } }
+
+    private fun listed(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): ZipArchive {
+        val e = endRecord(bytes, onStep)
         if (e < 0) bad("missing ZIP signature")
-        var count = bytes.u16(e + 10).toLong(); var directory = bytes.u32(e + 16)
+        var count = bytes.u16(e + 10).toLong(); var length = bytes.u32(e + 12); var directory = bytes.u32(e + 16)
         // ZIP64: a locator just before the end record points to a longer one.
         val long = if (e >= 20 && bytes.u32(e - 20) == 0x07064b50L) bytes.u64(e - 12) else -1
-        if (long in 0..e - 76L && bytes.u32(long.toInt()) == 0x06064b50L) { count = bytes.u64(long.toInt() + 32); directory = bytes.u64(long.toInt() + 48) }
+        if (long in 0..e - 76L && bytes.u32(long.toInt()) == 0x06064b50L) { count = bytes.u64(long.toInt() + 32); length = bytes.u64(long.toInt() + 40); directory = bytes.u64(long.toInt() + 48) }
         if (directory !in 0..bytes.size.toLong() || count !in 0..(bytes.size - directory) / 46) bad("directory out of range")
+        if (count == 0L && length != 0L) bad("no entries in a directory that isn't empty") // they would go missing unseen
         var i = directory.toInt()
         val entries = ArrayList<Listed>(); val names = ArrayList<ByteArray>()
         var total = 0L
@@ -105,14 +109,16 @@ actual object Zip {
      * the file and which comes right after the directory it describes goes first, then one that at least ends with the file. Failing
      * both, as when bytes were added to the file, it is the last one there is.
      */
-    private fun endRecord(bytes: ByteArray): Int {
+    private fun endRecord(bytes: ByteArray, onStep: () -> Unit): Int {
         var ending = -1
         for (e in bytes.size - 22 downTo maxOf(0, bytes.size - 22 - 0xffff)) if (bytes.u32(e) == 0x06054b50L && e + 22 + bytes.u16(e + 20) == bytes.size) {
+            onStep()
+            if (bytes.u16(e + 10) == 0 && bytes.u32(e + 12) != 0L) continue // no entries in a directory that isn't empty: not one
             if (bytes.u32(e + 12) + bytes.u32(e + 16) == e.toLong() || e >= 20 && bytes.u32(e - 20) == 0x07064b50L) return e
             if (ending < 0) ending = e
         }
         var last = bytes.size - 22
-        while (ending < 0 && last >= 0 && bytes.u32(last) != 0x06054b50L) last--
+        while (ending < 0 && last >= 0 && bytes.u32(last) != 0x06054b50L) { if (last and 0xFFFF == 0) onStep(); last-- }
         return if (ending >= 0) ending else last
     }
 

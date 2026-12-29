@@ -147,6 +147,15 @@ class ModelArchiveTest {
         }
     }
 
+    @Test fun whatSurroundsANameDoesntHideItsEnding() {
+        val names = listOf("a.stl\u200B", "b.stl ", "c.stl\r\n", "\uFEFFd.STL", "e.stl\u2028", "f.stl\u202C\u00A0", "what?.stl", " folder \u200B/g.3mf\t")
+        val models = many(zipStored(names.map { it to if ("3mf" in it) threeMf else stl }))
+        assertEquals(listOf(" a.stl", " b.stl", " c.stl", " d.STL", " e.stl", " f.stl", " what?.stl", "folder g.3mf"), models.map { "${it.folder} ${it.name}" })
+        for (m in models) assertEquals(m.name, m.unpack().name)
+        assertEquals("a.stl", one("p.zip", zip("a.stl\u200B" to stl, "._a.stl\u200B" to stl, "a.stl x" to stl)).name)
+        assertEquals("a\u200Db.stl", trimmedName("a\u200Db.stl")) // inside a name, a joined emoji for one, it stays
+    }
+
     @Test fun oddFolderPartsAreLeftOutOfWhatIsShown() {
         val models = many(zip("./a/./x.stl" to stl, "b//y.stl" to stl, "c/\u202E/z.stl" to stl, "/d/w.stl" to stl))
         assertEquals(listOf("a x.stl", "b y.stl", "c z.stl", "d w.stl"), models.map { "${it.folder} ${it.name}" })

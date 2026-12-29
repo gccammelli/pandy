@@ -152,15 +152,18 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
         printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null) fileDownload = it }, saving = fileDownload != null) { sheetBack = it } }
     }
     choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
-        openPrintSheet(it).also { taken -> if (taken) choice = null else platform.toast(PRINT_SHEET_BUSY) }
+        // Closed in the moment the model got ready: nothing opens any more.
+        choice !== d || openPrintSheet(it).also { taken -> if (taken) choice = null else platform.toast(PRINT_SHEET_BUSY) }
     }) }
     fileDownload?.let { d ->
         LaunchedEffect(d) {
             try {
                 val bytes = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
-                // Asked for on the print sheet: that stays until the file is here, to try again if it isn't.
-                if (printDownload?.original?.file === d) printDownload = null
-                platform.saveFile(d.name, downloadMime(d.name), bytes) { e -> platform.toast(e?.message ?: "Saved ${d.name}") }
+                platform.saveFile(d.name, downloadMime(d.name), bytes) { e ->
+                    // Asked for on the print sheet: that stays until the file is saved, to try again after a failure or a cancel.
+                    if (e == null && printDownload?.original?.file === d) printDownload = null
+                    platform.toast(e?.message ?: "Saved ${d.name}")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -516,7 +519,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             getSlicer = if (p.model != "H3C" && phone && !phoneAvailable && platform.studio != null) ({ close(); Nav.stack.clear(); Nav.tab = io.github.gccammelli.pandy.studio.ui.STUDIO_TAB }) else null,
             openInStudio = studioModel?.let { model -> { close(); io.github.gccammelli.pandy.studio.ui.StudioSession.open(name + if (stlSource != null) ".stl" else ".3mf", model, project = false, plate = plate); Unit } },
         )
-        PrepareView.Preview -> PreviewView(p, pr, plate, auto, manualMapping, presets, plainColor = pickedSpool?.second?.color, back = { view = PrepareView.Prepare })
+        PrepareView.Preview -> PreviewView(p, pr, plate, auto, manualMapping, presets, plainColor = pickedSpool?.second?.color, loading = !previewLoaded, back = { view = PrepareView.Prepare })
         PrepareView.SlicerSettings -> AdvancedSlicerSettingsForBackend(slicer.takeUnless { phone }, slicerSettings, back = { view = PrepareView.Prepare }, phoneSettings = if (phone) ({ io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")) }) else null) { values, info ->
             slicerSettings = values; slicerSettingInfo = info; view = PrepareView.Prepare
         }
@@ -843,7 +846,7 @@ private fun HelpSheet(topic: String, close: () -> Unit) = Sheet(close, topic, ce
 }
 
 @Composable
-private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int>?, manualMapping: Map<String, Int>, presets: Boolean, plainColor: Long?, back: () -> Unit) {
+private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int>?, manualMapping: Map<String, Int>, presets: Boolean, plainColor: Long?, loading: Boolean, back: () -> Unit) {
     var showPlate by remember { mutableStateOf(true) }
     var scheme by remember { mutableStateOf(PreviewScheme.Model) }
     var custom by remember { mutableStateOf<Map<Int, Long>>(emptyMap()) }
@@ -879,7 +882,7 @@ private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int
         Card(radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
             Box(Modifier.fillMaxWidth().height(280.dp).clip(RoundedCornerShape(12.dp)).background(C.Fill), contentAlignment = Alignment.Center) {
                 mesh?.let { PreviewMeshCanvas(it, displayColors, showPlate, onInteracting = { interacting3d = it }) } ?: if (showPlate && image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else T("3D preview unavailable", 24.sp, C.Faint, FontWeight.Bold)
+                else T(if (loading) "Loading…" else "3D preview unavailable", 24.sp, C.Faint, FontWeight.Bold)
             }
             if (project.filaments.isEmpty()) {
                 // A plain model has no colours of its own: it is shown in the spool picked for it, so there is nothing to customise.

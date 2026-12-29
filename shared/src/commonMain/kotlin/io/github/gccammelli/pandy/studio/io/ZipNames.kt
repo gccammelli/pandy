@@ -5,6 +5,18 @@ package io.github.gccammelli.pandy.studio.io
 /** Why an archive with more entries than allowed is refused. */
 internal const val TOO_MANY = "The file has too many files in it"
 
+/** An onStep whose exception, of any type, gets out of a reader as it is: readers take some types for a damaged archive. */
+internal class Steps(private val onStep: () -> Unit) : () -> Unit {
+    private var stopped: Throwable? = null
+
+    override fun invoke() = try { onStep() } catch (e: Throwable) { stopped = e; throw e }
+
+    /** Throws again what [onStep] threw, if it did. */
+    fun check() { stopped?.let { throw it } }
+
+    fun <R> reading(read: () -> R): R = try { read() } catch (e: Throwable) { check(); throw e }
+}
+
 /** The [ZipObstacle] of an entry with these [flags] and packing [method]: stored and deflated ones can be read. */
 internal fun obstacle(flags: Int, method: Int) = if (flags and 1 != 0) ZipObstacle.Password else if (method != 0 && method != 8) ZipObstacle.Packing else null
 

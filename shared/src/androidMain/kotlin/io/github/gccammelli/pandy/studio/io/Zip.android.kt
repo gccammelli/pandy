@@ -25,17 +25,21 @@ actual object Zip {
         val validSignature = bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4b.toByte() &&
             ((bytes[2] == 0x03.toByte() && bytes[3] == 0x04.toByte()) || (bytes[2] == 0x05.toByte() && bytes[3] == 0x06.toByte()) || (bytes[2] == 0x07.toByte() && bytes[3] == 0x08.toByte()))
         require(validSignature) { "Malformed ZIP archive: missing ZIP signature" }
-        list(bytes, onStep, maxEntries)?.let { return Archive(bytes, it) }
-        // Without a directory every entry would mean going through the file from its start: once, for a copy that has one.
-        val copy = copied(bytes, onStep, maxEntries)
-        return Archive(copy, requireNotNull(list(copy, onStep, maxEntries)) { "Malformed ZIP archive: no usable directory" })
+        val steps = Steps(onStep)
+        return steps.reading {
+            list(bytes, steps, maxEntries)?.let { Archive(bytes, it) } ?: run {
+                // Without a directory every entry would mean going through the file from its start: once, for a copy that has one.
+                val copy = copied(bytes, steps, maxEntries)
+                Archive(copy, requireNotNull(list(copy, steps, maxEntries)) { "Malformed ZIP archive: no usable directory" })
+            }
+        }
     }
 
     private class Archive(private val bytes: ByteArray, private val listed: Map<String, Listed>) : ZipArchive() {
         override val names get() = listed.keys
         override fun size(name: String) = listed.getValue(name).length
         override fun obstacle(name: String) = listed.getValue(name).obstacle
-        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { unpack(bytes, it, onStep) }
+        override fun read(name: String, onStep: () -> Unit) = listed[name]?.let { entry -> Steps(onStep).run { reading { unpack(bytes, entry, this) } } }
     }
 
     /** The entries a stream reader finds in [bytes], written to a new archive as they are read: never all of them unpacked. */
@@ -77,7 +81,7 @@ actual object Zip {
      * read too, as the desktop slicers write them even in small projects. Null when the archive has no central directory
      * this can follow (inconsistent), so the stream reader can try.
      */
-    private fun list(bytes: ByteArray, onStep: () -> Unit, maxEntries: Int): Map<String, Listed>? = try { central(bytes, onStep, maxEntries) } catch (e: IndexOutOfBoundsException) { null }
+    private fun list(bytes: ByteArray, steps: Steps, maxEntries: Int): Map<String, Listed>? = try { central(bytes, steps, maxEntries) } catch (e: IndexOutOfBoundsException) { steps.check(); null }
 
     /** An entry as the directory lists it; [start]: where its [packed] bytes are. */
     private data class Listed(val name: String, val method: Int, val crc: Long, val start: Long, val packed: Long, val length: Long, val obstacle: ZipObstacle?)
@@ -90,7 +94,8 @@ actual object Zip {
         var i = bytes.size - 22
         while (i >= maxOf(0, bytes.size - 22 - 0xffff)) {
             if (u32(bytes, i) == 0x06054b50L && i + 22L + u16(bytes, i + 20) == size) {
-                if (u32(bytes, i + 16) + u32(bytes, i + 12) == i.toLong()) {
+                // No entries in a directory that isn't empty is no end record either.
+                if (u32(bytes, i + 16) + u32(bytes, i + 12) == i.toLong() && (u16(bytes, i + 10) != 0 || u32(bytes, i + 12) == 0L)) {
                     end = i; count = u16(bytes, i + 10); dirOffset = u32(bytes, i + 16)
                     if (count == 0xffff && maxEntries >= count) return null
                     break
@@ -99,7 +104,7 @@ actual object Zip {
                 val z = if (i >= 20 && u32(bytes, i - 20) == 0x07064b50L) u64(bytes, i - 12) else -1
                 if (z in 0..i - 76L && u32(bytes, z.toInt()) == 0x06064b50L) {
                     val at = z.toInt(); val entries = u64(bytes, at + 32); val offset = u64(bytes, at + 48)
-                    if (offset in 0..z && u64(bytes, at + 40) == z - offset && entries in 0..(z - offset) / 46) { end = at; count = entries.toInt(); dirOffset = offset; break }
+                    if (offset in 0..z && u64(bytes, at + 40) == z - offset && entries in 0..(z - offset) / 46 && (entries != 0L || z == offset)) { end = at; count = entries.toInt(); dirOffset = offset; break }
                 }
             }
             i--

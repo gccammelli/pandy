@@ -51,7 +51,7 @@ private sealed interface Choice {
 /**
  * Asks what to do with a file that a site Pandy only browses handed over: print it or save it. Print fetches it once, opens a ZIP
  * and lets the person pick one of its models; [print] then gets that model for the print sheet, where everything else is decided. When it can't take it
- * (false), the question comes back.
+ * (false), the question comes back; true ends it, also when the person closed it meanwhile.
  * [save] gets the download, with its bytes when they are here already. Closing the sheet at any point stops and forgets it all.
  */
 @Composable

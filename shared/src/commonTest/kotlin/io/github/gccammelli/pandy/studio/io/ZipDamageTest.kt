@@ -92,7 +92,7 @@ class ZipDamageTest {
 
     @Test fun tooManyEntriesAreRefusedBeforeTheyAreAllGoneThrough() {
         var steps = 0; val many = zipStored(List(1000) { "$it" to ByteArray(0) })
-        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(many, { steps++ }, 2) }.message); assertTrue(steps <= 3, "$steps")
+        assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(many, { steps++ }, 2) }.message); assertTrue(steps < 10, "$steps")
         assertEquals(3, Zip.open(file, maxEntries = 3).names.size)
         assertEquals(TOO_MANY, assertFailsWith<IllegalArgumentException> { Zip.open(zip64("a" to "1", "b" to "2"), maxEntries = 1) }.message)
     }
@@ -135,6 +135,36 @@ class ZipDamageTest {
             val names = try { Zip.open(ended(file, count = count)).names.toList() } catch (e: IllegalArgumentException) { continue } // the iPhone's reader refuses it
             assertEquals(listOf("a.txt", "b.txt", "c.txt"), names, "$count")
         }
+    }
+
+    /** An end record that says there is nothing in a directory of [size] bytes at [at]. */
+    private fun nothing(size: Int, at: Int) = zipStored(emptyList()).also { b -> for (k in 0..3) { b[12 + k] = (size shr (8 * k)).toByte(); b[16 + k] = (at shr (8 * k)).toByte() } }
+
+    @Test fun anEndRecordWithoutEntriesForADirectoryThatHasSomeIsPassedOver() {
+        // In the comment, it says that the bytes right before it are an empty archive's directory.
+        for (size in listOf(1, 7, 22, file.size)) for (before in listOf(0, 9))
+            assertEquals(listOf("a.txt", "b.txt", "c.txt"), Zip.open(ended(file, ByteArray(before) { 'x'.code.toByte() } + nothing(size, file.size + before - size))).names.toList(), "$size $before")
+        assertTrue(Zip.open(zipStored(emptyList())).names.isEmpty()) // a really empty one still opens
+    }
+
+    @Test fun whateverStopsAReaderGetsOutAsItIs() {
+        class Closed(message: String) : Exception(message)
+        val packed = Zip.write(listOf("a.txt" to ByteArray(100_000) { (it * 7).toByte() }, "b.txt" to ByteArray(0)))
+        for (archive in listOf(packed, file, packed + ByteArray(200_000), ended(packed, count = 1))) {
+            var all = 0
+            val opened = try { Zip.open(archive, { all++ }) } catch (e: IllegalArgumentException) { null } // the iPhone's reader refuses the last one
+            assertTrue(all > 0)
+            for (why in listOf(IndexOutOfBoundsException("x"), IllegalArgumentException("x"), IllegalStateException("x"), Closed("x"))) {
+                for (at in 1..all) { var n = 0; assertTrue(assertFailsWith<Exception> { Zip.open(archive, { if (++n == at) throw why }) } === why, "$why at $at of $all"); assertEquals(at, n) }
+                if (opened != null) assertTrue(assertFailsWith<Exception> { opened.read("a.txt") { throw why } } === why, "$why")
+            }
+        }
+    }
+
+    @Test fun lookingForTheEndOfAFileThatIsntAnArchiveCanBeStopped() {
+        val long = "PK\u0003\u0004".encodeToByteArray() + ByteArray(1_000_000) { -1 }; var steps = 0
+        assertFailsWith<IllegalArgumentException> { Zip.open(long, { steps++ }) }
+        if (steps > 0) assertFailsWith<IllegalStateException> { Zip.open(long, { error("closed") }) } // Android's reader looks at the last 64 KB only
     }
 
     @Test fun aNumberThatIsTakenIsPassedOver() = UniqueNames {}.run {

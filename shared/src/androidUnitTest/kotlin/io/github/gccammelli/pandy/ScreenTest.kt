@@ -53,7 +53,7 @@ class ScreenTest {
         override fun setDarkBars(dark: Boolean) = Unit
         override fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit) {
             savedFiles += Triple(name,mime,bytes)
-            done(saveFileError)
+            if (!saveCancelled) done(saveFileError)
         }
         override fun openApp(androidPackage: String, storeUrl: String) = Unit
         override fun landscape(on: Boolean) = Unit
@@ -71,6 +71,8 @@ class ScreenTest {
     private val savedFiles = java.util.concurrent.CopyOnWriteArrayList<Triple<String,String,ByteArray>>()
     private var saveImageError: Throwable?=null
     private var saveFileError: Throwable?=null
+    /** As when the person leaves the system's save screen: nobody hears of it. */
+    private var saveCancelled=false
     private var commandFailure: String?=null
     private var filesFailure: String?=null
     private var filesFailureWithoutMessage=false
@@ -1251,6 +1253,39 @@ class ScreenTest {
             compose.onNodeWithText("Print").performClick(); waitForText("Which model"); compose.onNodeWithText("aaaaaaaaaa",substring=true).performClick(); waitForText("isn't a model Pandy can read")
             compose.onNodeWithText("Choose another model").assertIsDisplayed(); compose.onNodeWithText("Save the whole file instead").assertIsDisplayed()
         }
+    }
+
+    @Test fun aCancelledOrFailedSaveLeavesThePrintSheetToTryAgain() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "hollow.stl" to hollowStl))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("hollow.stl"); compose.onNodeWithText("hollow.stl").performClick(); waitForText("has no model in it")
+            fun save(times: Int) { compose.onNodeWithText("Save the whole file").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.size==times } }
+            saveCancelled=true; save(1); compose.onNodeWithText("Save the whole file").assertExists()
+            saveCancelled=false; saveFileError=java.io.IOException("Disk full"); save(2); org.junit.Assert.assertTrue(messages.contains("Disk full")); compose.onNodeWithText("Save the whole file").assertExists()
+            saveFileError=null; save(3); noText("Save the whole file"); org.junit.Assert.assertNull(debugDownload.value)
+            org.junit.Assert.assertTrue(savedFiles.all { it.third.contentEquals(zip) }); assertEquals(1,fetched())
+        }
+    }
+
+    /** The model gets ready after the X was pressed, but before the closed question has left the screen. */
+    @Test fun closingTheQuestionJustAsTheModelGetsReadyOpensNothing() {
+        val realOpen=openDownload; val ready=java.util.concurrent.CountDownLatch(1); val done=java.util.concurrent.atomic.AtomicBoolean()
+        openDownload={ name,bytes,step -> ready.await(5,java.util.concurrent.TimeUnit.SECONDS); realOpen(name,bytes,step).also { done.set(true) } }
+        try {
+            cults3dDownload("part.stl",{ stlBytes() }) { _,again ->
+                compose.onNodeWithText("Print").performClick(); waitForText("Opening…"); compose.mainClock.autoAdvance=false
+                val close=compose.onNodeWithContentDescription("Close").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                compose.runOnUiThread {
+                    ready.countDown(); val until=System.nanoTime()+5_000_000_000L
+                    while (!done.get() && System.nanoTime()<until) Thread.sleep(1)
+                    Thread.sleep(50) // its result waits for the main thread, where X is pressed first
+                    close()
+                }
+                repeat(30) { compose.mainClock.advanceTimeByFrame() }; compose.mainClock.autoAdvance=true; compose.waitForIdle()
+                org.junit.Assert.assertTrue(done.get()); org.junit.Assert.assertNull(debugDownload.value); noText("Opening…")
+                again(); compose.onNodeWithText("Print").performClick(); waitForText("Select a Print Profile")
+            }
+        } finally { openDownload=realOpen }
     }
 
     @Test fun aSingleModelThatDoesntFitIsNotTriedTwice() = shortOfMemory(9) { wraps ->
@@ -4387,6 +4422,7 @@ class ScreenTest {
             compose.onNodeWithText("Next").performClick()
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); calls.get()==1 }
+            compose.onNodeWithText("Loading…").assertExists(); compose.onNodeWithText("3D preview unavailable").assertDoesNotExist()
             compose.runOnIdle { back!!.invoke() } // leaving cancels the unfinished load and does not mark it done
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); calls.get()>=2 }
