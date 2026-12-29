@@ -100,16 +100,20 @@ data class PickedSpool(val tray: Int, val type: String, val color: Long, val fil
 }
 
 /**
- * Why filament [i] can't be printed from [tray], or null. A plate with several filaments changes them by itself, which only an
- * AMS does; and on a two-nozzle printer each filament is sliced for one nozzle, which an AMS may not feed. A plate with one
- * filament goes as before.
+ * Why filament [i] can't be printed from [tray], or null. On a two-nozzle printer each filament is sliced for one nozzle,
+ * which an AMS may not feed. A plate with several filaments also changes them by itself, which only an AMS does, and is
+ * refused when the nozzle can't be checked. A plate with one filament may print from an external spool, and goes as before
+ * when the file or the printer doesn't say the nozzle.
  */
 internal fun trayProblem(print: StudioPrint, p: Printer, i: Int, tray: Int): String? {
-    if (print.filaments.size < 2 || tray < 0) return null
-    if (!isAmsTrayId(tray)) return "A plate with several filaments takes them all from an AMS, not from an external spool."
+    val several = print.filaments.size > 1
+    if (tray < 0) return null
+    if (!isAmsTrayId(tray)) return if (several) "A plate with several filaments takes them all from an AMS, not from an external spool." else null
     if (!p.isDualNozzle) return null
-    val nozzle = print.nozzles.getOrNull(i) ?: return "The sliced file doesn't say which nozzle this filament is for. Slice the plate again."
-    val fed = p.trayNozzles(tray) ?: return "Pandy doesn't know which nozzle ${trayLabel(tray)} feeds, and this filament is for the $nozzle one."
+    val nozzle = print.nozzles.getOrNull(i)
+        ?: return if (several) "The sliced file doesn't say which nozzle this filament is for. Slice the plate again." else null
+    val fed = p.trayNozzles(tray)
+        ?: return if (several) "Pandy doesn't know which nozzle ${trayLabel(tray)} feeds, and this filament is for the $nozzle one." else null
     return if (nozzle in fed) null else "This filament was sliced for the $nozzle nozzle, and ${trayLabel(tray)} feeds the ${fed.first()} one. " +
         "Choose another spool, or set the filament's nozzle in Studio and slice again."
 }
@@ -132,7 +136,8 @@ fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = 
         return matched.mapIndexed { i, tray -> picked[i]?.takeIf { c -> loaded.any { (t, s) -> PickedSpool(t, s) == c } }?.tray ?: tray }
     }
     return print.filaments.mapIndexed { i, f ->
-        val sameType = loaded.holding(f["type"])
+        // A spool feeding the other nozzle is matched only when no other holds the type, so the sheet can say why.
+        val sameType = loaded.holding(f["type"]).let { all -> all.filter { trayProblem(print, p, i, it.first) == null }.ifEmpty { all } }
         picked[i]?.takeIf { c -> loaded.any { (tray, s) -> PickedSpool(tray, s) == c } }?.tray
             ?: (sameType.filter { it.first !in 247..255 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
             ?: p.unmatchedFallbackTray()
@@ -275,7 +280,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(f["color"].orEmpty())).border(1.dp, C.Line, CircleShape))
                 Spacer(Modifier.width(10.dp))
-                T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.takeIf { print.filaments.size > 1 }?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
+                T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
                 if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
                 T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
                 if (canChoose) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }

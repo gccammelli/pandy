@@ -158,6 +158,11 @@ class StudioFilamentsTest {
         chooseFilament(scene.objects[0].id, 1)
         assertIs<SliceState.Done>(sliced())
         set("wipe_tower_filament", Setting.One("9")); assertNull(filamentProblem(), "a filament that isn't there"); reset("wipe_tower_filament")
+        // Bambu Studio's "filament for features" settings print with the other one too.
+        for (key in listOf("wall_filament", "sparse_infill_filament", "solid_infill_filament")) {
+            set(key, Setting.One("1")); assertIs<SliceState.Failed>(sliced(), key); reset(key)
+            set(key, Setting.One("0")); assertNull(filamentProblem(), "0 is the object's own"); reset(key)
+        }
         // Only the supports in the other one is the same mix.
         set("enable_support", Setting.One("1")); set("support_interface_filament", Setting.One("1"))
         assertIs<SliceState.Failed>(sliced())
