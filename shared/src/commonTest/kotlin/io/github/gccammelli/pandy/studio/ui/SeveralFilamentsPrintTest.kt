@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.ui
 
+import io.github.gccammelli.pandy.MaterialMismatch
 import io.github.gccammelli.pandy.AmsInfo
 import io.github.gccammelli.pandy.Entity
 import io.github.gccammelli.pandy.LanConfig
@@ -76,6 +77,19 @@ class SeveralFilamentsPrintTest {
         assertEquals(listOf(254), studioMapping(print(f(1, blue)), printer(Unit(0, listOf(petg)), ext = blue)))
         // No AMS at all: nothing to change filaments with.
         assertEquals(listOf(-1, -1), studioTrays(plate, printer(ext = red)))
+    }
+
+    /** Each filament's material is compared with its own spool's, also when the plate leaves out numbers. */
+    @Test fun aSpoolOfAnotherMaterialIsNamedForItsFilament() {
+        val support = TestTray("GFS02", "Sup.PLA", "FFFFFF")
+        val p = printer(Unit(0, listOf(red, petg, support)))
+        // The support filament under the slicer's name for it; plain PLA doesn't take that spool.
+        val plate = print(f(1, red), f(3, support.copy(type = "PLA-S")))
+        assertEquals(listOf(0, -1, 2), studioMapping(plate, p)); assertEquals(emptyList(), studioMismatches(plate, p))
+        assertEquals(listOf(0, -1), studioTrays(print(f(1, red), f(2, white)), p))
+        val picked = mapOf(1 to p.pick(1))
+        assertEquals(listOf(MaterialMismatch(1, "PLA-S", 1, "PETG")), studioMismatches(plate, p, picked))
+        assertEquals(listOf(0, -1, 1), studioMapping(plate, p, picked), "the sheet asks; the user may go ahead")
     }
 
     @Test fun onTwoNozzlesATrayMustFeedTheNozzleItsFilamentWasSlicedFor() {

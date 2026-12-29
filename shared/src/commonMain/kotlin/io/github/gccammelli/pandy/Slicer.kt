@@ -273,8 +273,11 @@ internal class GrowingBytes {
 
 // ---------- 3MF projects ----------
 
-/** A plate of a project: [index] as Bambu Studio numbers them, its name and picture if the project has them. */
-data class ProjectPlate(val index: Int, val name: String, val picture: ByteArray?, val seconds: Int? = null, val grams: Double? = null, val parts: Int? = null, val bedType: String? = null)
+/**
+ * A plate of a project: [index] as Bambu Studio numbers them, its name and picture if the project has them. [filaments]: the
+ * project filaments (from 1) it prints with, null when the file doesn't say.
+ */
+data class ProjectPlate(val index: Int, val name: String, val picture: ByteArray?, val seconds: Int? = null, val grams: Double? = null, val parts: Int? = null, val bedType: String? = null, val filaments: Set<Int>? = null)
 
 /** What Pandy shows before printing a project: its plates, the printer it was made for, its filaments. */
 data class PreviewVertex(val x: Float, val y: Float, val z: Float)
@@ -283,7 +286,12 @@ data class PreviewMesh(val triangles: List<PreviewTriangle>)
 
 data class Project(val plates: List<ProjectPlate>, val printerModel: String?, val filaments: List<Pair<String, String>>, val sliced: Boolean,
                    val profileName: String? = null, val profileSummary: String? = null, val mesh: PreviewMesh? = null,
-                   val meshes: Map<Int, PreviewMesh> = emptyMap())
+                   val meshes: Map<Int, PreviewMesh> = emptyMap(), val nozzleTemps: List<Int> = emptyList(), val bedTemps: Map<String, List<Int>> = emptyMap()) {
+    /** "220 °C nozzle, 55 °C bed": what the project's profile gives filament [i] on [plate] ("textured_plate"), as far as it says.
+     *  Null for a plate that prints several filaments: its bed takes the hottest one's temperature. */
+    fun temperatures(i: Int, plate: String?): String? =
+        listOfNotNull(nozzleTemps.getOrNull(i)?.let { "$it °C nozzle" }, plate?.let(bedTemps::get)?.getOrNull(i)?.takeIf { it > 0 }?.let { "$it °C bed" }).joinToString().ifEmpty { null }
+}
 
 private suspend fun ByteArray.entry(vararg names: String) =
     zipEntry(size.toLong(), names.map { Regex(it) }) { o, l -> copyOfRange(o.toInt(), (o + l).toInt().coerceAtMost(size)) }?.second
@@ -298,6 +306,8 @@ suspend fun readProject(data: ByteArray, preview: Boolean = true): Project {
     fun list(k: String) = (settings?.get(k) as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
     val types = list("filament_type")
     val colours = list("filament_colour")
+    // One value per filament; files for printers with several nozzle types hold more, which are only clear when there is one filament.
+    fun temps(k: String) = list(k).map { it.toIntOrNull() ?: 0 }.let { all -> if (all.size == types.size) all else if (types.size == 1) all.take(1) else emptyList() }
     val model = data.entry("Metadata/model_settings\\.config")?.decodeToString().orEmpty()
     val defaultBed = settings?.s("curr_bed_type")
     val plateIds = XML_PLATE.findAll(model).mapNotNull { match ->
@@ -308,7 +318,7 @@ suspend fun readProject(data: ByteArray, preview: Boolean = true): Project {
     val plates = mutableListOf<ProjectPlate>()
     for ((i, n, bedType) in plateIds) {
         val metrics = sliceInfo?.let { sliceInfoMetrics(it, i) } ?: plateMetrics(data.entry("Metadata/plate_${i}\\.gcode"))
-        plates += ProjectPlate(i, n, data.entry("Metadata/plate_${i}\\.png"), metrics.seconds, metrics.grams, metrics.parts, bedType)
+        plates += ProjectPlate(i, n, data.entry("Metadata/plate_${i}\\.png"), metrics.seconds, metrics.grams, metrics.parts, bedType, metrics.filaments)
     }
     val profileSummary = listOfNotNull(
         settings?.s("layer_height")?.toDoubleOrNull()?.let { "${decimal(it)} mm layer" },
@@ -319,7 +329,8 @@ suspend fun readProject(data: ByteArray, preview: Boolean = true): Project {
     val mesh = meshes[plateIds.first().first] ?: meshes.values.firstOrNull()
     return Project(plates, (settings?.get("printer_model") as? JsonPrimitive)?.contentOrNull, types.mapIndexed { i, t -> t to (colours.getOrNull(i) ?: "#888888") },
         sliceInfo != null || data.entry("Metadata/plate_\\d+\\.gcode\\.md5") != null,
-        settings?.s("profile_name")?.takeIf { it.isNotBlank() }, profileSummary, mesh, meshes)
+        settings?.s("profile_name")?.takeIf { it.isNotBlank() }, profileSummary, mesh, meshes,
+        temps("nozzle_temperature").takeIf { all -> all.all { it > 0 } }.orEmpty(), listOf("cool_plate", "eng_plate", "hot_plate", "textured_plate", "supertack_plate").associateWith { temps("${it}_temp") })
 }
 
 /** The 3D preview meshes of a project, by plate. Slow on big models, so the Print sheet loads them only when the preview opens. */
@@ -531,13 +542,15 @@ fun previewMesh(xml: String): PreviewMesh? {
     return previewMeshes(xml, sources, mapOf(1 to emptySet()))[1]
 }
 
-private data class PlateMetrics(val seconds: Int?, val grams: Double?, val parts: Int?)
+private data class PlateMetrics(val seconds: Int?, val grams: Double?, val parts: Int?, val filaments: Set<Int>? = null)
 
 private fun sliceInfoMetrics(xml: String, plate: Int): PlateMetrics? {
     val block = (XML_PLATE.findAll(xml).firstOrNull { xmlMetadata(it.groupValues[1])["index"]?.toIntOrNull() == plate } ?: return null).groupValues[1]
     val metadata = xmlMetadata(block)
     val parts = Regex("""<object\b([^>]*)/?>""").findAll(block).count { xmlAttr(it.groupValues[1], "skipped") != "true" }
-    return PlateMetrics(metadata["prediction"]?.toIntOrNull(), metadata["weight"]?.toDoubleOrNull(), parts.takeIf { it > 0 })
+    val filaments = Regex("""<filament\b([^>]*)/?>""").findAll(block).map { xmlAttr(it.groupValues[1], "id")?.toIntOrNull() }.toList()
+    return PlateMetrics(metadata["prediction"]?.toIntOrNull(), metadata["weight"]?.toDoubleOrNull(), parts.takeIf { it > 0 },
+        filaments.takeIf { it.isNotEmpty() && null !in it }?.filterNotNull()?.toSet())
 }
 
 private fun plateMetrics(bytes: ByteArray?): PlateMetrics {

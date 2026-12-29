@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.ui
 
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.Spool
+import io.github.gccammelli.pandy.alikeMaterial
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.externalTray
 import io.github.gccammelli.pandy.printerPreset
@@ -41,7 +42,8 @@ internal fun modelOf(studio: Studio, p: Printer): PrinterModel? =
 /** The spools loaded on [p], for Studio's filament sheet; empty when Studio slices for another model or [p] is offline. */
 fun loadedFilaments(studio: Studio, p: Printer): List<LoadedFilament> = if (!p.online || !slicesFor(studio, p)) emptyList() else
     p.labelledSpools().map { (label, tray, s) ->
-        val own = studio.filamentChoices.firstOrNull { s.filamentId?.isNotBlank() == true && studio.library?.printerFilamentId(it) == s.filamentId }
+        // An ID and a material that contradict each other were set by another program: the material decides, as it does for the temperatures.
+        val own = studio.filamentChoices.firstOrNull { s.filamentId?.isNotBlank() == true && studio.library?.printerFilamentId(it) == s.filamentId && alikeMaterial(it.string("filament_type"), s.type) }
         LoadedFilament(label, s, p.spoolSource(tray, s), own ?: genericFor(studio.filamentChoices, s.type), own != null)
     }
 
