@@ -39,6 +39,9 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -197,6 +200,7 @@ fun sizeText(b: Long) = when { b >= 1_048_576 -> "${(b / 104_857.6).toInt() / 10
 private const val CHECK_PATIENCE_MS = 4_000L
 
 /** Print again: plate, filament mapping to the AMS, and Handy's print options. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val err = errorToast()
@@ -249,8 +253,11 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         else if (if (found == null) now == PrintFileCheck.Unknown && (late || declined) else !Repo.acceptedPrint(p.serial, f, plate, found)) asked = now
         else send()
     }
-    LaunchedEffect(p.serial, waiting, check, p.printing) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LaunchedEffect(p.serial, waiting, check, p.printing, sheet.targetValue) {
         slow = false
+        // On its way out the sheet is still here for a moment, but the person has left it: nothing is sent any more.
+        if (waiting && sheet.targetValue == SheetValue.Hidden) { waiting = false; return@LaunchedEffect }
         // Never on its own later: a print that began meanwhile can take hours.
         if (waiting && p.printing) { waiting = false; err("The printer is busy"); return@LaunchedEffect }
         if (waiting && check != null) { waiting = false; decide(late = true) } else if (waiting) { kotlinx.coroutines.delay(CHECK_PATIENCE_MS); slow = true }
@@ -279,7 +286,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         confirmButton = { TextButton(onClick = { waiting = false; if (check == null) send() else decide(late = true) }) { T("Print without waiting", color = C.Accent, weight = FontWeight.Medium) } },
         dismissButton = { TextButton(onClick = { waiting = false }) { T("Cancel", color = C.Sub) } },
     )
-    Sheet(close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
+    Sheet(sheet, close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
         if (canSend && !waiting) decide()
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {

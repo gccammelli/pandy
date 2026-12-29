@@ -26,6 +26,8 @@ import io.github.gccammelli.pandy.WebDownload
 import io.github.gccammelli.pandy.printerPreset
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.Platform
+import io.github.gccammelli.pandy.studio.io.HelperParts
+import io.github.gccammelli.pandy.studio.io.PartKind
 import io.github.gccammelli.pandy.studio.io.isOutOfMemory
 import io.github.gccammelli.pandy.studio.studio.ModelFile
 import io.github.gccammelli.pandy.studio.studio.Studio
@@ -166,14 +168,16 @@ object StudioSession {
         offer(s, nav, files)
     }
 
-    /** Files that wait for the user to say what they do to the project that is open. */
-    class Question(val studio: Studio, val nav: StudioNav, val files: List<Triple<String, ByteArray, Int>>)
+    /** Files that wait for the user to say what they do to the project that is open. [withoutHelpers]: as [put] was told. [from]: the batches they were opened in. */
+    class Question internal constructor(val studio: Studio, val nav: StudioNav, val files: List<Triple<String, ByteArray, Int>>, val withoutHelpers: List<Triple<String, ByteArray, Int>>, internal val from: List<Batch>)
 
     /** Files opened while the editor already holds some: null when there is nothing to ask. Answered with [answer]. */
     var asking by mutableStateOf<Question?>(null); private set
 
     /** Asks about [files], together with those already asked about: one answer goes for all of them. */
-    private fun ask(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) { asking = Question(s, nav, asking?.files.orEmpty() + files) }
+    private fun ask(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, withoutHelpers: List<Triple<String, ByteArray, Int>> = emptyList(), from: Batch? = null) {
+        asking = Question(s, nav, asking?.files.orEmpty() + files, asking?.withoutHelpers.orEmpty() + withoutHelpers, asking?.from.orEmpty() + listOfNotNull(from))
+    }
 
     /**
      * Opens files that arrived from outside the tab, where nothing says whether they are a new project or join this one,
@@ -183,6 +187,33 @@ object StudioSession {
     fun offer(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>) {
         if (asking != null || s.scene.allObjects.isNotEmpty()) ask(s, nav, files)
         else startOpening { if (put(s, nav, files, null)) showPlate(nav) }
+    }
+
+    /**
+     * Files opened together. [giveUp]: as [put] was told; null once one of them has opened, as the others join it. [from]:
+     * the batches they came from, whose other files join it too.
+     */
+    internal class Batch(giveUp: Set<Long>?, private val from: List<Batch> = emptyList()) {
+        var giveUp = giveUp; private set
+        fun opened() { giveUp = null; from.forEach { it.opened() } }
+    }
+
+    /** A file with parts that aren't solid ([helpers]), which waits for the user to say what becomes of it. */
+    class HelperQuestion internal constructor(val studio: Studio, val nav: StudioNav, val file: Triple<String, ByteArray, Int>, val helpers: HelperParts, internal val batch: Batch)
+
+    /** Files that aren't open because of such parts, asked about one by one. Answered with [answerHelpers]. */
+    val askingHelpers = mutableStateListOf<HelperQuestion>()
+
+    enum class HelperAnswer { OpenWithout, Print, Cancel }
+
+    /** The user's answer about the first of [askingHelpers]: opened without those parts, printed as it is, or neither. */
+    fun answerHelpers(answer: HelperAnswer) {
+        val q = askingHelpers.removeFirstOrNull() ?: return
+        when (answer) {
+            HelperAnswer.OpenWithout -> startOpening { if (put(q.studio, q.nav, listOf(q.file), q.batch, withoutHelpers = listOf(q.file))) showPlate(q.nav) }
+            HelperAnswer.Print -> open(q.file.first, q.file.second, project = true)
+            HelperAnswer.Cancel -> Unit
+        }
     }
 
     /** Runs [work], which opens files, after what is being opened already. It starts at once when nothing is. */
@@ -233,8 +264,14 @@ object StudioSession {
      * All are read first, off the main thread ([opening] says which), and then go in the editor together: cancelled
      * before that, nothing has changed. One that can't be opened is reported and left out; true when any opened. Call it
      * through [open] or [offer], so files open one at a time.
+     *
+     * A file with parts that aren't solid doesn't go in: the user is asked about it ([askingHelpers]). [withoutHelpers]:
+     * the files they agreed to open without them.
      */
-    internal suspend fun put(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, giveUp: Set<Long>?): Boolean {
+    internal suspend fun put(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, giveUp: Set<Long>?, withoutHelpers: List<Triple<String, ByteArray, Int>> = emptyList()): Boolean =
+        put(s, nav, files, Batch(giveUp), withoutHelpers)
+
+    private suspend fun put(s: Studio, nav: StudioNav, files: List<Triple<String, ByteArray, Int>>, batch: Batch, withoutHelpers: List<Triple<String, ByteArray, Int>>): Boolean {
         val read = ArrayDeque<Pair<Triple<String, ByteArray, Int>, ModelFile>>()
         val opened = mutableListOf<Triple<String, ByteArray, Int>>()
         val failed = mutableListOf<String>()
@@ -252,10 +289,14 @@ object StudioSession {
             }
             lastCall(read.isNotEmpty())
             // From here to the end nothing waits, so no Cancel comes in between. What is in the editor is let go of here.
-            if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }); read.clear() }
+            val giveUp = batch.giveUp
+            val held = read.filter { (file, content) -> !content.helpers.isEmpty && !(file in withoutHelpers && content.helpers.canBeLeftOut) }
+            read.removeAll(held)
+            held.forEach { (file, content) -> askingHelpers += HelperQuestion(s, nav, file, content.helpers, batch) }
+            if (giveUp != null && read.isNotEmpty() && !giveUp.containsAll(models(s))) { ask(s, nav, read.map { it.first }, withoutHelpers, batch); read.clear() }
             while (read.isNotEmpty()) {
                 val (file, content) = read.removeFirst()
-                try { s.addFile(content, file.third, giveUp != null && opened.isEmpty()); opened += file } catch (e: Throwable) { failed += openFailure(file.first, e) }
+                try { s.addFile(content, file.third, batch.giveUp != null, file in withoutHelpers); opened += file; batch.opened() } catch (e: Throwable) { failed += openFailure(file.first, e) }
             }
             if (failed.isNotEmpty()) notice = failed.joinToString("\n")
         } finally {
@@ -280,13 +321,13 @@ object StudioSession {
         asking = null
         if (replace == null) return
         val giveUp = if (replace) models(q.studio) else null
-        startOpening { if (put(q.studio, q.nav, q.files, giveUp)) showPlate(q.nav) }
+        startOpening { if (put(q.studio, q.nav, q.files, Batch(giveUp, q.from), q.withoutHelpers)) showPlate(q.nav) }
     }
 
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { SlicerDownload.reset(); cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; askingHelpers.clear(); print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**
@@ -380,6 +421,31 @@ fun OpenChoiceSheet(studio: Studio) {
     }
 }
 
+/** Asks what becomes of a file with parts that aren't solid, which the editor can't keep. One question at a time. */
+@Composable
+fun HelperPartsSheet() {
+    val q = StudioSession.askingHelpers.firstOrNull()?.takeIf { StudioSession.asking == null && StudioSession.opening == null } ?: return
+    val print = q.helpers.workInPrint; val open = q.helpers.canBeLeftOut
+    fun answer(a: StudioSession.HelperAnswer) = StudioSession.answerHelpers(a)
+    Sheet({ answer(StudioSession.HelperAnswer.Cancel) }, "Studio can't use all of this project", confirm = if (print) "Print the whole project" else null,
+        onConfirm = { answer(StudioSession.HelperAnswer.Print) }) {
+        T("${q.file.first} has ${q.helpers}. " + when {
+            print -> "Studio can't use them yet. Print slices the project as it was made, with them."
+            else -> "Neither Studio nor Print can use them yet. To keep them, slice the project on a computer, with the slicer it was made with."
+        }, 15.sp, C.Sub, lh = 20.sp)
+        Gap(10.dp)
+        T(when {
+            q.helpers.alone -> "It can't be opened in Studio without them: nothing solid would be left."
+            open -> "You can open it in Studio without them. The shape stays the same, but what they change or mark is lost."
+            PartKind.Negative in q.helpers.kinds -> "It can't be opened in Studio without them: negative parts cut into the model, and their holes would be filled."
+            else -> "It can't be opened in Studio without them: the shape could change."
+        }, 15.sp, C.Sub, lh = 20.sp)
+        Gap(16.dp)
+        if (open) OutlineButton("Open without them", C.Accent) { answer(StudioSession.HelperAnswer.OpenWithout) }
+        if (!print) Gap(16.dp)
+    }
+}
+
 /** A shared file's name with the extension Studio goes by: its own, else what the content is (a 3MF is a ZIP archive). */
 fun sharedModelName(name: String, bytes: ByteArray): String = when {
     name.lowercase().let { it.endsWith(".stl") || it.endsWith(".3mf") } -> name
@@ -411,6 +477,7 @@ fun StudioTab(p: Printer) {
     LaunchedEffect(studio, known, flow, p.serial) { studio.setConnectedNozzles(known, flow, p.serial) }
     val nav = StudioSession.nav
     LaunchedEffect(Unit) {
+        SlicerDownload.installed()
         // An update installed while Studio was away: its offer goes, and so does the failure it was for.
         reconcilePluginUpdate(ui)
         checkPluginUpdate(ui)
@@ -430,5 +497,6 @@ fun StudioTab(p: Printer) {
         }
     }
     OpenChoiceSheet(studio)
+    HelperPartsSheet()
     StudioSession.print?.let { StudioPrintSheet(it, p) { StudioSession.print = null } }
 }

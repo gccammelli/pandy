@@ -27,6 +27,11 @@ Before anything is installed Pandy checks that the file is the size and has the 
 is the slicer package and that it is signed with the same key as this Pandy. A file that fails any check is deleted
 and not offered for installing.
 
+The download goes on while you use Pandy's other tabs, and **Cancel** stops it. If you leave Pandy, Android may cut the
+connection after a while: the download then goes on from where it stopped when you come back. Android's question also
+waits until Pandy is on the screen. If you dismiss that question, **Install again** uses the downloaded file once it has
+passed all the checks again.
+
 Pandy only ever talks to a plugin signed with its own key, and the plugin only answers apps signed with that key
 (an Android `signature` permission). A Pandy built from source therefore needs a plugin built from source with the
 same key; the plugin from the releases works with Pandy from the releases.
@@ -145,6 +150,7 @@ slicer** again.
 * Objects print where they stand on the plate, turned as shown. Slicer plugins up to 0.1.8 rearranged them; Studio
   compares the sliced file with the plate and says so above **Print**, which still prints what the preview shows.
 * **Print** opens Pandy's print sheet: the printer, which loaded spool each filament uses, and the usual options.
+  When a spool holds another material than the plate was sliced for, Pandy names both and asks before it prints.
   Nothing is sent until you confirm there. The printer must be online, idle and reachable on the LAN
   ([LAN Only and Developer Mode](setup.md)), as for every other print Pandy starts.
 
@@ -200,8 +206,16 @@ Slicing is slower than on a computer: seconds for a small part, minutes for a fu
 ## Limits
 
 * One plate, whole objects: no painting, modifiers or cutting. The only per-object settings are the filament and layer heights.
-* The editor takes plain STL and 3MF files, not projects. On Android, the print sheet has **Open in Pandy Studio** for
-  plain files, but not projects. A 3MF project (several plates, its own print settings) opened with Pandy goes to the
-  print sheet the Models tab uses instead, which slices the original project with the slicer selected for model prints
-  ([details](slicer.md)).
+* A 3MF project opens in the editor as its plates of solid objects. Its own print settings, painting and filaments are
+  not kept, and neither are **parts that aren't solid**: negative parts, modifiers, support blockers and support
+  enforcers. Studio never prints those as plastic. It names them when the project is opened, and offers:
+  * **Print the whole project**: the print sheet the Models tab uses, which slices the original project with them, with
+    Bambu Studio ([details](slicer.md)). Not for OrcaSlicer's seam parts, PrusaSlicer's helper parts, and objects with
+    several copies in a file that another program wrote: Bambu Studio's command line would print those parts as solid.
+  * **Open without them**: the shape stays the same, and what they change or mark is lost. Not for negative parts, whose
+    holes would be filled, nor when nothing solid would be left.
+
+  A file is refused when it isn't clear which of its parts are solid, or when it uses 3MF objects of the types support,
+  solidsupport or surface, which the slicers refuse too.
+* A 3MF project opened from another app goes to that print sheet, which has **Open in Pandy Studio** for the editor.
 * Phones with a 64-bit ARM processor, Android 8 or newer.

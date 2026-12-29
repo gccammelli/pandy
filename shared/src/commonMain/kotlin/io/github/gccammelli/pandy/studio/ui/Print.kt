@@ -44,7 +44,15 @@ import io.github.gccammelli.pandy.isAmsTrayId
 import io.github.gccammelli.pandy.trayNozzles
 import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.uploadPrint
+import io.github.gccammelli.pandy.holding
 import io.github.gccammelli.pandy.loadedSpools
+import io.github.gccammelli.pandy.MaterialMismatch
+import io.github.gccammelli.pandy.alikeMaterial
+import io.github.gccammelli.pandy.materialMismatches
+import io.github.gccammelli.pandy.mismatchText
+import io.github.gccammelli.pandy.mismatchTitle
+import io.github.gccammelli.pandy.unknownMaterials
+import io.github.gccammelli.pandy.unknownText
 import io.github.gccammelli.pandy.printerPreset
 import io.github.gccammelli.pandy.printerStorage
 import io.github.gccammelli.pandy.startPrint
@@ -118,13 +126,13 @@ fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = 
     if (print.filaments.size > 1) {
         val matched = IntArray(print.filaments.size) { -1 }
         print.filaments.flatMapIndexed { i, f ->
-            loaded.filter { (tray, s) -> s.type.equals(f["type"], ignoreCase = true) && trayProblem(print, p, i, tray) == null }
+            loaded.holding(f["type"]).filter { (tray, _) -> trayProblem(print, p, i, tray) == null }
                 .map { (tray, s) -> Triple(colorDistance(s.color, io.github.gccammelli.pandy.hexColor(f["color"])), i, tray) }
         }.sortedWith(compareBy({ it.first }, { it.second }, { it.third })).forEach { (_, i, tray) -> if (matched[i] < 0 && tray !in matched) matched[i] = tray }
         return matched.mapIndexed { i, tray -> picked[i]?.takeIf { c -> loaded.any { (t, s) -> PickedSpool(t, s) == c } }?.tray ?: tray }
     }
     return print.filaments.mapIndexed { i, f ->
-        val sameType = loaded.filter { it.second.type.equals(f["type"], ignoreCase = true) }
+        val sameType = loaded.holding(f["type"])
         picked[i]?.takeIf { c -> loaded.any { (tray, s) -> PickedSpool(tray, s) == c } }?.tray
             ?: (sameType.filter { it.first !in 247..255 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
             ?: p.unmatchedFallbackTray()
@@ -172,29 +180,46 @@ fun trayLabel(tray: Int, h3c: Boolean = false): String = when {
 }
 
 /**
+ * The filaments of the plate whose spool holds another material than it was sliced for. Not the very spool a filament was sliced
+ * for when only its profile's name for a support filament differs ("PLA", not "PLA-S").
+ */
+fun studioMismatches(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<MaterialMismatch> {
+    val loaded = p.loadedSpools().toMap()
+    return materialMismatches(p, print.filaments.map { it["type"].orEmpty() }, studioTrays(print, p, picked))
+        .filter { m -> print.spools[m.filament].let { it == null || it != p.spoolSource(m.tray, loaded.getValue(m.tray)) } || !alikeMaterial(m.slicedFor, m.loaded) }
+}
+
+/**
  * Uploads the sliced plate and starts it, rechecking the printer and its filaments right before each step. [shown]: the
  * [studioSources] the user confirmed; the send stops if the plate would print from another tray, or if a tray holds
- * something else by then, also when no filament was set for it before.
+ * something else by then, also when no filament was set for it before. [accepted]: the spools of another material the user
+ * agreed to print from; any other one stops the print.
  */
 suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, timelapse: Boolean, leveling: Boolean, flow: Boolean,
-                            picked: Map<Int, PickedSpool> = emptyMap(),
+                            picked: Map<Int, PickedSpool> = emptyMap(), accepted: List<MaterialMismatch> = emptyList(),
                             start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
                             shown: List<Pair<Int, PickedSpool?>>? = null,
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
+    fun changed(): Nothing = throw ApiException("The loaded filament has changed. Review the print and try again.")
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
         // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
         requireStudioPicks(print, live, picked)
-        if (shown != null && studioSources(print, live, picked) != shown) throw ApiException("The loaded filament has changed. Review the print and try again.")
+        if (shown != null && studioSources(print, live, picked) != shown) changed()
         studioTrays(print, live, picked).withIndex().firstNotNullOfOrNull { (i, tray) -> trayProblem(print, live, i, tray) }?.let { throw ApiException(it) }
+        val found = studioMismatches(print, live, picked)
+        found.firstOrNull { it !in accepted }?.let {
+            throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, live.model == "H3C")} holds ${it.loaded}. Review the print and try again.")
+        }
+        if (!found.containsAll(accepted)) changed() // the spool the user agreed to is no longer the one reported
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
     }
-    val (_, planned) = ready()
+    val (before, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
     val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbCache = lan.model == "P2S") }
     val (live, mapping) = ready()
-    if (mapping != planned) throw ApiException("The loaded filament has changed. Review the print and try again.")
+    if (mapping != planned || studioSources(print, live, picked) != studioSources(print, before, picked)) changed()
     withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
     if (start == null && Repo.lan == null) Repo.saveLan(lan)
 }
@@ -228,6 +253,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     // A printer without an AMS prints a one-filament plate from its holder, also when no filament is set for it.
     val holder = p.unmatchedFallbackTray().takeIf { tray -> print.filaments.size == 1 && tray >= 0 && spools.none { it.first == tray } }
     val canChoose = spools.isNotEmpty() || (lost.isNotEmpty() && holder != null)
+    val mismatches = studioMismatches(print, p, picked).filter { it.filament !in lost }
     val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> trayProblem(print, p, i, tray) }
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 } && problems.all { it == null })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
@@ -259,9 +285,8 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
             val same = trays.withIndex().filter { (j, other) -> j != i && tray >= 0 && other == tray }.mapNotNull { (j, _) -> print.filaments[j]["id"] }
             if (same.isNotEmpty()) T("Filament ${same.joinToString(" and ")} prints from this spool too.", 13.sp, C.Orange, lh = 18.sp)
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
-            // Not for the spool it was sliced for: a support filament's profile can name its type differently ("PLA", not "PLA-S").
-            if (spool != null && !spool.type.equals(f["type"], ignoreCase = true) && print.spools[i] != p.spoolSource(tray, spool)) {
-                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}.", 13.sp, C.Orange, lh = 18.sp)
+            if (spool != null && mismatches.any { it.filament == i }) {
+                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
             }
         }
         if (!Repo.demo && trays.withIndex().any { (i, tray) -> tray < 0 && i !in lost }) {
@@ -282,11 +307,19 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     confirm?.let { (held, shown) -> AlertDialog(
         onDismissRequest = { confirm = null },
         containerColor = C.Card,
-        title = { T(if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
-        text = { T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub) },
+        title = { T(if (mismatches.isNotEmpty()) mismatchTitle(mismatches) else if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
+        text = {
+            Column {
+                if (mismatches.isNotEmpty()) { T(mismatchText(mismatches, p) { trayLabel(it, p.model == "H3C") } + " Choose the loaded filament in Studio and slice again to print it properly.", 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
+                val unknown = if (Repo.demo) emptyList() else unknownMaterials(p, print.filaments.map { it["type"].orEmpty() }, trays)
+                if (unknown.isNotEmpty()) { T(unknownText(unknown) { trayLabel(it, p.model == "H3C") }, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
+                T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub)
+            }
+        },
         confirmButton = {
             TextButton(onClick = {
                 confirm = null
+                val accepted = mismatches
                 if (Repo.demo) {
                     Repo.act(err) { startPrint(p, "cache/${print.name}", 1, null, timelapse, leveling, flow) }
                     close(); Nav.stack.clear(); Nav.tab = 1
@@ -294,12 +327,12 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, held, shown = shown) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, held, accepted, shown = shown) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }
                 }
-            }) { T("Start", color = C.Accent, weight = FontWeight.Medium) }
+            }) { T(if (mismatches.isNotEmpty()) "Print anyway" else "Start", color = if (mismatches.isNotEmpty()) C.Red else C.Accent, weight = FontWeight.Medium) }
         },
         dismissButton = { TextButton(onClick = { confirm = null }) { T("Cancel", color = C.Sub) } },
     ) }

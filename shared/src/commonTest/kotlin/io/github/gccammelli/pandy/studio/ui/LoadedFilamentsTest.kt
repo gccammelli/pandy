@@ -6,6 +6,7 @@ import io.github.gccammelli.pandy.AmsInfo
 import io.github.gccammelli.pandy.Entity
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.PrinterInfo
+import io.github.gccammelli.pandy.autoMapping
 import io.github.gccammelli.pandy.h3cPrinter
 import io.github.gccammelli.pandy.h3cStatus
 import io.github.gccammelli.pandy.json
@@ -79,6 +80,11 @@ class LoadedFilamentsTest {
         assertTrue(got.none { it.exact })
     }
 
+    @Test fun anIdOfAnotherMaterialThanTheTrayNamesIsNotTrusted() {
+        val got = loadedFilaments(studio(), printerWith(listOf(TestTray("GFL99", "PETG", "00AE42"), TestTray("GFG02", "PLA", "FFFFFF"), TestTray("GFA00", "Sup.PLA", "FFFFFF"))))
+        assertEquals(listOf(null, names[3], names[0]), got.map { it.preset?.name }) // no generic PETG here; a support filament's profile says "PLA"
+    }
+
     @Test fun onlyTheChosenPrintersOwnSpoolsAreOffered() {
         val s = studio()
         assertEquals(emptyList(), loadedFilaments(s, printerWith(listOf(white), online = false)))
@@ -135,6 +141,21 @@ class LoadedFilamentsTest {
         // The second of two equal spools.
         s.pick(0, loadedFilaments(s, p)[1])
         s.toPrint().let { assertEquals(listOf(1), studioTrays(it, p, studioPicks(it, p))) }
+    }
+
+    /** Home Assistant calls a support filament "Sup.PLA", the slicer "PLA-S": PETG with PLA support finds both spools. */
+    @Test fun aSupportSpoolIsMatchedUnderEitherName() {
+        fun used(vararg types: String) = types.mapIndexed { i, type -> mapOf("id" to "${i + 1}", "type" to type, "color" to "#FFFFFF") }
+        fun trays(p: Printer, vararg types: String) = used(*types).let { autoMapping(p, it) to studioTrays(StudioPrint(byteArrayOf(1), "x", "X1C", it), p) }
+        val support = TestTray("GFS02", "Sup.PLA", "000000", "Support for PLA")
+        // Plain PLA in the very colour asked for is still another material.
+        val both = printerWith(listOf(white, petg, support))
+        assertEquals(listOf(1, 2) to listOf(1, 2), trays(both, "PETG", "PLA-S"))
+        assertEquals(listOf(0) to listOf(0), trays(both, "PLA"))
+        assertEquals(listOf(2) to listOf(2), trays(printerWith(listOf(white, petg, support.copy(type = "PLA-S"))), "Sup.PLA"))
+        assertEquals(null to listOf(1, -1), trays(printerWith(listOf(white, petg)), "PETG", "PLA-S"))
+        // A file that names no material isn't matched to a spool that names none.
+        assertEquals(null to listOf(1, -1), trays(printerWith(listOf(support.copy(type = "?"), petg)), "PETG", ""))
     }
 
     @Test fun aSpoolThatWasSwappedOrIsMissingStopsThePrintAndOneOfAnotherPrinterIsIgnored() {

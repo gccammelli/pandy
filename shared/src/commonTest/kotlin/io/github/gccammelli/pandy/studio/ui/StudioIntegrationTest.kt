@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.ui
 
 import io.github.gccammelli.pandy.ApiException
 import io.github.gccammelli.pandy.LanConfig
+import io.github.gccammelli.pandy.MaterialMismatch
 import io.github.gccammelli.pandy.Repo
 import io.github.gccammelli.pandy.CONTROL_BLOCKED
 import io.github.gccammelli.pandy.Entity
@@ -18,9 +19,11 @@ import io.github.gccammelli.pandy.studio.io.SceneObject
 import io.github.gccammelli.pandy.studio.io.Stl
 import io.github.gccammelli.pandy.studio.io.ThreeMf
 import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.io.helperProject
 import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.slicer.EngineInfo
+import io.github.gccammelli.pandy.studio.studio.ModelFile
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.ui.Nav
 import io.github.gccammelli.pandy.ui.Screen
@@ -37,6 +40,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** Studio inside Pandy: getting the slicer, files opened with Pandy, and printing a sliced plate. */
@@ -208,6 +212,74 @@ class StudioIntegrationTest {
         StudioSession.open("project.3mf", project, project = false, plate = 1); StudioSession.open("project.3mf", project, project = false, plate = 2)
         StudioSession.takePending(); StudioSession.answer(true)
         assertEquals(4, s.scene.plates.size); assertEquals(3, s.scene.current)
+    }
+
+    @Test fun aProjectWithHelperPartsOpensOnlyWithoutThemAndOnlyIfTheUserSaysSo() {
+        val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
+        s.addSample("old", Shapes.box(10f, 10f, 10f))
+        fun names() = s.scene.allObjects.map { it.name }
+        val modifiers = helperProject("modifier_part", "support_blocker")
+        fun replaceWith(name: String, bytes: ByteArray) { StudioSession.open(name, bytes, project = false); StudioSession.takePending(); StudioSession.answer(true) }
+
+        replaceWith("bracket.3mf", modifiers)
+        assertEquals("modifiers and support blockers", StudioSession.askingHelpers.single().helpers.toString())
+        assertEquals(listOf("old"), names()); assertNull(StudioSession.notice); assertNull(StudioSession.opening)
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel)
+        assertEquals(listOf("old"), names()); assertTrue(StudioSession.askingHelpers.isEmpty())
+
+        // The answer still replaces the project, as the user said when opening it.
+        replaceWith("bracket.3mf", modifiers); StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("bracket"), names()); assertEquals(20f, s.scene.allObjects.single().worldBounds().size.z)
+        assertEquals(StudioScreen.Plate, StudioSession.nav.current)
+
+        // Without its negative parts a model would lose its holes: even that answer doesn't open it.
+        replaceWith("holes.3mf", helperProject("negative_part")); StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("bracket"), names()); assertEquals(1, StudioSession.askingHelpers.size)
+        assertFailsWith<IllegalArgumentException> { s.addFile("holes.3mf", helperProject("negative_part")) }
+        assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.read("holes.3mf", helperProject("negative_part")), 1, replace = false, withoutHelpers = true) }
+        assertFailsWith<IllegalArgumentException> { s.openProject(modifiers) }
+
+        // Print gets the file as it is.
+        val holes = StudioSession.askingHelpers.single().file.second
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Print)
+        assertTrue(StudioSession.askingHelpers.isEmpty())
+        assertEquals("holes.3mf", debugDownload.value?.name); assertSame(holes, debugDownload.value?.bytes); assertEquals(0, Nav.tab)
+        assertEquals(listOf("bracket"), names())
+        debugDownload.value = null
+    }
+
+    @Test fun filesWithHelperPartsAreAskedAboutOneByOneAndTheOthersOpen() {
+        val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
+        fun names() = s.scene.allObjects.map { it.name }
+        val file = helperProject("support_enforcer")
+        StudioSession.offer(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("cube.stl", stl, 1), Triple("b.3mf", helperProject("negative_part"), 1)))
+        assertEquals(listOf("cube"), names()); assertEquals(listOf("a.3mf", "b.3mf"), StudioSession.askingHelpers.map { it.file.first })
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("cube", "bracket"), names()); assertEquals(listOf("b.3mf"), StudioSession.askingHelpers.map { it.file.first })
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel)
+
+        // Agreed to give up the project as it was then: a model that came since is asked about first.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1)), StudioSession.models(s)) } }
+        s.addSample("new", Shapes.box(10f, 10f, 10f))
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertNotNull(StudioSession.asking); assertEquals(3, names().size)
+        // That answer is enough: the parts aren't asked about again.
+        StudioSession.answer(false)
+        assertTrue(StudioSession.askingHelpers.isEmpty()); assertEquals(listOf("cube", "bracket", "new", "bracket"), names())
+
+        // Picked together in place of the project: the first that opens replaces it, the others join that one.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("cube.stl", stl, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        assertEquals(listOf("cube"), names())
+        repeat(2) { StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking) }
+        assertEquals(listOf("cube", "bracket", "bracket"), names())
+
+        // One answer about a model that came meanwhile is enough for all of them.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        s.addSample("late", Shapes.box(10f, 10f, 10f))
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNotNull(StudioSession.asking); StudioSession.answer(true)
+        assertEquals(listOf("bracket"), names())
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking)
+        assertEquals(listOf("bracket", "bracket"), names())
     }
 
     @Test fun openingAModelOverAnotherAsksAndReplacesIt() {
@@ -469,9 +541,68 @@ class StudioIntegrationTest {
         }
         Repo.state.value = before.copy(printers = listOf(now))
         try {
-            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, pick) { storage } }
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, pick, studioMismatches(print, now, pick)) { storage } }
             assertEquals(1, uploads.size)
             assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aSpoolOfAnotherMaterialIsOnlyPrintedFromOnceAccepted() = runBlocking {
+        val orange = """{"type":"PLA","color":"#FF8000"}"""
+        val now = externalOnly("sensor.ext1" to orange, "sensor.ext2" to orange)
+        val print = plate(filament(1, "PETG", "#000000"))
+        val pick = mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000, ""))
+        val found = studioMismatches(print, now, pick)
+        assertEquals(listOf(MaterialMismatch(0, "PETG", 255, "PLA")), found)
+        assertEquals(emptyList(), studioMismatches(plate(filament(1, "pla", "#000000")), now, pick))
+        // The very spool it was sliced for needs no question when only its profile's name for a support filament differs.
+        val source = mapOf(0 to now.spoolSource(255, now.loadedSpools().toMap().getValue(255)))
+        assertEquals(found, studioMismatches(StudioPrint(print.file, print.name, print.printer, print.filaments, spools = source), now, pick))
+        assertEquals(emptyList(), studioMismatches(StudioPrint(print.file, print.name, print.printer, listOf(filament(1, "PLA-S", "#000000")), spools = source), now, pick))
+        val before = Repo.state.value
+        val uploads = mutableListOf<String>()
+        val storage = object : io.github.gccammelli.pandy.PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) { uploads += path }
+        }
+        val started = mutableListOf<List<Int>>()
+        suspend fun send(accepted: List<MaterialMismatch>) = sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"),
+            false, false, false, pick, accepted, { _, _, mapping -> started += mapping }) { storage }
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            for (accepted in listOf(emptyList(), listOf(MaterialMismatch(0, "PETG", 255, "ABS")))) {
+                val e = assertFailsWith<ApiException> { send(accepted) }
+                assertEquals("This plate was sliced for PETG, but External spool 2 holds PLA. Review the print and try again.", e.message)
+            }
+            assertTrue(uploads.isEmpty() && started.isEmpty())
+            send(found)
+            assertEquals(1, uploads.size); assertEquals(listOf(listOf(255)), started)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aSpoolThatIsUnsetBeforeTheStartIsNotPrintedFrom() = runBlocking {
+        fun holding(type: String) = externalOnly("sensor.ext1" to null, "sensor.ext2" to """{"type":"$type","color":"#FF8000"}""")
+        val unset = holding("")
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        val before = Repo.state.value
+        val uploads = mutableListOf<String>()
+        val storage = object : io.github.gccammelli.pandy.PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) { uploads += path; Repo.state.value = before.copy(printers = listOf(unset)) }
+        }
+        try {
+            for ((type, atStart, sent) in listOf(Triple("PLA", true, 1), Triple("PETG", true, 1), Triple("PETG", false, 0))) {
+                val now = holding(type)
+                assertEquals(studioTrays(print, now), studioTrays(print, unset)) // the only holder either way: the trays alone tell nothing
+                uploads.clear()
+                Repo.state.value = before.copy(printers = listOf(if (atStart) now else unset))
+                val e = assertFailsWith<ApiException>(type) { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false,
+                    emptyMap(), studioMismatches(print, now), { _, _, _ -> error("started") }) { storage } }
+                assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+                assertEquals(sent, uploads.size)
+            }
         } finally { Repo.state.value = before }
     }
 
@@ -488,7 +619,7 @@ class StudioIntegrationTest {
                 val started = mutableListOf<String>()
                 Repo.state.value = before.copy(printers = listOf(now))
                 sendStudioPrint(plate(filament(1, "PLA", "#FFFFFF"), preset = if (model == "P2S") "Bambu Lab P2S 0.4 nozzle" else "Bambu Lab X1 Carbon 0.4 nozzle"), now.serial, LanConfig("172.20.0.5", now.serial, "code", model), false, false, false,
-                    emptyMap(), { _, path, _ -> started += path }) { storage }
+                    start = { _, path, _ -> started += path }) { storage }
                 assertTrue(started.single().startsWith(prefix), "$model: $started")
             }
         } finally { Repo.state.value = before }

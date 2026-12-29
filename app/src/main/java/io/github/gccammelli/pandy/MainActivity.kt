@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -133,6 +134,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
     // Live updates while Pandy is on screen, and in the background too when print alerts are on.
     override fun onStart() {
         super.onStart()
+        SlicerInstaller.started.update { it + 1 }
         Repo.visible = true
         Repo.start()
         // Also when the user connects while Pandy is open: the watcher starts then, not at the next launch.
@@ -150,6 +152,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
 
     override fun onStop() {
         super.onStop()
+        SlicerInstaller.started.update { it - 1 }
         watchJob?.cancel()
         Repo.visible = false
         if (!isChangingConfigurations && !Repo.watching) Repo.stop()
