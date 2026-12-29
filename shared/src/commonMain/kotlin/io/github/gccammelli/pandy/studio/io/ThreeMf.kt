@@ -232,19 +232,39 @@ object ThreeMf {
         // Slicers write four levels. Without a limit, a small file with thousands could keep the app busy for minutes.
         try { parseXml(text, onStep, levels = 5) } catch (e: IllegalArgumentException) { throw IllegalArgumentException("This project's $file can't be read.", e) }
 
+    /** The elements with one of [names] inside this one: the slicers take these wherever they are in the file. */
+    private fun Node.all(vararg names: String): List<Node> {
+        val found = ArrayList<Node>(); val open = ArrayDeque(children)
+        while (open.isNotEmpty()) open.removeFirst().let { n -> if (n.name.local() in names) found += n; open.addAll(0, n.children) }
+        return found
+    }
+
+    private fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
+
+    /**
+     * The objects (by id) on each plate of a project, by its plater id. Null when a plate can't be read for sure: it could
+     * hold any object.
+     */
+    fun plateObjects(archive: ZipArchive, onStep: () -> Unit = {}): Map<Int, Set<String>>? {
+        val name = "Metadata/model_settings.config"
+        val text = settings(archive, name) ?: return emptyMap()
+        val plates = HashMap<Int, Set<String>>()
+        // Both slicers write plain numbers here. Others (such as with a space, or very long) may not be read as they look.
+        fun plain(text: String?) = text?.takeIf { it.length <= 9 && it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+        for (plate in Node("", emptyMap()).apply { children += parseSettings(text, name, onStep) }.all("plate")) {
+            val number = plain(plate.metadata("plater_id"))?.toInt() ?: return null
+            val objects = plate.all("model_instance").map { plain(it.metadata("object_id"))?.let(::idOf) ?: return null }
+            if (plates.put(number, objects.toSet()) != null) return null
+        }
+        return plates
+    }
+
     /** The types of the parts of each object (by its id) that has any but solid ones. */
     private fun partTypes(archive: ZipArchive, onStep: () -> Unit): Map<String, PartTypes> {
-        // The slicers take these elements wherever they are in the file.
-        fun Node.all(vararg names: String): List<Node> {
-            val found = ArrayList<Node>(); val open = ArrayDeque(children)
-            while (open.isNotEmpty()) open.removeFirst().let { n -> if (n.name.local() in names) found += n; open.addAll(0, n.children) }
-            return found
-        }
         fun objects(file: String): List<Node> {
             val text = settings(archive, file) ?: return emptyList()
             return Node("", emptyMap()).apply { children += parseSettings(text, file, onStep) }.all("object")
         }
-        fun Node.metadata(vararg keys: String) = all("metadata").lastOrNull { it.attrs["key"] in keys }?.attrs?.get("value")
         val types = HashMap<String, PartTypes>()
         for (o in objects("Metadata/Slic3r_PE_model.config")) {
             val volumes = o.all("volume").map { v -> v to (PartKind.of(v.metadata("volume_type")) ?: PartKind.Modifier.takeIf { v.metadata("modifier") == "1" }) }

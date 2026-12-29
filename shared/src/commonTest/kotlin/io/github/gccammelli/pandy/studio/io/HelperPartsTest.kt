@@ -222,6 +222,16 @@ class HelperPartsTest {
         val seam = HelperParts(setOf(PartKind.Seam, PartKind.Negative))
         project(plate(1, 1) + plate(2, 2)).let { assertEquals(HelperParts.NONE, it.on(1)); assertEquals(seam, it.on(2)); assertEquals(seam, it.on(3)); assertEquals(seam, it.all) }
         assertEquals(seam, project("").on(1)) // no plates: every object
+        // However a plate is written, and one that can't be read for sure could hold any object.
+        fun holds(plates: String) = project(plates + plate(2, 1)).on(1)
+        assertEquals(seam, holds(plate(1, 2).replace('"', '\'')))
+        assertEquals(seam, holds(plate(1, 2).replace("""key="object_id" value="2"""", """value="2" key="object_id"""")))
+        for (bad in listOf(plate(1).replace("</plate>", """<model_instance><metadata key="object_id" value=" 2"/></model_instance></plate>"""),
+            plate(1).replace("</plate>", "<model_instance/></plate>"), plate(1, 1).replace("""value="1"/><model""", """value=" 1"/><model"""), plate(1, 1) + plate(1, 2),
+            plate(1, 1).replace("value=\"1\"/><metadata key=\"instance", "value=\"4294967297\"/><metadata key=\"instance"),
+            plate(1, 1).replace("value=\"1\"/><metadata key=\"instance", "value=\"0000000000001\"/><metadata key=\"instance")))
+            assertEquals(seam, holds(bad), bad)
+        assertEquals(seam, project(plate(0, 1) + plate(1, 1) + plate(2, 2)).on(0))
         project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
         assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work
         val prusa = helpers("Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>""").on(1)
