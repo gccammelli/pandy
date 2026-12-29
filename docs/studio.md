@@ -62,6 +62,21 @@ slicer** again.
   with the generic profile of its material, and the sheet says so; without one it can't be picked. The print sheet
   then starts with that spool; if it is no longer loaded, or was swapped, it asks for another one before printing. The
   spools show only while Studio slices for the connected printer's model. All other filaments are listed below them.
+* **Filament settings**: in a filament's sheet, opens what the selected engine lets one change for it: temperatures,
+  flow, cooling and so on, the ones people change most on the first page. Temperatures end where Pandy's check before
+  printing would refuse them, and one outside the range the filament is made for is pointed out. A change is for this
+  filament on this plate; on a printer whose nozzles have values of their own (Standard, High Flow) it is for the nozzle
+  types in use. An orange dot marks a filament with changes that aren't saved.
+  * **Save as preset** keeps them under a name. Your presets are on this device, for the engine and the slicer's preset
+    they were made from, so they show for the printers and nozzle sizes that one is for. When another printer needs
+    another preset, changes made for the old one are dropped and Studio says so.
+  * Picking a loaded spool never chooses one of your presets for you. If it holds the filament the plate already has,
+    that filament's settings stay.
+  * Different settings for several filaments need a slicer add-on newer than 0.1.12; without it Studio asks for the
+    update.
+  * Not offered: the filament's type and G-code, settings for parts the printer lacks, and those the engine would ignore
+    or the add-on doesn't take (retraction for one filament; with OrcaSlicer, the chamber temperature of presets that
+    carry its old name, such as the H2D's). Model prints, which slice without the editor, don't use your presets.
 * **Several filaments**: **+ Filament** adds another one, up to 16. Tap an object, then the numbered colour it should
   print with; tap a filament's chip to change or remove it. Changing a colour drops the slice, because the slicer works
   out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It

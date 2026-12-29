@@ -37,7 +37,7 @@ class SafetyTest {
 
     @Test fun blockedOptionsNeverReachTheSlicer() {
         val job = SliceJob(ByteArray(0), "P", "Q", listOf("F"), mapOf("post_process" to Setting.One("/bin/sh x"), "wall_loops" to Setting.One("3")),
-            mapOf("filename_format" to Setting.One("x")))
+            listOf(mapOf("filename_format" to Setting.One("x"))))
         val files = job.files().mapValues { it.value.decodeToString() }
         assertTrue("post_process" !in files.getValue("process.json") && "wall_loops" in files.getValue("process.json"))
         assertTrue("filename_format" !in files.getValue("filament1.json"))

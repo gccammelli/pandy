@@ -17,6 +17,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -133,9 +134,9 @@ fun PlateSheet(studio: Studio, onDismiss: () -> Unit) = Sheet(onDismiss, "Build 
 val SWATCHES = listOf("#FFFFFF", "#161616", "#898989", "#D3D3D3", "#C12E1F", "#F55A74", "#E0409C", "#AE006D", "#5E43B7", "#0A2989", "#0086D6",
     "#00AE42", "#164B35", "#C2E189", "#F4EE2A", "#FEC600", "#FF6A13", "#9D432C", "#8E8E8E", "#E4BD68")
 
-/** A filament slot's colour and profile. The spools loaded on the connected printer [p] come first, as in Bambu Studio. */
+/** A filament slot's colour and profile, and the way to its settings ([onSettings]). The user's own presets come before the slicer's; the spools loaded on the connected printer [p] come first, as in Bambu Studio. */
 @Composable
-fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -> Unit) {
+fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onSettings: (() -> Unit)? = null, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val current = studio.filaments.getOrNull(slot)
     // A new filament starts with a colour the others don't have, so the plate shows which object gets it.
@@ -157,6 +158,18 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -
                 Segmented(listOf("Auto", "Left", "Right"), sides.indexOf(nozzle)) { nozzle = sides[it]; if (current != null) studio.chooseNozzle(slot, nozzle) }
             }
         }
+        if (current != null && onSettings != null) {
+            Gap(10.dp)
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onDismiss(); onSettings() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    T("Filament settings", 15.sp, weight = FontWeight.Medium)
+                    val changes = studio.changedFilamentSettings(slot).size
+                    T((studio.filamentPreset(slot)?.name ?: current.first.name.substringBefore(" @")) + if (changes > 0) " · $changes changed" else "",
+                        12.sp, if (changes > 0) C.Orange else C.Sub, maxLines = 1)
+                }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = C.Faint)
+            }
+        }
         Gap(14.dp)
         SearchField(query, "Search filaments") { query = it }
         Gap(8.dp)
@@ -164,18 +177,37 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -
         val all = p?.let { loadedFilaments(studio, it) }.orEmpty()
         val loaded = all.filter { f -> query.isBlank() || listOfNotNull(f.label, f.spool.name, f.spool.type, f.preset?.name).any { it.contains(query, ignoreCase = true) } }
         val from = studio.spoolOf(slot)?.takeIf { s -> all.any { it.source == s } }
+        val own = studio.filamentPresets().filter { query.isBlank() || it.name.contains(query, ignoreCase = true) || it.base.contains(query, ignoreCase = true) }
+        val chosen = studio.filamentPreset(slot)
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
             if (p != null && loaded.isNotEmpty()) {
                 item { T("Loaded on ${p.name}", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 4.dp, bottom = 2.dp)) }
                 items(loaded) { f ->
                     LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }
                 }
-                item { T("All filaments", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
             } else if (p != null && query.isBlank()) spoolsHint(studio, p)?.let { hint ->
                 item { T(hint, 13.sp, C.Sub, modifier = Modifier.padding(vertical = 6.dp), lh = 17.sp) }
             }
+            if (own.isNotEmpty()) {
+                item { T("Your presets", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
+                items(own) { preset ->
+                    Row(Modifier.fillMaxWidth().clickable { studio.chooseFilamentPreset(slot, preset, color); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            T(preset.name, 15.sp, if (preset == chosen) C.Accent else C.Text, maxLines = 1)
+                            T("Based on ${preset.base.substringBefore(" @")}", 12.sp, C.Sub, maxLines = 1)
+                        }
+                        if (preset == chosen) Icon(Icons.Default.Check, "Selected", tint = C.Accent)
+                    }
+                }
+            }
+            if (query.isBlank() && studio.otherFilamentPresets > 0) item {
+                val n = studio.otherFilamentPresets
+                T("$n more of your presets ${if (n == 1) "is" else "are"} for another printer or nozzle size.", 12.sp, C.Sub, modifier = Modifier.padding(vertical = 6.dp))
+            }
+            if (loaded.isNotEmpty() || own.isNotEmpty()) item { T("All filaments", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
             items(list) { f ->
-                val sel = from == null && current?.first?.name == f.name
+                val sel = from == null && chosen == null && current?.first?.name == f.name
                 Row(Modifier.fillMaxWidth().clickable { studio.setFilament(slot, f, color ?: SWATCHES[6]); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -234,32 +266,36 @@ fun SearchField(value: String, hint: String, onChange: (String) -> Unit) =
 
 /** Edits one option: a list of choices, a switch, or a number within Bambu's limits. */
 @Composable
-fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) {
-    val def = studio.schema?.get(key)
-    val current = studio.value(key) ?: studio.unchanged(key)
+fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) = OptionSheet(remember(studio) { PrintSettings(studio) }, key, onDismiss)
+
+@Composable
+internal fun OptionSheet(settings: SettingsSource, key: String, onDismiss: () -> Unit) {
+    val def = settings.option(key)
+    val shown = settings.shown(key)
+    val current = shown.firstOrNull()
     val title = def?.label ?: key
     when {
         def?.isEnum == true -> Sheet(onDismiss, title, confirm = null) {
             def.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(8.dp) }
             LazyColumn(Modifier.heightIn(max = 460.dp)) {
                 items(def.enum!!) { v ->
-                    Radio(current?.first == v, def.labelOf(v)) { studio.set(key, withValue(current, v)); onDismiss() }
+                    Radio(shown.singleOrNull() == v, def.labelOf(v)) { settings.set(key, v); onDismiss() }
                 }
             }
-            ResetRow(studio, key, onDismiss)
+            ResetRow(settings, key, onDismiss)
         }
         def?.isBool == true -> Sheet(onDismiss, title, confirm = null) {
             def.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(8.dp) }
             // Without the engine's default there is no state a switch could show.
-            if (current == null) listOf("1" to "On", "0" to "Off").forEach { (v, label) -> Radio(false, label) { studio.set(key, Setting.One(v)); onDismiss() } }
-            else ToggleRow(title, current.first == "1") { studio.set(key, withValue(current, if (it) "1" else "0")) }
-            ResetRow(studio, key, onDismiss)
+            if (current == null) listOf("1" to "On", "0" to "Off").forEach { (v, label) -> Radio(false, label) { settings.set(key, v); onDismiss() } }
+            else ToggleRow(title, current == "1") { settings.set(key, if (it) "1" else "0") }
+            ResetRow(settings, key, onDismiss)
         }
         else -> {
-            var text by remember { mutableStateOf(current?.first ?: "") }
+            var text by remember { mutableStateOf(shown.singleOrNull() ?: "") }
             val error = validate(def, text)
-            val untouched = text.isEmpty() && current == null // the engine's default, which isn't known
-            Sheet(onDismiss, title, confirm = "Apply", confirmEnabled = error == null && !untouched, onConfirm = { studio.set(key, withValue(current, text.trim())); onDismiss() }) {
+            val untouched = text.isEmpty() && shown.size != 1 // the engine's default, which isn't known, or a value for each nozzle
+            Sheet(onDismiss, title, confirm = "Apply", confirmEnabled = error == null && !untouched, onConfirm = { settings.set(key, text.trim()); onDismiss() }) {
                 def?.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(10.dp) }
                 Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp)).background(C.Fill).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(text, { text = it }, singleLine = true, textStyle = TextStyle(fontSize = 18.sp, color = C.Text), cursorBrush = SolidColor(C.Accent),
@@ -267,10 +303,12 @@ fun OptionSheet(studio: Studio, key: String, onDismiss: () -> Unit) {
                     def?.sidetext?.let { T(it, 15.sp, C.Sub) }
                 }
                 Gap(6.dp)
+                settings.nozzles(key)?.let { T("For the $it nozzle${if (" and " in it) "s" else ""}. Other nozzles keep their own value.", 12.sp, C.Sub, lh = 16.sp) }
+                if (error == null) settings.caution(key, text)?.let { T(it, 13.sp, C.Orange, lh = 17.sp) }
                 T(error?.takeIf { !untouched } ?: listOfNotNull(def?.min?.let { "Min ${it.trimNum()}" }, def?.max?.takeIf { it < 1e5 }?.let { "Max ${it.trimNum()}" },
-                    studio.process?.get(key)?.first?.let { "Preset: $it" } ?: "Default: ${studio.unchanged(key)?.first ?: "the slicer's own"}")
+                    settings.unchanged(key).joinToString(" / ").let { if (settings.named(key)) "Preset: $it" else "Default: ${it.ifEmpty { "the slicer's own" }}" })
                     .joinToString(" · "), 12.sp, if (error != null && !untouched) C.Red else C.Sub)
-                ResetRow(studio, key, onDismiss)
+                ResetRow(settings, key, onDismiss)
             }
         }
     }
@@ -295,10 +333,10 @@ fun validate(def: io.github.gccammelli.pandy.studio.slicer.OptionDef?, text: Str
 }
 
 @Composable
-private fun ResetRow(studio: Studio, key: String, onDismiss: () -> Unit) {
-    if (key in studio.overrides) {
+private fun ResetRow(settings: SettingsSource, key: String, onDismiss: () -> Unit) {
+    if (settings.changed(key)) {
         Gap(8.dp)
-        T(if (studio.process?.get(key) != null) "Reset to the preset's value" else "Reset to the default", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { studio.reset(key); onDismiss() }.padding(vertical = 10.dp))
+        T(if (settings.named(key)) "Reset to the preset's value" else "Reset to the default", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { settings.reset(key); onDismiss() }.padding(vertical = 10.dp))
     }
     Gap(12.dp)
 }

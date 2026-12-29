@@ -83,7 +83,8 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
                 Row(Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(C.Fill).clickable { filamentSlot = i; sheet = "filament" }.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     FilamentDot(i, color, 18.dp)
-                    Spacer(Modifier.width(6.dp)); T(f.string("filament_type") ?: f.name.substringBefore(" @"), 13.sp)
+                    Spacer(Modifier.width(6.dp)); T(studio.filamentPreset(i)?.name?.let { if (it.length > 18) it.take(17) + "…" else it } ?: f.string("filament_type") ?: f.name.substringBefore(" @"), 13.sp)
+                    if (studio.filamentUnsaved(i)) { Spacer(Modifier.width(6.dp)); Box(Modifier.size(8.dp).clip(CircleShape).background(C.Orange).semantics { contentDescription = "Changed settings" }) }
                 }
             }
             if (studio.filaments.isNotEmpty() && studio.filaments.size < SliceJob.MAX_FILAMENTS)
@@ -105,6 +106,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
                 (if (sequence.size > 1) " (and ${sequence.size - 1} more)" else "") + " Arrange spaces them out and prints the tallest last.", C.Red, Modifier.align(Alignment.TopCenter))
             if (scene.mode == ViewMode.PREVIEW && scene.preview != null) LayerRail(studio, Modifier.align(Alignment.CenterEnd))
             PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
+            studio.notice?.let { Banner(it, C.Orange, Modifier.align(Alignment.TopCenter)) { studio.notice = null } }
             StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
             when (state) {
                 is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.align(Alignment.TopCenter).padding(12.dp)) {
@@ -134,7 +136,7 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
         "nozzle" -> NozzleSheet(studio) { sheet = null }
         "process" -> ProcessSheet(studio) { sheet = null }
         "plate" -> PlateSheet(studio) { sheet = null }
-        "filament" -> FilamentSheet(studio, filamentSlot, p) { sheet = null }
+        "filament" -> FilamentSheet(studio, filamentSlot, p, onSettings = { nav.go(StudioScreen.Filament(filamentSlot)) }) { sheet = null }
     }
 }
 
