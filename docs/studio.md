@@ -27,6 +27,11 @@ Before anything is installed Pandy checks that the file is the size and has the 
 is the slicer package and that it is signed with the same key as this Pandy. A file that fails any check is deleted
 and not offered for installing.
 
+The download goes on while you use Pandy's other tabs, and **Cancel** stops it. If you leave Pandy, Android may cut the
+connection after a while: the download then goes on from where it stopped when you come back. Android's question also
+waits until Pandy is on the screen. If you dismiss that question, **Install again** uses the downloaded file once it has
+passed all the checks again.
+
 Pandy only ever talks to a plugin signed with its own key, and the plugin only answers apps signed with that key
 (an Android `signature` permission). A Pandy built from source therefore needs a plugin built from source with the
 same key; the plugin from the releases works with Pandy from the releases.
