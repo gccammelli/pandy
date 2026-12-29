@@ -166,6 +166,8 @@ object ThreeMf {
         return (meshes.singleOrNull() ?: Mesh.merged(meshes)) to left
     }
 
+    /** Stands for an id that wasn't read to its end. No number. */
+    private const val TOO_LONG = "&"
     private const val UNCLEAR = "This project has parts that may not be solid, and it isn't clear which. Save it again with the slicer it was made with."
 
     /**
@@ -240,13 +242,14 @@ object ThreeMf {
 
     /**
      * The objects (by id) of which Bambu Studio takes every copy but the first for solid throughout: those with several
-     * in a file that it (or OrcaSlicer, in its name) didn't write. [model]: the root model document.
+     * in a file that it (or OrcaSlicer, in its name) didn't write. [model]: the root model document. One with an id too
+     * long to read is refused: it can be any object's.
      */
     internal fun splitCopies(model: ByteArray): Set<String> {
         val head = model.decodeToString(0, minOf(model.size, 1 shl 20)).substringBefore("<resources")
         // Both slicers write it just so, once, and no comments: anything else there could hide what the file really says.
         val own = Regex("""["']Application["']""").findAll(head).singleOrNull() != null && """<metadata name="Application">BambuStudio-""" in head && "<!" !in head
-        return if (own) emptySet() else idsIn(model, "objectid").groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        return if (own) emptySet() else idsIn(model, "objectid").onEach { require(it != TOO_LONG) { UNCLEAR } }.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
     }
 
     /**
@@ -266,8 +269,11 @@ object ThreeMf {
             if (quote != '"'.code.toByte() && quote != '\''.code.toByte()) continue
             var end = at
             while (end < model.size && end < at + 40 && model[end] != quote) end++
+            // What goes on after that isn't read: a number cut short, such as one with many zeros in front, would read as another.
             // One with an abbreviation of the file's own stays as it is: no number.
-            yield(decodeEntities(model.decodeToString(at, end)).let { if ('&' in it) it else idOf(it) })
+            // Only what starts like a number: a quote in a comment goes on for long too.
+            if (end == at + 40 && end < model.size && model[end] != quote && model[at].toInt().toChar().let { it in '0'..'9' || it in "+-&" }) yield(TOO_LONG)
+            else yield(decodeEntities(model.decodeToString(at, end)).let { if ('&' in it) it else idOf(it) })
         }
     }
 
