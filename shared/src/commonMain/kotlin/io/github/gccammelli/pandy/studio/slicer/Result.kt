@@ -40,7 +40,7 @@ object Safety {
 
     /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
     fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
-        val out = mutableListOf<String>()
+        val out = LinkedHashSet<String>() // a file may say the same thing a million times
         if (ownSlice) {
             val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
             val commands = gcode.substring(0, firstLayer).lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toSet()
@@ -64,7 +64,7 @@ object Safety {
             for (w in words) { val v = w.drop(1).toDoubleOrNull() ?: continue; if (w[0].uppercaseChar() in letters && v > limit) out += "The sliced file sets $cmd ${w[0].uppercaseChar()}$v, beyond the printer's limit of $limit °C." }
         }
         out += SequenceGcode.problems(gcode)
-        return out.distinct()
+        return out.toList()
     }
 }
 
