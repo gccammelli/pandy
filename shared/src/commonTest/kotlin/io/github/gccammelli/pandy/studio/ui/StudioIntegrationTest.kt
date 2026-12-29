@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.ui
 
 import io.github.gccammelli.pandy.ApiException
 import io.github.gccammelli.pandy.LanConfig
+import io.github.gccammelli.pandy.MaterialMismatch
 import io.github.gccammelli.pandy.Repo
 import io.github.gccammelli.pandy.CONTROL_BLOCKED
 import io.github.gccammelli.pandy.Entity
@@ -455,9 +456,68 @@ class StudioIntegrationTest {
         }
         Repo.state.value = before.copy(printers = listOf(now))
         try {
-            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, pick) { storage } }
+            val e = assertFailsWith<ApiException> { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, pick, studioMismatches(print, now, pick)) { storage } }
             assertEquals(1, uploads.size)
             assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aSpoolOfAnotherMaterialIsOnlyPrintedFromOnceAccepted() = runBlocking {
+        val orange = """{"type":"PLA","color":"#FF8000"}"""
+        val now = externalOnly("sensor.ext1" to orange, "sensor.ext2" to orange)
+        val print = plate(filament(1, "PETG", "#000000"))
+        val pick = mapOf(0 to PickedSpool(255, "PLA", 0xFFFF8000, ""))
+        val found = studioMismatches(print, now, pick)
+        assertEquals(listOf(MaterialMismatch(0, "PETG", 255, "PLA")), found)
+        assertEquals(emptyList(), studioMismatches(plate(filament(1, "pla", "#000000")), now, pick))
+        // The very spool it was sliced for needs no question when only its profile's name for a support filament differs.
+        val source = mapOf(0 to now.spoolSource(255, now.loadedSpools().toMap().getValue(255)))
+        assertEquals(found, studioMismatches(StudioPrint(print.file, print.name, print.printer, print.filaments, spools = source), now, pick))
+        assertEquals(emptyList(), studioMismatches(StudioPrint(print.file, print.name, print.printer, listOf(filament(1, "PLA-S", "#000000")), spools = source), now, pick))
+        val before = Repo.state.value
+        val uploads = mutableListOf<String>()
+        val storage = object : io.github.gccammelli.pandy.PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) { uploads += path }
+        }
+        val started = mutableListOf<List<Int>>()
+        suspend fun send(accepted: List<MaterialMismatch>) = sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"),
+            false, false, false, pick, accepted, { _, _, mapping -> started += mapping }) { storage }
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            for (accepted in listOf(emptyList(), listOf(MaterialMismatch(0, "PETG", 255, "ABS")))) {
+                val e = assertFailsWith<ApiException> { send(accepted) }
+                assertEquals("This plate was sliced for PETG, but External spool 2 holds PLA. Review the print and try again.", e.message)
+            }
+            assertTrue(uploads.isEmpty() && started.isEmpty())
+            send(found)
+            assertEquals(1, uploads.size); assertEquals(listOf(listOf(255)), started)
+        } finally { Repo.state.value = before }
+    }
+
+    @Test fun aSpoolThatIsUnsetBeforeTheStartIsNotPrintedFrom() = runBlocking {
+        fun holding(type: String) = externalOnly("sensor.ext1" to null, "sensor.ext2" to """{"type":"$type","color":"#FF8000"}""")
+        val unset = holding("")
+        val print = plate(filament(1, "PLA", "#FF8000"))
+        val before = Repo.state.value
+        val uploads = mutableListOf<String>()
+        val storage = object : io.github.gccammelli.pandy.PrinterStorage {
+            override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
+            override suspend fun read(path: String, offset: Long, length: Int) = ByteArray(0)
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) { uploads += path; Repo.state.value = before.copy(printers = listOf(unset)) }
+        }
+        try {
+            for ((type, atStart, sent) in listOf(Triple("PLA", true, 1), Triple("PETG", true, 1), Triple("PETG", false, 0))) {
+                val now = holding(type)
+                assertEquals(studioTrays(print, now), studioTrays(print, unset)) // the only holder either way: the trays alone tell nothing
+                uploads.clear()
+                Repo.state.value = before.copy(printers = listOf(if (atStart) now else unset))
+                val e = assertFailsWith<ApiException>(type) { sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false,
+                    emptyMap(), studioMismatches(print, now), { _, _, _ -> error("started") }) { storage } }
+                assertEquals("The loaded filament has changed. Review the print and try again.", e.message)
+                assertEquals(sent, uploads.size)
+            }
         } finally { Repo.state.value = before }
     }
 
@@ -474,7 +534,7 @@ class StudioIntegrationTest {
                 val started = mutableListOf<String>()
                 Repo.state.value = before.copy(printers = listOf(now))
                 sendStudioPrint(plate(filament(1, "PLA", "#FFFFFF"), preset = if (model == "P2S") "Bambu Lab P2S 0.4 nozzle" else "Bambu Lab X1 Carbon 0.4 nozzle"), now.serial, LanConfig("172.20.0.5", now.serial, "code", model), false, false, false,
-                    emptyMap(), { _, path, _ -> started += path }) { storage }
+                    start = { _, path, _ -> started += path }) { storage }
                 assertTrue(started.single().startsWith(prefix), "$model: $started")
             }
         } finally { Repo.state.value = before }
