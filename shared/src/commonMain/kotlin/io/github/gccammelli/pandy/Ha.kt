@@ -357,7 +357,8 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
         val numbered = units.mapNotNull(::unitNumber).toSet()
         // Units without a number count up in their order, each kind by itself: an AMS HT listed first doesn't move the AMS's trays.
         val free = (0..127).asSequence().filter { it !in numbered }.iterator()
-        val freeHt = generateSequence(128) { it + 1 }.filter { it !in numbered }.iterator()
+        // An HT unit comes after those listed before it, and never takes a number that another unit has.
+        var nextHt = 128
         val ams = units.mapIndexed { i, c ->
             val rows = byDevice.getValue(c.s("id")) // this device has tray entities (see the filter above)
             val trays = rows.filter { it.s("translation_key") == "tray" || it.s("entity_id")?.contains("tray") == true }.mapNotNull { r ->
@@ -381,8 +382,9 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
                 else -> rawModel
             }
             val singleSlot = isHt
+            if (protocolId != null && protocolId >= 128) nextHt = maxOf(nextHt, protocolId + 1)
             AmsInfo(c.s("id")!!, i + 1, model, keyed(c.s("id")), trays,
-                protocolId ?: if (singleSlot) freeHt.next() else if (model == "AMS 3H") null else free.next())
+                protocolId ?: if (singleSlot) { while (nextHt in numbered) nextHt++; nextHt++ } else if (model == "AMS 3H") null else free.next())
         }
         val extChildren = children.filter { c -> byDevice[c.s("id")].orEmpty().any { it.s("translation_key") == "external_spool" } }
             .sortedBy { c ->
