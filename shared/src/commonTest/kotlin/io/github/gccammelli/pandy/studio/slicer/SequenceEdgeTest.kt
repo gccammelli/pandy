@@ -253,6 +253,7 @@ class SequenceEdgeTest {
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").one().contains("N may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nNOPE\n").one().contains("NOPE may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nTX\n").one().contains("TX may move"))
+        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nX10 Y20\n").one().contains("X10 may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nG00.5\n").one().contains("G0.5 may move"))
         // G92 naming Y alone, once printed; G19 arcs; an XZ arc before anything is printed above the nozzle.
         assertTrue(problems(high + "G92 Y0\n").one().contains("G92"))
