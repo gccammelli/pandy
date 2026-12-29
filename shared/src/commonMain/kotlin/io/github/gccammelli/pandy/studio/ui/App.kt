@@ -284,7 +284,7 @@ object StudioSession {
     /** Back inside the tab; false at its first screen. */
     fun back(): Boolean = nav.back()
 
-    fun reset() { cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
+    fun reset() { SlicerDownload.reset(); cancelOpening(); openings = openingScope(); copies.coroutineContext.cancelChildren(); copies = openingScope(); turn = Mutex(); opening = null; adding = null; cardShows = false; reading = Dispatchers.Default; studio = null; recents = null; pending.clear(); asking = null; print = null; notice = null; pluginUpdate = null; pluginChecked = false; pluginInstalling = null; pluginAttempt = 0; nav.stack.clear(); nav.stack += StudioScreen.Home }
 }
 
 /**
@@ -409,6 +409,7 @@ fun StudioTab(p: Printer) {
     LaunchedEffect(studio, known, flow, p.serial) { studio.setConnectedNozzles(known, flow, p.serial) }
     val nav = StudioSession.nav
     LaunchedEffect(Unit) {
+        SlicerDownload.installed()
         // An update installed while Studio was away: its offer goes, and so does the failure it was for.
         reconcilePluginUpdate(ui)
         checkPluginUpdate(ui)

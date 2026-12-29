@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
@@ -2373,6 +2374,7 @@ class ScreenTest {
     }
 
     private val reprintPrinter = androidx.compose.runtime.mutableStateOf<Printer?>(null)
+    private val reprintOpen = androidx.compose.runtime.mutableStateOf(true)
     private fun reprintStatus(status: String) { compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to status) }; compose.waitForIdle() }
     /** Opens the sheet to print a file again whose check gives [found], once [gate] opens. */
     private fun reprint(file: CachedFile, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null, printing: Boolean = false, found: () -> ByteArray?): () -> Int {
@@ -2385,9 +2387,21 @@ class ScreenTest {
         for (field in listOf("ha", "extras")) Repo::class.java.getDeclaredField(field).apply { isAccessible = true }.set(Repo, backend)
         var closed = 0
         reprintPrinter.value = changed("sensor.print_status" to if (printing) "running" else "idle")
-        show("Print") { ReprintSheet(reprintPrinter.value!!, file, { closed++ }) }
+        reprintOpen.value = true
+        show("Print") { if (reprintOpen.value) ReprintSheet(reprintPrinter.value!!, file, { closed++; reprintOpen.value = false }) }
         if (!printing) compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Send").fetchSemanticsNodes().any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) } }
         return { closed }
+    }
+    /** Opens [gate] and waits until the sheet has taken in what the check found. Nothing is drawn meanwhile. */
+    private fun checkEnds(gate: kotlinx.coroutines.CompletableDeferred<Unit>) {
+        org.junit.Assert.assertFalse(compose.mainClock.autoAdvance)
+        val set = java.util.concurrent.atomic.AtomicBoolean()
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { if ((it as? androidx.compose.runtime.State<*>)?.value is PrintFileCheck) set.set(true) }
+        try {
+            gate.complete(Unit); val end = System.currentTimeMillis() + 8000
+            while (!set.get() && System.currentTimeMillis() < end) { compose.mainClock.scheduler.runCurrent(); Thread.sleep(5) }
+        } finally { watch.dispose() }
+        org.junit.Assert.assertTrue("the check's result never came", set.get())
     }
     private fun shown(text: String) = compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     private fun starts() = commands.count { it.first.endsWith("/print_project_file") }
@@ -2452,17 +2466,15 @@ class ScreenTest {
 
     /** Taps [button] as it was drawn before the check ended with [found]: the check is done, and the sheet doesn't show it yet. */
     private fun tapAsTheCheckEnds(button: String, name: String, found: () -> ByteArray?): () -> Int {
-        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); var read = false
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         try {
-            val closed = reprint(CachedFile("$name.3mf", "TEST/prints/cache/$name.3mf", 10, "", null), gate) { found().also { read = true } }
+            val closed = reprint(CachedFile("$name.3mf", "TEST/prints/cache/$name.3mf", 10, "", null), gate, found = found)
             if (button != "Send") { compose.onNodeWithText("Send").performClick(); shown(button) }
             var node: androidx.compose.ui.semantics.SemanticsNode? = compose.onNodeWithText(button).fetchSemanticsNode()
             while (node != null && !node.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick)) node = node.parent
             val tap = node!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
             compose.mainClock.autoAdvance = false
-            gate.complete(Unit); val end = System.currentTimeMillis() + 5000
-            while (!read && System.currentTimeMillis() < end) Thread.sleep(10)
-            Thread.sleep(300); compose.mainClock.scheduler.runCurrent() // takes the result in, without drawing
+            checkEnds(gate)
             compose.runOnUiThread { tap() }
             compose.mainClock.autoAdvance = true; compose.waitForIdle()
             return closed
@@ -2492,6 +2504,30 @@ class ScreenTest {
         val closed = tapAsTheCheckEnds("Send", "Moment 4") { "G28\n".toByteArray() }
         compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
     }
+
+    /** Send waits for the check; the person leaves the sheet by [leave], and the check ends well while it is still sliding away. */
+    private fun leftWhileSendWaits(slides: Boolean = true, leave: () -> Unit) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Left.3mf", "TEST/prints/cache/Left.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            compose.mainClock.autoAdvance = false
+            leave(); repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            if (slides) { org.junit.Assert.assertEquals("the sheet is still there", 0, closed()); checkEnds(gate) } else gate.complete(Unit)
+            compose.mainClock.autoAdvance = true
+            compose.waitUntil(8000) { compose.waitForIdle(); !reprintOpen.value }
+            Thread.sleep(500); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { compose.mainClock.autoAdvance = true; gate.complete(Unit) }
+    }
+
+    @Test fun swipingTheSheetAwayEndsAWaitingSend() = leftWhileSendWaits { compose.onNodeWithText("Print").performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(0f, 2000f), 100) } }
+    @Test fun backEndsAWaitingSend() = leftWhileSendWaits {
+        // The sheet is a window of its own, which Back goes to.
+        compose.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+    }
+    @Test fun aTapBesideTheSheetEndsAWaitingSend() = leftWhileSendWaits { compose.onNodeWithContentDescription("Close sheet").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) }
+    @Test fun closingTheSheetEndsAWaitingSend() = leftWhileSendWaits(slides = false) { compose.onNodeWithContentDescription("Close").performClick() }
+    @Test fun leavingTheScreenEndsAWaitingSend() = leftWhileSendWaits(slides = false) { compose.runOnUiThread { reprintOpen.value = false } }
 
     @Test fun theFileIsCheckedOnceThePrinterIsFree() {
         var checks = 0
@@ -5609,7 +5645,8 @@ class ScreenTest {
 
         present.set(true)
         state.set("PAUSE")
-        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (direct.jobMeshUnavailable) kotlinx.coroutines.delay(20) } }
+        // Until the file is found, not only looked for again: a tap before that leaves the button for a later one.
+        runBlocking { kotlinx.coroutines.withTimeout(5000) { while (DirectPrinter::class.java.getDeclaredField("job").apply { isAccessible = true }.get(direct)?.let { j -> j.javaClass.getDeclaredField("path").apply { isAccessible = true }.get(j) } == null) kotlinx.coroutines.delay(20) } }
         reports.value++
         compose.waitUntil(5000) {
             compose.waitForIdle()
@@ -5619,7 +5656,7 @@ class ScreenTest {
         compose.onNodeWithText("View 3D").performClick()
         compose.waitUntil(5000) {
             compose.waitForIdle()
-            compose.onAllNodesWithText("2D Photo").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("job_details_3d_preview").fetchSemanticsNodes().isNotEmpty()
         }
     }
 
