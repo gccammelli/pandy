@@ -518,6 +518,34 @@ class StudioTabTest {
         compose.onNodeWithText("Start demo print?").assertIsDisplayed()
     }
 
+    @Test fun aPlateSlicedForAnotherMaterialThanItsSpoolNamesBothBeforePrinting() {
+        val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))
+        val (tray, spool) = printer.loadedSpools().first { it.second.type != "PLA" }
+        Nav.tab = STUDIO_TAB
+        show { StudioPrintSheet(print, printer) {} }
+        compose.onNodeWithText("1 · PLA").performClick()
+        compose.onNodeWithText(trayLabel(tray)).performClick()
+        compose.onNodeWithText("${trayLabel(tray)} holds ${spool.type}; this plate was sliced for PLA. Slice it again in Studio with that filament.").assertExists()
+        compose.onNodeWithText("Print (demo)").performClick()
+        compose.onNodeWithText("Print ${spool.type} with PLA settings?").assertExists()
+        compose.onNodeWithText("It would run at PLA temperatures", substring = true).assertExists()
+        compose.onNodeWithText("Start").assertDoesNotExist()
+        evidence("print-sheet-other-material")
+        compose.onNodeWithText("Cancel").performClick()
+        compose.runOnIdle { assertEquals(STUDIO_TAB, Nav.tab) }
+        compose.onNodeWithText("Print (demo)").performClick()
+        compose.onNodeWithText("Print anyway").performClick()
+        compose.runOnIdle { assertEquals(1, Nav.tab) }
+    }
+
+    @Test fun aPlateThatDoesNotNameItsMaterialIsNotCalledSlicedForAnother() {
+        val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "?", "color" to "#00AE42")))
+        show { StudioPrintSheet(print, printer) {} }
+        compose.onNodeWithText("1 · ?").performClick()
+        compose.onNodeWithText(trayLabel(printer.loadedSpools().first().first)).performClick()
+        compose.onNodeWithText("this plate was sliced for", substring = true).assertDoesNotExist()
+    }
+
     @Test fun printingAStudioPlateAsksBeforeItStarts() {
         var closed = 0
         val print = StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", listOf(mapOf("id" to "1", "type" to "PLA", "color" to "#00AE42")))
