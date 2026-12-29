@@ -144,6 +144,13 @@ class HelperPartsTest {
         val cut = "<model objectid = '9' objectid = '9'"
         for (end in cut.indices) assertEquals(if (end < cut.length - 1) emptySet() else setOf("9"), ThreeMf.splitCopies(cut.take(end).encodeToByteArray()), cut.take(end))
         assertTrue(copies("<item objectid/><item objectid=9 objectid=9/><item object='9' object='9'/><item myobjectid='9' myobjectid='9'/>").isEmpty())
+        // Zeros in front change nothing about an id, but one cut short would read as another. The longest one that is read
+        // whole still counts; a longer one could be any object's.
+        assertEquals(setOf("9"), copies("<build>$item<item objectid='${"9".padStart(40, '0')}'/></build>"))
+        for (long in listOf("9".padStart(41, '0'), "9".padStart(47, '0'), "&#48;".repeat(9) + "9")) {
+            assertContains(assertFailsWith<IllegalArgumentException>(long) { copies("<build>$item<item objectid='$long'/></build>") }.message!!, "isn't clear which")
+            assertFailsWith<IllegalArgumentException>(long) { helpers(2, id = long) }
+        }
         val own = """<metadata name="Application">BambuStudio-02.09.02.65</metadata>"""
         assertTrue(copies(twice, own).isEmpty())
         assertEquals(setOf("9"), copies(twice, """<metadata note=' name="Application"' name="Title">BambuStudio-</metadata>"""))
