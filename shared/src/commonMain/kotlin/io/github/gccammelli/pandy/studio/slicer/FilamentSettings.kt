@@ -21,7 +21,9 @@ typealias FilamentChanges = Map<String, Map<String, String>>
 const val ANY_NOZZLE = "*"
 
 /** The nozzle variants filament preset [p] has values for, in the order of its lists. */
-fun nozzleVariants(p: Preset): List<String> = (p["filament_extruder_variant"] as? Setting.Many)?.values.orEmpty()
+fun nozzleVariants(p: Preset): List<String> = list(p, "filament_extruder_variant")
+
+private fun list(p: Preset, key: String): List<String> = (p[key] as? Setting.Many)?.values ?: emptyList()
 
 /**
  * Settings that OrcaSlicer's presets, made from Bambu Studio's, list for each nozzle although it has one value for all and
@@ -30,25 +32,20 @@ fun nozzleVariants(p: Preset): List<String> = (p["filament_extruder_variant"] as
 private val ONE_VALUE_IN_ORCA = setOf("slow_down_min_speed", "activate_air_filtration", "filament_flush_temp_fast")
 
 /** Whether [engine] ("orca") has a value of [key] in [p] for each nozzle variant, not one for all. */
-fun perNozzle(p: Preset, key: String, engine: String?): Boolean =
-    nozzleVariants(p).let { it.size > 1 && (p[key] as? Setting.Many)?.values?.size == it.size } && !(engine == "orca" && key in ONE_VALUE_IN_ORCA)
+fun perNozzle(p: Preset, key: String, engine: String?): Boolean {
+    if (engine == "orca" && key in ONE_VALUE_IN_ORCA) return false
+    val variants = nozzleVariants(p).size
+    return variants > 1 && list(p, key).size == variants
+}
 
-/** [p]'s value of [key] with [change] over it, in the shape [engine] expects; null when neither says anything. */
-fun changedValue(p: Preset, key: String, change: Map<String, String>?, engine: String?): Setting? {
-    val own = p[key]
-    if (change.isNullOrEmpty()) return own
+/** [p]'s value of [key] with [change], which isn't empty, over it, in the shape [engine] expects. */
+fun changedValue(p: Preset, key: String, change: Map<String, String>, engine: String?): Setting {
     val any = change[ANY_NOZZLE]
-    if (perNozzle(p, key, engine)) {
-        val variants = nozzleVariants(p)
-        return Setting.Many((own as Setting.Many).values.mapIndexed { i, v -> change[variants[i]] ?: any ?: v })
-    }
+    val variants = nozzleVariants(p); val own = list(p, key)
+    if (perNozzle(p, key, engine)) return Setting.Many(own.mapIndexed { i, v -> change[variants[i]] ?: any ?: v })
     // Saved while the preset had a value for each nozzle: the one that has always been there counts.
-    val value = any ?: change[nozzleVariants(p).firstOrNull()] ?: change.values.first()
-    return when (own) {
-        is Setting.One -> Setting.One(value)
-        is Setting.Many -> Setting.Many(List(own.values.size.coerceAtLeast(1)) { value })
-        null -> Setting.Many(listOf(value))
-    }
+    val value = any ?: change[variants.firstOrNull()] ?: change.values.first()
+    return if (p[key] is Setting.One) Setting.One(value) else Setting.Many(List(own.size.coerceAtLeast(1)) { value })
 }
 
 /** Whether two values are the same to the slicer: "0.20" is 0.2, but 30 isn't 30%. */
@@ -65,7 +62,9 @@ object FilamentPresets {
     fun write(presets: List<FilamentPreset>): String = json.encodeToString(presets)
 
     /** Null when [text] can't be read: nothing may be written over it then. */
-    fun read(text: String?): List<FilamentPreset>? = if (text.isNullOrBlank()) emptyList() else runCatching { json.decodeFromString<List<FilamentPreset>>(text) }.getOrNull()
+    fun read(text: String?): List<FilamentPreset>? = runCatching {
+        json.decodeFromString<List<FilamentPreset>>(text.orEmpty().ifBlank { "[]" }).map { p -> p.copy(changes = p.changes.filterValues { it.isNotEmpty() }) }
+    }.getOrNull()
 
     const val MAX_NAME = 40
 }
@@ -123,8 +122,10 @@ private val NAMES = mapOf(
 private fun plateOf(key: String): String? = PLATES[key.removeSuffix("_initial_layer")]
 
 /** What the app calls filament setting [key]: by itself, without the heading it stands under in the slicer's window. */
-private fun filamentName(key: String, def: OptionDef): String? =
-    NAMES[key] ?: plateOf(key)?.let { "$it, ${if (key.endsWith("_initial_layer")) "first layer" else "other layers"}" } ?: def.label ?: def.full_label
+private fun filamentName(key: String, def: OptionDef): String? {
+    val plate = plateOf(key) ?: return NAMES[key] ?: def.label ?: def.full_label
+    return if (key.endsWith("_initial_layer")) "$plate, first layer" else "$plate, other layers"
+}
 
 /**
  * How filament setting [key] is declared, with a name that stands by itself and no temperature above what a sliced file
@@ -155,7 +156,8 @@ private val OLD_NAMES = mapOf("chamber_temperature" to "chamber_temperatures")
 fun Schema.offersFilament(key: String, filament: Preset, printer: Preset?): Boolean {
     val named = filament[key] != null
     if (key in BLOCKED_OPTIONS || key in NOT_FOR_USERS || key in SECOND_FAN && !named) return false
-    if (OLD_NAMES[key]?.let { this[it] == null && filament[it] != null } == true) return false
+    val old = OLD_NAMES[key]
+    if (old != null && this[old] == null && filament[old] != null) return false
     if (PRINTER_PARTS.any { (part, keys) -> key in keys && printer?.string(part) == "0" }) return false
     val def = this[key] ?: return false // the add-on refuses a setting it doesn't declare
     // The slicers show "develop" settings only to their own developers. Texts here are tables and G-code.

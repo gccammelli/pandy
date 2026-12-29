@@ -115,22 +115,22 @@ class StudioFilamentSettingsTest {
     }
 
     @Test fun aNozzleTypeKeepsItsOwnValues() = studio {
-        assertEquals("Standard", filamentNozzles(0)); assertEquals(listOf("21"), filamentShown(0, "filament_max_volumetric_speed"))
+        assertEquals("Standard", filamentNozzles(0, "filament_max_volumetric_speed")); assertEquals(listOf("21"), filamentShown(0, "filament_max_volumetric_speed"))
         setFilamentSetting(0, "filament_max_volumetric_speed", "15")
         assertEquals(many("15", "29"), sent().single()["filament_max_volumetric_speed"])
         chooseNozzleFlow(0, "High Flow")
-        assertEquals("High Flow", filamentNozzles(0)); assertEquals(listOf("29"), filamentShown(0, "filament_max_volumetric_speed"))
+        assertEquals("High Flow", filamentNozzles(0, "filament_max_volumetric_speed")); assertEquals(listOf("29"), filamentShown(0, "filament_max_volumetric_speed"))
         assertEquals(emptySet(), changedFilamentSettings(0), "nothing is changed for this nozzle")
         setFilamentSetting(0, "filament_max_volumetric_speed", "35")
         assertEquals(many("15", "35"), sent().single()["filament_max_volumetric_speed"])
         resetFilamentSetting(0, "filament_max_volumetric_speed")
         assertEquals(many("15", "29"), sent().single()["filament_max_volumetric_speed"], "the other nozzle's change stays")
-        assertTrue(filamentPerNozzle(0, "nozzle_temperature")); assertFalse(filamentPerNozzle(0, "fan_min_speed"))
+        assertEquals("High Flow", filamentNozzles(0, "nozzle_temperature")); assertNull(filamentNozzles(0, "fan_min_speed"), "one value for every nozzle")
     }
 
     @Test fun twoNozzlesOfDifferentTypesShowBothValues() = studio(h2d) {
         chooseNozzleFlow(1, "High Flow")
-        assertEquals(listOf("21", "29"), filamentShown(0, "filament_max_volumetric_speed")); assertEquals("Standard and High Flow", filamentNozzles(0))
+        assertEquals(listOf("21", "29"), filamentShown(0, "filament_max_volumetric_speed")); assertEquals("Standard and High Flow", filamentNozzles(0, "filament_max_volumetric_speed"))
         setFilamentSetting(0, "filament_max_volumetric_speed", "18")
         assertEquals(many("18", "18"), sent().single()["filament_max_volumetric_speed"])
         setFilament(1, choice(pla), "#112233"); chooseNozzle(0, "left"); chooseNozzle(1, "right")
@@ -297,7 +297,103 @@ class StudioFilamentSettingsTest {
         suspend fun failed(message: String): SliceState.Failed { refuses = message; slice(); while (state is SliceState.Running) yield(); return assertIs(state) }
         assertEquals(SliceState.Failed(Studio.OLD_PLUGIN_FILAMENT_SETTINGS, pluginUpdate = true), failed("Invalid settings."))
         assertEquals(SliceState.Failed(Studio.OLD_PLUGIN_FILAMENTS, pluginUpdate = true), failed("Unsupported editor job field."), "one that takes a single filament")
+        assertFalse(failed("Out of memory.").pluginUpdate, "another failure isn't the add-on's age")
         setFilamentSetting(0, "fan_min_speed", "70"); assertFalse(failed("Invalid settings.").pluginUpdate, "sent as one object, which every add-on takes")
+    }
+
+    /** Before the profiles are there, and for a filament the plate doesn't have, there is nothing to show and nothing changes. */
+    @Test fun withoutTheFilamentThereIsNothingToShowOrChange() {
+        fun Studio.nothing(slot: Int) {
+            val key = "nozzle_temperature"
+            setFilamentSetting(slot, key, "230"); resetFilamentSetting(slot, key); resetFilament(slot); updateFilamentPreset(slot); deleteFilamentPreset(slot)
+            assertNull(filamentValue(slot, key)); assertNull(filamentNozzles(slot, key)); assertNull(filamentPreset(slot)); assertNull(filamentCaution(slot, key, "400"))
+            assertEquals(emptyList(), filamentShown(slot, key)); assertEquals(emptyList(), filamentUnchanged(slot, key)); assertEquals(emptyList(), filamentPages(slot))
+            assertEquals(emptySet(), changedFilamentSettings(slot)); assertFalse(filamentNamed(slot, key)); assertFalse(filamentUnsaved(slot))
+            assertFalse(saveFilamentPreset(slot, "New"))
+        }
+        runBlocking { Studio(host, this).apply { nothing(0); assertNull(filamentOption("nozzle_temperature")); assertEquals(emptyList(), filamentPresets()); assertEquals(0, otherFilamentPresets) } }
+        studio { nothing(5) }
+        assertEquals(emptyMap(), saved.filterKeys { "presets" in it })
+    }
+
+    /** A preset may give one value instead of a list, and not say which nozzles or temperatures it is for. */
+    @Test fun aPresetWithSingleValuesKeepsThatShape() {
+        profiles["profiles/BBL/filament/abs.json"] = """{"type":"filament","name":"$abs","instantiation":"true","filament_type":"ABS","nozzle_temperature":"270","fan_min_speed":[],"compatible_printers":["$x1c"]}"""
+        studio {
+            setFilament(0, choice(abs)); assertNull(filamentNozzles(0, "nozzle_temperature")); assertNull(filamentCaution(0, "nozzle_temperature", "10"))
+            assertEquals(emptyList(), filamentShown(0, "slow_down_min_speed"), "neither the preset nor the slicer's own list says")
+            setFilamentSetting(0, "nozzle_temperature", "260"); setFilamentSetting(0, "fan_min_speed", "20")
+            assertEquals(mapOf("nozzle_temperature" to Setting.One("260"), "fan_min_speed" to many("20")), sent().single())
+            assertEquals(listOf("260"), filamentShown(0, "nozzle_temperature")); assertEquals(setOf("nozzle_temperature", "fan_min_speed"), changedFilamentSettings(0))
+            resetFilamentSetting(0, "nozzle_temperature"); assertEquals(listOf("270"), filamentShown(0, "nozzle_temperature"))
+        }
+        for (range in listOf(""""nozzle_temperature_range_low":["190"]""", """"nozzle_temperature_range_low":["240"],"nozzle_temperature_range_high":["240"]""", """"nozzle_temperature_range_high":["?"]""")) {
+            profiles["profiles/BBL/filament/abs.json"] = """{"type":"filament","name":"$abs","instantiation":"true","filament_type":["ABS"],$range,"compatible_printers":["$x1c"]}"""
+            studio { setFilament(0, choice(abs)); assertNull(filamentCaution(0, "nozzle_temperature", "10"), "no range to compare with: $range") }
+        }
+    }
+
+    /** What a setting is called and offered as, where the slicer's own declaration is thin or not meant for people. */
+    @Test fun plainTablesAndLockedSettingsAreNotOffered() {
+        profiles["pandy/schema.json"] = schema.dropLast(1) + ""","textured_plate_temp_initial_layer":{"type":"coInts","label":"First layer"},"filament_flush_temp":{"type":"coInts","full_label":"Flush temperature"},
+            "a_table":{"type":"coStrings"},"a_text":{"type":"coString"},"locked":{"type":"coInts","readonly":true}}"""
+        studio {
+            assertEquals("Textured PEI Plate, first layer", filamentOption("textured_plate_temp_initial_layer")?.label)
+            assertEquals("Flush temperature" to Safety.MAX_NOZZLE.toDouble(), filamentOption("filament_flush_temp")?.let { it.label to it.max })
+            for (key in listOf("a_table", "a_text", "locked")) { setFilamentSetting(0, key, "1"); assertEquals(emptyList(), sent(), key) }
+            setFilamentSetting(0, "textured_plate_temp_initial_layer", "60"); assertEquals(1, sent().size)
+        }
+    }
+
+    /** A printer preset that doesn't name its extruders' kind has direct drives, as every Bambu printer does. */
+    @Test fun aPrinterThatDoesNotNameItsExtrudersHasDirectDrives() {
+        profiles["profiles/BBL/machine/x1c.json"] = machine(x1c, 1).replace("\"extruder_type\":[\"Direct Drive\"],", "")
+        studio { chooseNozzleFlow(0, "High Flow"); assertEquals("High Flow", filamentNozzles(0, "nozzle_temperature")); assertEquals(listOf("225"), filamentShown(0, "nozzle_temperature")) }
+    }
+
+    /** The slicers take a preset's first values for a nozzle it doesn't list; so do the pages. */
+    @Test fun aNozzleThePresetDoesNotListUsesItsFirstValues() {
+        profiles["profiles/BBL/filament/pla.json"] = profiles.getValue("profiles/BBL/filament/pla.json").replace("Direct Drive High Flow", "Direct Drive E3D High Flow")
+        studio {
+            chooseNozzleFlow(0, "High Flow"); assertEquals("Standard", filamentNozzles(0, "nozzle_temperature")); assertEquals(listOf("220"), filamentShown(0, "nozzle_temperature"))
+            setFilamentSetting(0, "nozzle_temperature", "230"); assertEquals(many("230", "225"), sent().single()["nozzle_temperature"])
+        }
+    }
+
+    @Test fun valuesOfNozzlesThePresetNoLongerListsAreKept() {
+        val e3d = "Direct Drive E3D High Flow"
+        saved["bambu filament_presets"] = FilamentPresets.write(listOf(FilamentPreset("Old", pla, mapOf("nozzle_temperature" to mapOf(e3d to "240"), "fan_min_speed" to mapOf(e3d to "75"), "filament_flow_ratio" to mapOf("*" to "0.9")))))
+        studio {
+            chooseFilamentPreset(0, filamentPresets().single()); assertEquals(listOf("75"), filamentShown(0, "fan_min_speed"), "one value for all: the only one there is")
+            assertEquals(setOf("fan_min_speed", "filament_flow_ratio"), changedFilamentSettings(0))
+            setFilamentSetting(0, "nozzle_temperature", "230"); resetFilamentSetting(0, "filament_flow_ratio"); updateFilamentPreset(0)
+            assertEquals(mapOf("nozzle_temperature" to mapOf(e3d to "240", "Direct Drive Standard" to "230"), "fan_min_speed" to mapOf(e3d to "75")), filamentPresets().single().changes)
+        }
+    }
+
+    @Test fun otherPresetsStayWhenOneIsChangedOrDeleted() = studio {
+        setFilamentSetting(0, "fan_min_speed", "70"); saveFilamentPreset(0, "One"); setFilamentSetting(0, "fan_min_speed", "80"); saveFilamentPreset(0, "another")
+        assertEquals(listOf("another", "One"), filamentPresets().map { it.name }, "by name, whatever the case")
+        chooseFilamentPreset(1, filamentPresets().last()); setFilament(2, choice(abs)); setFilamentSetting(2, "nozzle_temperature", "260"); saveFilamentPreset(2, "One")
+        val before = state; updateFilamentPreset(1); assertEquals(before, state, "nothing to save")
+        setFilamentSetting(1, "fan_min_speed", "75"); updateFilamentPreset(1)
+        assertEquals(listOf("80", "75"), (0..1).map { filamentShown(it, "fan_min_speed").single() }); assertEquals(listOf("260"), filamentShown(2, "nozzle_temperature"))
+        deleteFilamentPreset(1)
+        assertEquals(listOf("another", null, "One"), (0..2).map { filamentPreset(it)?.name }); assertEquals(listOf("another", "One"), filamentPresets().map { it.name })
+    }
+
+    @Test fun anotherPrinterNamesEveryFilamentWhoseSettingsAreGone() = studio {
+        setFilament(1, choice(abs), "#112233"); setFilament(2, choice(pla), "#445566"); setFilament(3, choice(pla), "#778899")
+        setFilamentSetting(1, "nozzle_temperature", "260"); setFilamentSetting(2, "fan_min_speed", "70"); saveFilamentPreset(3, "Plain")
+        choosePrinter(printers.flatMap { it.nozzles }.first { it.name == mini })
+        assertTrue("(Bambu ABS, Bambu PLA Basic)" in notice!!, notice); assertEquals(emptyList(), sent()); assertNull(filamentPreset(3), "a preset without changes goes without a word")
+    }
+
+    @Test fun savedPresetsAreReadOrLeftAlone() {
+        for (none in listOf(null, "", " ", "[]")) assertEquals(emptyList(), FilamentPresets.read(none))
+        assertNull(FilamentPresets.read("{damaged")); assertNull(FilamentPresets.read("""[{"name":"no base"}]"""))
+        assertEquals(listOf(FilamentPreset("A", pla, mapOf("fan_min_speed" to mapOf("*" to "7")))),
+            FilamentPresets.read("""[{"name":"A","base":"$pla","changes":{"fan_min_speed":{"*":"7"},"nozzle_temperature":{}},"added later":1}]"""), "a setting without a value is no change")
     }
 
     @Test fun valuesAreComparedAsNumbers() {

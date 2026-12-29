@@ -88,7 +88,7 @@ abstract class EngineFilamentSettingsTest(private val engineId: String, private 
             if (state !is SliceState.Done) return values.mapValues { "$state" }
             val got = config(state)
             // Which entry of a list is which nozzle's is the slicer's business: for the values in use it is enough that they are there.
-            return values.filter { (k, v) -> entries(got[k]).let { e -> if (s.filamentPerNozzle(0, k)) e.none { same(it, v) } else e.isEmpty() || e.any { !same(it, v) } } }.mapValues { "sliced with ${entries(got[it.key])}" }
+            return values.filter { (k, v) -> entries(got[k]).let { e -> if (s.filamentNozzles(0, k) != null) e.none { same(it, v) } else e.isEmpty() || e.any { !same(it, v) } } }.mapValues { "sliced with ${entries(got[it.key])}" }
         }
         val values = keys.associateWith { candidates(s.filamentOption(it)!!, s.filamentUnchanged(0, it).firstOrNull()) }
         for (i in 0..1) {

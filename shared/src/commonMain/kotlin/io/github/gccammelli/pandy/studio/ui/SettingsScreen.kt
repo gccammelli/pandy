@@ -65,12 +65,12 @@ internal class FilamentSettings(private val studio: Studio, private val slot: In
     override fun option(key: String) = studio.filamentOption(key)
     override fun shown(key: String) = studio.filamentShown(slot, key)
     override fun unchanged(key: String) = studio.filamentUnchanged(slot, key)
-    override fun named(key: String) = studio.filaments.getOrNull(slot)?.first?.get(key) != null
+    override fun named(key: String) = studio.filamentNamed(slot, key)
     override fun changed(key: String) = key in studio.changedFilamentSettings(slot)
     override fun set(key: String, value: String) = studio.setFilamentSetting(slot, key, value)
     override fun reset(key: String) = studio.resetFilamentSetting(slot, key)
     override fun caution(key: String, value: String) = studio.filamentCaution(slot, key, value)
-    override fun nozzles(key: String) = if (studio.filamentPerNozzle(slot, key)) studio.filamentNozzles(slot).ifEmpty { null } else null
+    override fun nozzles(key: String) = studio.filamentNozzles(slot, key)
 }
 
 /**
@@ -162,9 +162,10 @@ private fun ColumnScope.SettingsList(settings: SettingsSource, startPage: Int) {
             }
         }
         val visible: List<Pair<String, List<String>>> = if (query.isNotBlank()) {
-            val q = query.trim().lowercase()
+            val q = query.trim()
             listOf("Results" to pages.flatMap { p -> p.groups.flatMap { it.options } }.distinct().filter { k ->
-                k.contains(q) || settings.option(k).let { d -> d?.label?.lowercase()?.contains(q) == true || d?.tooltip?.lowercase()?.contains(q) == true }
+                val def = settings.option(k)
+                listOfNotNull(k, def?.label, def?.tooltip).any { it.contains(q, ignoreCase = true) }
             })
         } else pages.getOrNull(page)?.groups?.map { it.title to it.options }.orEmpty()
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 24.dp)) {

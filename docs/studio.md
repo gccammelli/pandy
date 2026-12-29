@@ -72,7 +72,7 @@ slicer** again.
     another preset, changes made for the old one are dropped and Studio says so.
   * Picking a loaded spool never chooses one of your presets for you. If it holds the filament the plate already has,
     that filament's settings stay.
-  * Different settings for several filaments need a slicer add-on newer than 0.1.12; without it Studio asks for the
+  * Different settings for several filaments need a slicer add-on that takes them; with an older one Studio asks for the
     update.
   * Not offered: the filament's type and G-code, settings for parts the printer lacks, and those the engine would ignore
     or the add-on doesn't take (retraction for one filament; with OrcaSlicer, the chamber temperature of presets that
@@ -88,7 +88,7 @@ slicer** again.
   * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
     two nozzles from one that feeds the nozzle the plate was sliced for. If Pandy doesn't know which nozzle an AMS feeds,
     it doesn't print.
-  * This needs a slicer plugin newer than 0.1.12; Studio offers the update when it is missing.
+  * This needs a slicer plugin that takes several filaments; with an older one Studio offers the update.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice

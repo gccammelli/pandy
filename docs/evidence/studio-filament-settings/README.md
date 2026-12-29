@@ -1,7 +1,7 @@
 # Studio: filament settings and saved presets
 
 Drawn by `FilamentSettingsScreenTest` under Robolectric, with the real presets of Bambu Studio 02.09.02.65 and OrcaSlicer
-2.5.5 for the X1 Carbon. The area behind a sheet is black because only the sheet's window is drawn. Nothing here was
+2.5.5 for the X1 Carbon. The area behind a sheet is a dark see-through layer because only the sheet's window is drawn. Nothing here was
 taken on a phone. Before, the filament sheet had [no way to a filament's settings](../several-filaments/sheet.png).
 
 - [The filament sheet leads to the filament's settings](sheet.png)

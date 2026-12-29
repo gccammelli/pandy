@@ -43,6 +43,16 @@ class SafetyTest {
         assertTrue("filename_format" !in files.getValue("filament1.json"))
     }
 
+    @Test fun everyFilamentHasItsSettingsOrNone() {
+        val change = mapOf<String, Setting>("filament_flow_ratio" to Setting.One("0.9"))
+        fun job(filaments: List<String>, overrides: List<Map<String, Setting>>) = SliceJob(ByteArray(0), "P", "Q", filaments, filamentOverrides = overrides).files().mapValues { it.value.decodeToString() }
+        for ((filaments, overrides) in listOf(listOf("F") to listOf(change, change), listOf("F", "G") to listOf(change)))
+            assertEquals("Invalid filament settings.", kotlin.test.assertFailsWith<IllegalArgumentException> { job(filaments, overrides) }.message)
+        val files = job(listOf("F", "G"), listOf(emptyMap(), change))
+        assertTrue("filament_flow_ratio" !in files.getValue("filament1.json") && "filament_flow_ratio" in files.getValue("filament2.json"))
+        assertTrue(job(listOf("F", "G"), emptyList()).values.none { "filament_flow_ratio" in it })
+    }
+
     @Test fun objectNamesAreEscaped() =
         assertEquals("a&amp;b&lt;c&gt;&quot;d&apos; e", io.github.gccammelli.pandy.studio.io.ThreeMf.escapeXml("a&b<c>\"d'\ne"))
 
