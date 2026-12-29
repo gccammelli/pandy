@@ -26,6 +26,21 @@ class PhoneSlicerEdgeTest {
         assertEquals("PETG", c.s("filament_type")); assertEquals("#000000", c.s("filament_color"))
     }
 
+    @Test fun thePluginMustConfirmTheSpoolsItSlicedFor() = runTest {
+        val spools = listOf(null, SpoolProfile("PETG", "GFG99", "#FFFFFF"))
+        val o = json.parseToJsonElement(phoneSliceRequest(1, "Mochi", "p", "b", null, null, emptyMap(), spools)) as JsonObject
+        assertEquals("""[null,{"type":"PETG","id":"GFG99","color":"#FFFFFF"}]""", o["filaments"].toString())
+        assertNull((json.parseToJsonElement(phoneSliceRequest(1, "Mochi", "p", "b", null, null, emptyMap())) as JsonObject)["filaments"])
+        suspend fun slice(applied: String?) = phoneSliceResult(PhoneSlicerResponse(if (applied == null) result else result.dropLast(1) + ""","applied_filaments":$applied}""", file),
+            mapOf("wall_loops" to "3"), 2, "printer", "textured", spools)
+        slice("""[null,{"type":"PETG","id":"GFG99","color":"#FFFFFF","preset":"Generic PETG"}]""")
+        for (bad in listOf(null, "[]", "[null,null]", """[null,{"type":"PLA","id":"GFG99","preset":"x"}]""", """[null,{"type":"PETG","id":"GFG02","preset":"x"}]""",
+            """[null,{"type":"PETG","id":"GFG99"}]""", """[{"type":"PETG","id":"GFG99","preset":"x"},{"type":"PETG","id":"GFG99","preset":"x"}]"""))
+            assertTrue("did not confirm the loaded filament" in assertFailsWith<ApiException>(bad) { slice(bad) }.message.orEmpty())
+        assertTrue(phoneSlicesForSpools(PhoneSlicerResponse("""{"version":1,"filaments":true}""")))
+        assertFalse(phoneSlicesForSpools(PhoneSlicerResponse("""{"version":1}""")))
+    }
+
     @Test fun settingsComeFromTheCapabilityDocument() {
         assertTrue("unsupported settings" in assertFailsWith<ApiException> { phoneSettings(PhoneSlicerResponse("""{"version":1,"settings":[]}""", null)) }.message.orEmpty())
         assertTrue("invalid response" in assertFailsWith<ApiException> { phoneSettings(PhoneSlicerResponse("not json", null)) }.message.orEmpty())

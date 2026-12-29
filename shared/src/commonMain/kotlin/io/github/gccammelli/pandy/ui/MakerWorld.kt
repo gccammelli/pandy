@@ -103,9 +103,11 @@ import io.github.gccammelli.pandy.mismatchText
 import io.github.gccammelli.pandy.mismatchTitle
 import io.github.gccammelli.pandy.unknownMaterials
 import io.github.gccammelli.pandy.unknownText
+import io.github.gccammelli.pandy.replacementText
 import io.github.gccammelli.pandy.sameMaterial
 import io.github.gccammelli.pandy.slicedAs
 import io.github.gccammelli.pandy.slotForTrayId
+import io.github.gccammelli.pandy.spoolProfiles
 import io.github.gccammelli.pandy.trayId
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -349,8 +351,11 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         requireReady(Repo.state.value.printer())
     }
 
-    /** [accepted]: the spools of another material the user agreed to print from. [onSheet]: the tray shown for each of the project's filaments. */
-    fun beginPrint(accepted: List<MaterialMismatch>, onSheet: List<Int>) {
+    /**
+     * [accepted]: the spools of another material the user agreed to print from; [replaced]: those the plate is sliced for instead.
+     * [onSheet]: the tray shown for each of the project's filaments.
+     */
+    fun beginPrint(accepted: List<MaterialMismatch>, onSheet: List<Int>, replaced: List<MaterialMismatch> = emptyList()) {
         if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
         if (p.model == "H3C") return err(H3C_PRINT_BLOCK)
         val bytes = data ?: return
@@ -365,6 +370,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         val selectedPresets = presets
         val selectedSettings = slicerSettings.toMap()
         val plainSpool = pickedSpool.takeIf { projectNow.filaments.isEmpty() }
+        val profiles = if (replaced.isEmpty()) emptyList() else spoolProfiles(p, projectNow.filaments.size, replaced)
+            ?: return err("The selected filament has changed. Review the print and try again.")
         step = Step.Slicing; printFailure = null
         scope.launch {
             runCatching {
@@ -373,9 +380,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val printer = preset
                     val supported = io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")).associateBy { it.key }
                     if (selectedSettings.any { (key, value) -> supported[key]?.valid(value) != true }) throw ApiException("A selected slicer setting is no longer supported. Review the advanced settings.")
-                    val request = io.github.gccammelli.pandy.phoneSliceRequest(selectedPlate, name, printer, buildPlateCode(selectedBuildPlate), plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings)
+                    val request = io.github.gccammelli.pandy.phoneSliceRequest(selectedPlate, name, printer, buildPlateCode(selectedBuildPlate), plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles)
                     val response = platform.phoneSlicer("SLICE_V1", request, bytes)
-                    val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate)) }
+                    val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate), profiles) }
                     if (!acceptsWarnings(plainMaterialWarning(plainSpool?.second?.type, details) + phoneWarnings)) { step = Step.Ready; return@launch }
                     step = Step.Starting
                     refreshPrinter()
@@ -383,7 +390,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
                     Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
-                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }
+                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles) }
                     .let { it.copy(third = plainMaterialWarning(plainSpool?.second?.type, it.second) + it.third) }
                 // Pandy Slicer has already put the file on the printer; it only prints once it is started. Slicing takes minutes
                 // and the question can stay open for long, so the printer and its spools are always read again here.
@@ -403,7 +410,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 fun fallback(): Int = livePrinter.unmatchedFallbackTray().also { if (it >= 0 && loaded(p, it) != loaded(livePrinter, it)) changed() }
                 plainSpool?.let { kept(it.first) }
                 val mapping = if (sliced == null) {
-                    if (livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
+                    if ((livePrinter.ams.isNotEmpty() && projectNow.filaments.isNotEmpty()) || replaced.isNotEmpty()) throw ApiException("The slicer returned no filament mapping; refusing to print")
                     // Without the slicer's details nothing tells what the file was sliced for: the spool must be the one that was shown.
                     if (plainSpool == null && fallback() < 0 && p.loadedSpools().map { it.first to it.second.type } != livePrinter.loadedSpools().map { it.first to it.second.type }) changed()
                     null
@@ -422,7 +429,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val chosen = if (plainSpool != null) listOf(plainSpool.first.takeIf { it in valid || livePrinter.ams.isEmpty() } ?: -1) else sliced.filaments.mapIndexed { i, filament ->
                         // Picked under the project's name for the filament, which the slicer can change ("PLA-S" for "PLA").
                         val (type, colour) = projectNow.filaments.getOrNull(ids[i] - 1) ?: (filament["type"].orEmpty() to filament["color"].orEmpty())
-                        (if (selectedPresets) manualMapping[filamentKey(type, colour)]
+                        // Sliced for a loaded spool: it prints from that very one.
+                        replaced.firstOrNull { it.filament == ids[i] - 1 }?.let { kept(it.tray) } ?: (if (selectedPresets) manualMapping[filamentKey(type, colour)]
                             ?.takeIf { slot -> slot in valid || slot in p.loadedTrayIds() }?.let(::kept) // never another one than the user picked
                             else null) ?: matched(i)
                     }
@@ -431,6 +439,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     if (plainSpool == null) materialMismatches(livePrinter, sliced.filaments.map { it["type"].orEmpty() }, chosen).firstOrNull { m ->
                         val slot = ids[m.filament] - 1
                         val planned = projectNow.filaments.getOrNull(slot)?.first
+                        replaced.none { it.filament == slot && it.tray == m.tray && slicedAs(it.loaded, m.slicedFor) } && // the slicer confirmed that spool's own settings
                         !(sameMaterial(planned, m.loaded) && slicedAs(planned, m.slicedFor)) &&
                             accepted.none { it.filament == slot && it.tray == m.tray && sameMaterial(it.loaded, m.loaded) && slicedAs(it.slicedFor, m.slicedFor) }
                     }?.let { throw ApiException("The file was sliced for ${it.slicedFor}, but ${chipLabel(livePrinter, it.tray)} holds ${it.loaded}. Load ${it.slicedFor}, or open the model in Pandy Studio, choose the ${it.loaded} there and slice it again.") }
@@ -478,6 +487,15 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     // A filament the plate doesn't print with needs no question. What the slicer then really used is checked again before the start.
     val used = pr.plates.firstOrNull { it.index == plate }?.filaments
     val mismatches = materialMismatches(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
+    // Whether the slicer can slice for these spools. Until it says so, or when it can't, the print keeps the designer's settings and asks.
+    val differs = mismatches.isNotEmpty() && !Repo.demo
+    val slicesForSpools by androidx.compose.runtime.produceState(false, differs, phone, slicer) {
+        value = differs && try {
+            withContext(Dispatchers.Default) { if (phone) io.github.gccammelli.pandy.phoneSlicesForSpools(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")) else slicer?.slicesForSpools() == true }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { false }
+    }
+    val replaces = slicesForSpools && spoolProfiles(p, pr.filaments.size, mismatches) != null
+    val replacedNote = if (replaces) replacementText(mismatches, (used ?: pr.filaments).size > 1) { chipLabel(p, it) } else null
     val unknownNote = unknownMaterials(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
         .takeIf { it.isNotEmpty() }?.let { found -> unknownText(found) { chipLabel(p, it) } }
         // A plain model is sliced for the picked spool; without one the slicer takes its default, PLA.
@@ -486,7 +504,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             "The printer doesn't say what ${chipLabel(p, it.first)} holds, so this model is sliced for PLA. Set the filament on the printer, or check that PLA is loaded."
         }
     val canStudio = studioModel != null
-    val mismatchNote = mismatches.takeIf { it.isNotEmpty() }?.let { found ->
+    val mismatchNote = mismatches.takeIf { it.isNotEmpty() && !replaces }?.let { found ->
         mismatchText(found, p, { pr.temperatures(it, buildPlateCode(buildPlate).takeIf { (used ?: pr.filaments).size == 1 }) }) { chipLabel(p, it) } + if (canStudio) " To print in ${if (found.map { it.loaded }.distinct().size == 1) found.first().loaded else "the loaded filaments"}, open it in Pandy Studio, choose that filament there and slice it again." else ""
     }
     val setupNote = when {
@@ -517,7 +535,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 confirmPrint = true
             }, step = step, needsAccessCode = p.model != "H3C" && !Repo.demo && savedLan == null, canPrint = Repo.demo || (p.model != "H3C" && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady), code = code,
             setCode = { code = it }, modelNotice = shortModel(pr.printerModel)?.takeIf { it != p.model }?.let { "Prepared for ${p.model}; the designer's ${it} profile will be converted by Pandy Slicer." },
-            mismatchNote = mismatchNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { p.model == "H3C" }, help = { help = it }, printFailure = printFailure,
+            mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { p.model == "H3C" }, help = { help = it }, printFailure = printFailure,
             // Studio's tab offers the plugin while it is missing.
             getSlicer = if (p.model != "H3C" && phone && !phoneAvailable && platform.studio != null) ({ close(); Nav.stack.clear(); Nav.tab = io.github.gccammelli.pandy.studio.ui.STUDIO_TAB }) else null,
             openInStudio = studioModel?.let { model -> { close(); io.github.gccammelli.pandy.studio.ui.StudioSession.open(name + if (stlSource != null) ".stl" else ".3mf", model, project = false, plate = plate); Unit } },
@@ -540,11 +558,12 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     if (confirmPrint) AlertDialog(
         onDismissRequest = { confirmPrint = false },
         containerColor = C.Card,
-        title = { T(if (mismatches.isNotEmpty()) mismatchTitle(mismatches) else if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
+        title = { T(if (mismatchNote != null) mismatchTitle(mismatches) else if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
         text = {
             val changes = slicerSettingInfo.mapNotNull { item -> slicerSettings[item.key]?.let { "${item.label}: ${item.display(it)}" } }
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 mismatchNote?.let { T(it, 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
+                replacedNote?.let { T(it, 14.sp, C.Text, lh = 20.sp); Gap(12.dp) }
                 unknownNote?.let { T(it, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
                 T("Start ${name.ifBlank { "this model" }} on ${p.name}?", 14.sp, C.Sub)
                 if (changes.isNotEmpty()) {
@@ -562,8 +581,8 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                 if (Repo.demo) {
                     Repo.act(err) { startPrint(p, "cache/$name.gcode.3mf", plate, null, timelapse, leveling, flow, buildPlateCode(buildPlate)) }
                     close(); Nav.stack.clear(); Nav.tab = 1
-                } else if (!phone && slicer == null) err("Set up Pandy Slicer in Me › Settings first") else beginPrint(mismatches, trays)
-            }) { T(if (mismatches.isNotEmpty()) "Print anyway" else "Start", color = if (mismatches.isNotEmpty()) C.Red else C.Accent, weight = FontWeight.Medium) }
+                } else if (!phone && slicer == null) err("Set up Pandy Slicer in Me › Settings first") else if (replaces) beginPrint(emptyList(), trays, mismatches) else beginPrint(mismatches, trays)
+            }) { T(if (mismatchNote != null) "Print anyway" else "Start", color = if (mismatchNote != null) C.Red else C.Accent, weight = FontWeight.Medium) }
         },
         dismissButton = { TextButton(onClick = { confirmPrint = false }) { T("Cancel", color = C.Sub) } },
     )
@@ -645,7 +664,7 @@ private fun PrepareView(
     setTimelapse: (Boolean) -> Unit, back: () -> Unit, print: () -> Unit, step: Step,
     slicerSettingsCount: Int, openSlicerSettings: () -> Unit,
     canPrint: Boolean, needsAccessCode: Boolean, code: String, setCode: (String) -> Unit, modelNotice: String?,
-    mismatchNote: String?, setupNote: String?, setupGuide: String?, help: (String) -> Unit, printFailure: String?,
+    mismatchNote: String?, replacedNote: String?, setupNote: String?, setupGuide: String?, help: (String) -> Unit, printFailure: String?,
     getSlicer: (() -> Unit)? = null, openInStudio: (() -> Unit)? = null,
 ) = Column(Modifier.fillMaxSize().background(C.Bg)) {
     val editable = step == Step.Ready
@@ -701,6 +720,7 @@ private fun PrepareView(
                 Toggle(presets, editable, setPresets)
             }
             mismatchNote?.let { Gap(8.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+            replacedNote?.let { Gap(8.dp); T(it, 13.sp, C.Sub, lh = 18.sp) }
         }
         Card(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(12.dp), onClick = preview.takeIf { editable }) {
             Row(verticalAlignment = Alignment.CenterVertically) {

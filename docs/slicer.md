@@ -58,8 +58,8 @@ one. **Save** checks it answers. An address entered here is used instead of the 
    the filaments and which AMS slot each uses, and Handy's options (bed leveling, flow calibration, timelapse).
    The model is sliced for the material its designer chose, so a PLA model prints at PLA temperatures from any spool.
    When the spool holds another material, Pandy names both, tells the temperatures the file gives, and asks before it
-   prints. When the file or the printer doesn't name a material, it asks you to check the spool. To print in the loaded material,
-   open the model in Pandy Studio, choose that filament and slice it there.
+   prints. When the file or the printer doesn't name a material, it asks you to check the spool. With Pandy Slicer 1.7.0 or the phone
+   add-on 0.1.13, Pandy has the model sliced with Bambu Studio's own settings for the loaded spool instead, and says so.
 3. **Print**: the slicer slices the plate (about a minute), converting a profile made for another printer to yours,
    puts it on the printer, and the print starts with Bambu Studio's usual preparation.
 

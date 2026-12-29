@@ -816,7 +816,7 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, forSpools: String? = null, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model","lan_name","lan_printers") // a started print saves the printer
         val before = keys.associateWith { store.settings.getString(it) }
@@ -833,7 +833,8 @@ class ScreenTest {
         val http = io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { request ->
             org.junit.Assert.assertNull(request.headers["X-Printer-Code"])
             requests?.add(request.url)
-            if (request.url.encodedPath.endsWith("/settings") && settingsHeaders != null) respond(
+            if (request.url.encodedPath.endsWith("/settings") && forSpools != null) respond("""{"version":1,"settings":[],"filaments":true}""")
+            else if (request.url.encodedPath.endsWith("/settings") && settingsHeaders != null) respond(
                 """{"version":1,"settings":[{"group":"Support","key":"enable_support","label":"Generate support","type":"choice","options":[{"value":"1","label":"On"},{"value":"0","label":"Off"}]}]}""")
             else if(failSlice) respond("""{"error":"Slicing failed in test"}""",io.ktor.http.HttpStatusCode.ServiceUnavailable)
             else {
@@ -841,7 +842,7 @@ class ScreenTest {
                 if (applied != null) settingsHeaders?.add(applied)
                 val said = warnings?.let { ",\"warnings\":" + JsonArray(it.map(::JsonPrimitive)) }.orEmpty()
                 val result = if(filaments==null) (if (warnings==null) "{}" else """{"plates":[]$said}""") else """{"plates":[{"index":1,"filaments":$filaments}]$said}"""
-                val metadata = if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
+                val metadata = if (forSpools != null) result.dropLast(1) + ",\"applied_filaments\":$forSpools}" else if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
                 respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf(metadata)))
@@ -1392,6 +1393,42 @@ class ScreenTest {
     @Test fun aYesCountsForTheSupportFilamentsNameOfTheSameMaterial() = org.junit.Assert.assertTrue(printsAcceptedSpool("Other-S",refusal="was sliced for"))
 
     @Test fun anAcceptedSpoolThatIsUnsetWhileSlicingIsNotPrintedFrom() = org.junit.Assert.assertFalse(printsAcceptedSpool("Other",unset=true,refusal="filament has changed"))
+
+    /** Prints a two-filament project (PLA and PETG, only the PLA on the plate) from a spool of another material with a slicer that can slice for it. */
+    private fun printForTheSpool(confirmed: (Spool) -> String, slicedFor: (Spool) -> String = { it.type }, test: (Int, Spool, io.ktor.http.Url, () -> Boolean) -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial); val requests = java.util.Collections.synchronizedList(mutableListOf<io.ktor.http.Url>())
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${slicedFor(spool)}","color":"${colorHex(spool.color)}"}]""",keepAms=true,requests=requests,forSpools=confirmed(spool),beforePrint={
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick()
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings for this printer",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("can ruin the print",substring=true).assertDoesNotExist()
+            })
+            compose.onNodeWithText("Start",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed.get() || messages.isNotEmpty() }
+            test(slot,spool,requests.single { it.encodedPath.endsWith("/slice") }) { closed.get() }
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun aProjectIsSlicedForTheSpoolOfAnotherMaterialAndPrintsFromIt() =
+        printForTheSpool({ """[{"type":"${it.type}","id":"${it.filamentId.orEmpty()}","color":"","preset":"Generic ${it.type}"},null]""" }) { slot,spool,url,closed ->
+            org.junit.Assert.assertTrue(closed())
+            assertEquals("""[{"type":"${spool.type}","id":"${spool.filamentId.orEmpty()}","color":"${colorHex(spool.color)}"},null]""",url.parameters["filaments"])
+            assertEquals("$slot",json.parseToJsonElement(commands.single { it.first.endsWith("/print_project_file") }.second).jsonObject.s("ams_mapping"))
+        }
+
+    @Test fun aFileForAThirdMaterialIsNotPrintedAlthoughTheSlicerConfirmsTheSpool() =
+        printForTheSpool({ """[{"type":"${it.type}","id":"${it.filamentId.orEmpty()}","color":"","preset":"Generic ${it.type}"},null]""" },{ "Third" }) { _,_,_,closed ->
+            org.junit.Assert.assertTrue(messages.toString(),messages.any { it.contains("was sliced for Third") })
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed())
+        }
+
+    @Test fun aSlicerThatDoesNotConfirmTheSpoolsSettingsPrintsNothing() =
+        printForTheSpool({ "[null,null]" }) { _,_,_,closed ->
+            org.junit.Assert.assertTrue(messages.any { it.contains("did not confirm the loaded filament's settings") })
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed())
+        }
 
     @Test fun onlyTheFilamentsOfTheChosenPlateAreAskedAbout() {
         // No AMS: every filament of the project would come from the one external spool, and only plate 1's list says it needs PLA alone.
