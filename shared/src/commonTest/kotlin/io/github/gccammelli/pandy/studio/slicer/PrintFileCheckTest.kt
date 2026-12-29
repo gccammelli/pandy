@@ -160,6 +160,14 @@ class PrintFileCheckTest {
             for (g in listOf<CharSequence>(text + fine + "\n", GcodeText((text + fine + "\n").encodeToByteArray()))) assertEquals(emptyList(), Safety.problems(g), fine)
     }
 
+    @Test fun materialInALineWithoutSpacesIsRefusedInAPrintedFileToo() {
+        fun plate(g: String) = Plates.HEADER + "G90\nM83\nG1 X20 Y20 Z20\n$g\nG1 X20 Y20 Z20\n; CHANGE_LAYER\nG1 X100 Y110 Z0.2\nG1 X120 E1\n"
+        for (odd in listOf("G1 X110Y110Z10E100", "G1X110Y110Z10E100", "G1 X110 Y110E100", "G2 X110Y110I5J5E100", "g1x110y110z10e.5", "G1 X110Y110E-1", "G1 X110Y110E+1", "N5G1 X110 Y110 Z10 E100", "G28M104S400", "G91X0"))
+            for (g in listOf<CharSequence>(plate(odd), GcodeText(plate(odd).encodeToByteArray()))) for (own in listOf(true, false))
+                assertTrue(Safety.problems(g, own).any { "is not written as slicers write it" in it }, "$odd ${g::class.simpleName} $own")
+        for (own in listOf(true, false)) assertEquals(emptyList(), Safety.problems(plate("G1 X10Y10"), own))
+    }
+
     @Test fun aCrAloneEndsALineToo() {
         val lines = crash.split('\n')
         for (end in listOf("\r\n", "\r")) for (g in listOf<CharSequence>(lines.joinToString(end), GcodeText(lines.joinToString(end).encodeToByteArray()))) {

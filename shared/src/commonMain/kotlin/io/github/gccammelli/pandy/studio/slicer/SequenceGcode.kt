@@ -109,6 +109,8 @@ object SequenceGcode {
     private val DECIMAL = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
     /** Commands whose words each need a number: without one, printers may read a 0 or nothing. */
     private val NUMBERED = setOf("G0", "G1", "G2", "G3", "G92")
+    /** Commands that change how all later moves are read: the plane of arcs, inches, absolute or relative. */
+    private val MODES = setOf("G17", "G18", "G19", "G20", "G21", "G90", "G91", "M82", "M83")
     /** The M commands Pandy reads coordinates from; their words are checked like a G command's. */
     private val M_WITH_AXES = setOf("M206", "M290", "M620.1")
     /** That move exactly as Bambu Studio writes it; the group is the height. */
@@ -387,11 +389,12 @@ object SequenceGcode {
             while (i < code && t[i].isWhitespace()) i++
             if (i >= code) return
             word.setLength(0)
+            var first = i
             while (i < code && !t[i].isWhitespace()) { word.append(t[i]); i++ }
             // A line number ("N120 G1 X5*71") goes, with its checksum: the command follows it.
             if (word.length > 1 && word[0].uppercaseChar() == 'N' && word.substring(1).all { it.isDigit() }) {
                 while (i < code && t[i].isWhitespace()) i++
-                word.setLength(0)
+                word.setLength(0); first = i
                 while (i < code && !t[i].isWhitespace()) { word.append(t[i]); i++ }
                 if (word.isEmpty()) return
             }
@@ -406,9 +409,8 @@ object SequenceGcode {
             // And for what follows a "*" without being a checksum: "M190*S351".
             var strange = foreign && (cmd != "M117" || (from until i).any { isForeign(t[it]) }) || written in BARE
             if (code < semi && cmd != "M117" && !CHECKSUM.matches(t.subSequence(code + 1, semi).toString())) strange = true
-            if (strange) odd = true
             args.clear()
-            var lays = false
+            var glued = odd || written[0].isDigit() // whether a word may hold more than a letter and its number
             while (i < code) {
                 while (i < code && t[i].isWhitespace()) i++
                 if (i >= code) break
@@ -418,7 +420,7 @@ object SequenceGcode {
                 val plain = isNumber(t, s0, i)
                 if ((cmd[0] == 'G' || cmd in M_WITH_AXES) && (letter !in 'A'..'Z' || s0 < i && !plain)) odd = true
                 if (cmd[0] == 'G' && letter in args || cmd in NUMBERED && s0 == i) odd = true
-                if (letter == 'E' && (s0 == i || t[s0] in "+-.0123456789")) lays = true // not "extruderTemp=220"
+                if (s0 < i && !plain) glued = true
                 if (letter.isLetter()) {
                     // Also "3e1", but not "0x1p3", "1f" or "Infinity", which some readers take for numbers and others for 0.
                     val w = if (s0 == i) null else t.subSequence(s0, i).toString()
@@ -428,9 +430,16 @@ object SequenceGcode {
                     }
                 }
             }
+            var lays = false
+            if ((glued || odd || strange) && cmd != "M117") {
+                look(t, first, code)
+                lays = laysGlued
+                if (commandGlued) strange = true
+            }
+            if (strange) odd = true
             // In the start sequence, which is the printer maker's, it isn't refused; but there, too, material is laid nowhere
             // unknown, and nothing is written with strange characters.
-            if (odd && (printing || strange || cmd[0] == 'G' && cmd != "G92" && lays)) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
+            if (odd && (printing || strange || lays)) report("written", "", "\"${t.subSequence(from, code).toString().trim().take(40)}\" is not written as slicers write it, and Pandy does not follow it.")
             awayTo = if (cmd == "G380") AWAY.matchEntire(t.subSequence(from, semi))?.groupValues?.get(1)?.toDoubleOrNull() else null
             command(cmd, args)
             // Before the print it isn't refused, but it may have moved the head anywhere, down to the bed too.
@@ -438,6 +447,37 @@ object SequenceGcode {
                 // Also where "G92 Z" has left no number.
                 x = finite(x); y = finite(y); z = min(finite(z), 0.0)
                 kx = false; ky = false; kz = false; eKnown = false; heightLost = Lost.MOVED; zHigh = Double.POSITIVE_INFINITY; astray = true
+            }
+        }
+
+        /** What [look] found: material laid by a G command, and a command that another word hides. */
+        private var laysGlued = false; private var commandGlued = false
+
+        /**
+         * Looks at a line that isn't written as slicers write it for what a printer that needs no spaces may read there.
+         * "G1 X110Y110Z10E100" lays material. So may "G1 Z3e1", but not "extruderTemp=220". A second command within a word
+         * ("M400G1", "G1 X5M104 S400") would go unseen, and so would a mode the later moves depend on ("G91X0", "N5G91").
+         */
+        private fun look(t: CharSequence, from: Int, to: Int) {
+            laysGlued = false; commandGlued = false
+            var start = from
+            if (t[start].uppercaseChar() == 'N') { start++; while (start < to && t[start] in '0'..'9') start++ }
+            var moves = false
+            var named = false // whether this is within a name ("temperature-5"); "G1 XYE5" has none
+            for (k in start until to) {
+                val next = if (k + 1 < to) t[k + 1] else ' '
+                val before = if (k > start) t[k - 1] else ' '
+                when (val ch = t[k].uppercaseChar()) {
+                    'G', 'M' -> if (next in '0'..'9') {
+                        if (before in '0'..'9' || before == '.') commandGlued = true
+                        var end = k + 1; while (end < to && t[end] in '0'..'9') end++
+                        val name = ch + t.subSequence(k + 1, end).toString().trimStart('0')
+                        if (k == start && name in MODES && (start > from || end < to && !t[end].isWhitespace())) commandGlued = true
+                        if (ch == 'G' && name != "G92") moves = true
+                    }
+                    'E' -> if (moves && !named && (next in "+-.0123456789" || next.isWhitespace() && (before.isWhitespace() || before in '0'..'9'))) laysGlued = true
+                }
+                named = (t[k] == '_' || t[k].isLetter()) && (named || t[k].uppercaseChar() !in "XYZIJKRFE")
             }
         }
 
