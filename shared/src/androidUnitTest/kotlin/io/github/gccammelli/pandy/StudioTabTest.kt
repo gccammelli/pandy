@@ -739,7 +739,11 @@ class StudioTabTest {
     @Test @Config(qualifiers = "w360dp-h640dp") fun onASmallPhoneAPlateWithSixteenFilamentsCanStillBePrinted() {
         val many = List(16) { mapOf("id" to "${it + 1}", "type" to "PLA", "color" to "#FFFFFF") }
         show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Many.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", many), printer) {} }
-        compose.onNodeWithText("16 · PLA").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("16 · PLA").performScrollTo().assertIsDisplayed().performClick()
+        val (tray, _) = printer.loadedSpools().first { it.second.type == "PLA" && it.second.externalId == null }
+        // The picker's row: the sheet's own rows name the filament with the type.
+        compose.onNode(androidx.compose.ui.test.hasText(trayLabel(tray)) and androidx.compose.ui.test.hasText("PLA")).performClick()
+        compose.onNodeWithText("Filament 16 prints from this spool too.").assertExists()
         compose.onNodeWithText("Print (demo)").assertIsDisplayed().performClick()
         compose.onNodeWithText("Start demo print?").assertExists()
     }
