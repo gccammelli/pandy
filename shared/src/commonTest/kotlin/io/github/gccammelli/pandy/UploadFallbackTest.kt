@@ -150,6 +150,16 @@ class UploadFallbackTest {
         } finally { printer.stop() }
     }
 
+    @Test fun aCacheFolderCreatedOnAPrinterWithoutUsbStorageKeepsItsBarePath() = runBlocking<Unit> {
+        val dirs = mutableSetOf<String>()
+        val storage = FakeStorage(dirs, mkdirResult = { dir -> dirs += dir })
+        val printer = DirectPrinter(x1c("X1C-MKD"), storageFactory = { storage })
+        try {
+            assertEquals("cache/cube.gcode.3mf", printer.upload("cube.gcode.3mf", byteArrayOf(4, 5)))
+            assertEquals(listOf("STOR /cache/cube.gcode.3mf", "MKD /cache", "STOR /cache/cube.gcode.3mf"), storage.ops)
+        } finally { printer.stop() }
+    }
+
     @Test fun fallsBackToRootRemembersPerPrinterAndStartsMatchingUrl() = runBlocking<Unit> {
         val p2sStorage = FakeStorage(mutableSetOf("/"))
         val p2sLink = FakeLink()
