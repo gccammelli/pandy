@@ -1,0 +1,7 @@
+Studio: use the filaments loaded on your printer, more print settings, big 3MF projects open in the background. Negative parts, modifiers and support blockers no longer print as solid plastic. An object hidden inside the prime tower (smooth timelapse) is refused. On older Android the row above the plate shows again.
+
+Files are checked for collisions before printing again.
+
+Models: browse Cults3D and print its downloads, also from a ZIP.
+
+The slicer download goes on when you change tabs.

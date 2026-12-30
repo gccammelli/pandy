@@ -3,13 +3,24 @@
 package io.github.gccammelli.pandy.studio.studio
 
 import io.github.gccammelli.pandy.MainThreadStateRule
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.opengl.GLSurfaceView
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import io.github.gccammelli.pandy.studio.gcode.GcodeParser
 import io.github.gccammelli.pandy.studio.io.SceneObject
 import io.github.gccammelli.pandy.studio.model.Mat4
@@ -76,6 +87,21 @@ class ViewportTest {
         val frame = assertNotNull(v.renderer().frame)
         assertEquals(1, frame.objects.size); assertEquals(0, frame.selected); assertNull(frame.preview); assertEquals(false, frame.dark)
         assertEquals(scene.bed.width * 1.75f, v.camera().distance)
+    }
+
+    /** Up to Android 11 the 3D view clears all that was drawn before it, unless it is held to its own place. */
+    @Config(sdk = [28])
+    @Test fun whatStandsAboveTheViewStaysOnTheScreen() {
+        compose.setContent { Column { Box(Modifier.fillMaxWidth().height(100.dp).background(Color.Red)); Viewport(scene, dark, Modifier.fillMaxWidth().height(200.dp)); Box(Modifier.fillMaxWidth().height(100.dp).background(Color.Blue)) } }
+        compose.waitForIdle()
+        val root = compose.activity.window.decorView; val v = find(root)!!; val at = IntArray(2).also(v::getLocationInWindow)
+        // As on a phone once the first frame has been drawn: only then does it clear its place.
+        SurfaceView::class.java.getDeclaredField("mDrawFinished").apply { isAccessible = true }.setBoolean(v, true)
+        val screen = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888); compose.runOnUiThread { root.draw(Canvas(screen)) }
+        fun colour(y: Int) = screen.getPixel(root.width / 2, y)
+        assertEquals(0, colour(at[1] + v.height / 2), "the view's own place is cleared, for the 3D picture behind it")
+        assertEquals(android.graphics.Color.RED, colour(at[1] - 20)); assertEquals(android.graphics.Color.RED, colour(at[1] - 1))
+        assertEquals(android.graphics.Color.BLUE, colour(at[1] + v.height + 1))
     }
 
     @Test fun sceneChangesAreCopiedIntoNewFrames() {

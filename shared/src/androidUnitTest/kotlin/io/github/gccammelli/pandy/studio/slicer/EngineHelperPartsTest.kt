@@ -4,7 +4,12 @@ package io.github.gccammelli.pandy.studio.slicer
 
 import io.github.gccammelli.pandy.studio.io.Zip
 import io.github.gccammelli.pandy.studio.io.helperProject
+import io.github.gccammelli.pandy.studio.io.meshXml
+import io.github.gccammelli.pandy.studio.io.modelXml
+import io.github.gccammelli.pandy.studio.model.Mesh
+import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.PlateHelpers
 import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import kotlinx.coroutines.CoroutineScope
@@ -88,17 +93,29 @@ abstract class EngineHelperPartsTest(private val engineId: String, private val e
         assertEquals(20.0, projectPrint("modifier_part", "support_blocker", "support_enforcer").height, 0.01)
     }
 
-    /** Why a project with copies that Bambu Studio didn't write isn't sent to the print sheet: the second copy's modifier is solid. */
+    /** Why the print sheet refuses such a project: neither command line reads PrusaSlicer's part types. */
+    @Test fun prusaSlicersHelperPartsPrintAsSolid() {
+        val small = Shapes.box(10f, 10f, 10f)
+        val both = Shapes.box(20f, 20f, 20f).merged(Mesh(FloatArray(small.positions.size) { small.positions[it] + if (it % 3 == 2) 15f else 5f }, small.indices))
+        val model = modelXml("""<object id="1" type="model">${meshXml(both)}</object>""", """<item objectid="1" transform="1 0 0 0 1 0 0 0 1 118 118 0" printable="1"/>""")
+        val config = """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata type="volume" key="volume_type" value="ParameterModifier"/></volume></object></config>"""
+        val files = Zip.read(helperProject()) - "Metadata/model_settings.config" + mapOf("3D/3dmodel.model" to model.encodeToByteArray(), "Metadata/Slic3r_PE_model.config" to config.encodeToByteArray())
+        val project = Zip.write(files.toList())
+        assertFalse(PlateHelpers.read(project).on(1).workInPrint)
+        assertEquals(25.0, projectPrint(project).height, 0.01)
+    }
+
+    /** Why a project with copies that Bambu Studio didn't write is refused there too: the second copy's modifier is solid. */
     @Test fun copiesLoseTheirPartsInOtherFiles() {
         val project = Zip.write(Zip.read(helperProject("modifier_part")).mapValues { (name, bytes) ->
             if (name != "3D/3dmodel.model") bytes else bytes.decodeToString()
                 .replace("</build>", """<item objectid="9" transform="1 0 0 0 1 0 0 0 1 60 60 0" printable="1"/></build>""").encodeToByteArray()
         }.toList())
-        assertFalse(ModelFile.read("bracket.3mf", project).helpers.workInPrint)
+        assertFalse(ModelFile.read("bracket.3mf", project).helpers.workInPrint); assertFalse(PlateHelpers.read(project).on(1).workInPrint)
         assertEquals(25.0, projectPrint(project).height, 0.01)
     }
 
-    /** Why such a project isn't sent to the print sheet, which always slices with Bambu Studio. */
+    /** Why the print sheet, which always slices with Bambu Studio, refuses such a project. */
     @Test fun onlyOrcaSlicerKnowsSeamParts() {
         assertEquals(if (engineId == "orca") 20.0 else 25.0, projectPrint("precise_seam_center").height, 0.01)
     }

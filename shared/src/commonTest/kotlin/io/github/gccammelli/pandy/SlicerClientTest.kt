@@ -134,6 +134,19 @@ class SlicerClientTest {
             val client = SlicerClient("slicer.local", null, http = http, storageFactory = { error("nothing is sent") })
             assertTrue("M104 S400" in assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 2, "m.3mf", printer) }.message.orEmpty())
         }
+        // An object inside the prime tower; another plate's list says nothing about this one.
+        fun listed(plate: Int) = io.github.gccammelli.pandy.studio.io.Zip.write(listOf("Metadata/plate_1.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + "G28\n").encodeToByteArray(),
+            "Metadata/plate_$plate.json" to """{"bbox_objects":[{"id":1,"name":"a","bbox":[29,223,35,229]},{"id":1000,"name":"wipe_tower","bbox":[15,220,50,246]}]}""".encodeToByteArray()))
+        val (hidden, went) = upload(listed(1))
+        assertTrue("printer safety check. \"a\" stands where the prime tower prints" in hidden.exceptionOrNull()?.message.orEmpty(), "$hidden"); assertFalse(went)
+        assertEquals(Result.success(emptyList<String>()) to true, upload(listed(2)))
+        // A list that can't be unpacked tells nothing: here its first block is of a kind that doesn't exist.
+        val damaged = listed(1).also { f ->
+            val name = "Metadata/plate_1.json"
+            val start = f.indices.first { it + name.length <= f.size && f.decodeToString(it, it + name.length) == name }
+            f[start + name.length] = 7
+        }
+        assertEquals(Result.success(emptyList<String>()) to true, upload(damaged))
         // Too large to check: sent, and the person is asked before it prints. Only the directory says how large it is.
         val large = tooLarge(slicedFile())
         assertEquals(Result.success(listOf(SLICED_UNCHECKED)) to true, upload(large))

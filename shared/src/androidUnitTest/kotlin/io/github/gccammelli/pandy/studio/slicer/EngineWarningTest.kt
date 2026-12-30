@@ -14,6 +14,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeTrue
@@ -126,6 +127,21 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
             assertEquals(emptyList(), done.run.warnings.filter { it == PlateLayout.MOVED }, "ears of $height mm")
             assertPlacesAreCompared(done)
         }
+    }
+
+    /**
+     * The engine compares objects only with the prime tower's outline, so it slices one that stands wholly inside it. A
+     * smooth timelapse brings the tower here; the first slice tells where it stands.
+     */
+    @Test fun anObjectInsideThePrimeTowerCannotBePrinted() {
+        val smooth = mapOf("timelapse_type" to "1"); val pin = Shapes.box(6f, 6f, 10f)
+        val free = sliced("pin" to pin, settings = smooth)
+        assertTrue(free.warnings.isEmpty(), "beside the tower: ${free.warnings}")
+        val list = Zip.read(free.run.sliced!!).getValue("Metadata/plate_1.json").decodeToString()
+        val (left, front, right, back) = Json.parseToJsonElement(list).jsonObject.getValue("bbox_objects").jsonArray.map { it.jsonObject }
+            .single { it.getValue("name").jsonPrimitive.content == "wipe_tower" }.getValue("bbox").jsonArray.map { it.jsonPrimitive.double.toFloat() }
+        val done = sliced("pin" to pin, settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2; it.y = (front + back) / 2 }; scene.touch(); invalidate() }
+        assertTrue(done.warnings.single().startsWith("\"pin\" stands where the prime tower prints"), "${done.warnings}")
     }
 
     @Test fun layersWithNothingToPrintAreRefused() {

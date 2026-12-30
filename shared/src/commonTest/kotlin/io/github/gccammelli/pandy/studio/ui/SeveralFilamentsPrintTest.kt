@@ -80,6 +80,8 @@ class SeveralFilamentsPrintTest {
         // One that can print it, or none of the type: nothing to explain.
         assertNull(noSpoolReason(print(f(1, red), f(2, blue)), printer(Unit(0, listOf(red))), 0))
         assertNull(noSpoolReason(print(f(1, petg)), p, 0))
+        val oneSideKnown = printer(Unit(0, listOf(red)), Unit(1, listOf(red), "left"), model = "H2D")
+        assertNull(noSpoolReason(plate, oneSideKnown, 0))
     }
 
     @Test fun anExternalSpoolIsNotForAPlateThatChangesFilaments() {

@@ -85,8 +85,8 @@ slicer** again.
 * **Several filaments**: **+ Filament** adds another one, up to 16. Tap an object, then the numbered colour it should
   print with; tap a filament's chip to change or remove it. Changing a colour drops the slice, because the slicer works
   out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It
-  gets wider with more filaments and thinner layers and isn't shown on the plate; if an object stands in its way, or
-  it doesn't fit, the slice stops and says so.
+  gets wider with more filaments and thinner layers and isn't shown on the plate. If an object stands in its way, or it
+  doesn't fit, the plate can't be printed: the slice fails, or its preview says so instead of offering to print.
   * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto. With Auto, a filament
     goes to the nozzle its spool's AMS feeds, one without that goes with the first filament whose nozzle is known, and
     when none is known the slicer decides.
@@ -95,7 +95,7 @@ slicer** again.
   * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
     two nozzles from one that feeds the nozzle the plate was sliced for. If Pandy doesn't know which nozzle an AMS feeds,
     it doesn't print.
-  * This needs a slicer plugin that takes several filaments; with an older one Studio offers the update.
+  * This needs a slicer plugin newer than 0.1.13; Studio offers the update when it is missing.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
@@ -176,12 +176,12 @@ finished, so Studio checks the plate first, as Bambu Studio does, and refuses to
 Every sliced file is then checked again, without trusting the slicer; the preview names any problem and **Print**
 stays off: Pandy follows each move in the G-code and refuses the file if the nozzle, the toolhead, the gantry rod or a
 command the printer carries out on its own (a tool change, homing, a scan) would reach anything already printed. The
-same check runs for model prints from MakerWorld, Thingiverse and Printables sliced on the phone. Files that Pandy
+same check runs for model prints from MakerWorld, Thingiverse, Printables and Cults3D sliced on the phone. Files that Pandy
 Slicer slices on a server go from the server to the printer and do not have this check yet; the engine's own by-object
 check still applies there. Bambu Studio's own check leaves brims out; Pandy's does not, so a plate Bambu Studio
 accepts with brims nearly touching the toolhead's reach can be refused here.
 
-## MakerWorld, Thingiverse and Printables
+## MakerWorld, Thingiverse, Printables and Cults3D
 
 Models from the **Models** tab use the phone plugin by default on supported Android phones when it is installed.
 **Me › Settings › Slicer for model prints › Slicer plugin on this phone** is on by default; turn it off to use

@@ -104,7 +104,8 @@ internal class EngineDesktop(private val engineId: String, private val cli: File
          */
         fun towerRoom(printer: String, filaments: Int, height: Float): Int = when (val plate = printer.removePrefix("Bambu Lab ").substringBefore(" 0.4 nozzle") to filaments) {
             "H2D" to 2, "X2D" to 2 -> if (height > 20f) 41 else 36
-            "P3C" to 2, "H2D" to 4 -> 45
+            "P3C" to 2 -> 45
+            "H2D" to 4 -> 46
             "X1 Carbon" to 2, "P1S" to 2, "P2S" to 2, "A1" to 2, "A1 mini" to 2, "H2S" to 2 -> 36
             "X1 Carbon" to 3 -> 40
             "X1 Carbon" to 4, "A1 mini" to 4 -> 44

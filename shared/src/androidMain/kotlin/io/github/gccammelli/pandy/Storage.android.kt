@@ -32,13 +32,13 @@ private fun ftpLog(message: String) = AppLog.log("D", "PandyFtp", message)
 private fun SSLSocket.describe(): String =
     "${session.protocol} ${session.cipherSuite} id=${session.id.size}B${session.id.take(4).joinToString("") { "%02x".format(it) }}"
 
-actual fun inflateRaw(data: ByteArray, size: Int): ByteArray {
+actual fun inflateRaw(data: ByteArray, size: Int, onStep: () -> Unit): ByteArray {
     require(size >= 0)
     val inf = java.util.zip.Inflater(true)
     inf.setInput(data)
     val out = ByteArray(size)
     var n = 0
-    while (n < size && !inf.finished()) { val r = inf.inflate(out, n, size - n); if (r == 0 && (inf.needsInput() || inf.needsDictionary())) break; n += r }
+    while (n < size && !inf.finished()) { onStep(); val r = inf.inflate(out, n, minOf(size - n, 1 shl 20)); if (r == 0 && (inf.needsInput() || inf.needsDictionary())) break; n += r }
     val complete = inf.finished()
     inf.end()
     check(complete && n == size) { "Couldn't inflate file" }
