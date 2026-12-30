@@ -214,6 +214,15 @@ class StudioFilamentsTest {
         assertNull(job()!!.filamentMap)
     }
 
+    @Test fun anotherColourKeepsTheNozzleOfTheSpoolItWasPickedFrom() = studio(x2d) {
+        setFilament(0, choice("PLA"), "#112233", spool(0, "left")); setFilament(1, choice("PLA"), "#112233", spool(4, "right"))
+        setColor(1, "#112233"); assertNull(chosenNozzle(1), "the same colour is still that spool")
+        setColor(1, "#FFFFFF")
+        assertNull(spoolOf(1)); assertEquals(listOf(1, 2), job()!!.filamentMap)
+        // A side the user chose stays theirs.
+        chooseNozzle(0, "right"); setColor(0, "#FFFFFF"); assertEquals("right", chosenNozzle(0))
+    }
+
     @Test fun theSlicedFileSaysWhichNozzleEachFilamentIsFor() = studio(x2d) {
         setFilament(1, choice("PLA"), "#112233"); chooseFilament(scene.objects[1].id, 1)
         maps = "2 1"

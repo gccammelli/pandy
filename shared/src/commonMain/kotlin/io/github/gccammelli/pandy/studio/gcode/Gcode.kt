@@ -100,7 +100,7 @@ object GcodeParser {
                 if(i>=stop)break
                 val letter=text[i].uppercaseChar()
                 if(!letter.isLetter()){i++;continue};i++
-                val leads=first;first=false
+                val leads=first;first=first&&letter=='N' // a line number comes before the command
                 while(i<stop&&text[i].isWhitespace())i++
                 val parsed=readNumber(text,i,stop);i=parsed.second
                 if(parsed.first==null)continue

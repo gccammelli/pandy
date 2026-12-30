@@ -75,6 +75,10 @@ G1 X2 Y0 E1
         assertEquals(listOf(1, 1, 0), parse(code).layers.single().tools.map { it.toInt() })
     }
 
+    @Test fun aLineNumberDoesNotHideAToolChange() {
+        assertEquals(listOf(1, 2), parse("M83\nT1\nG1 X1 E1\nN10 T2\nG1 X2 E1\n").layers.single().tools.map { it.toInt() })
+    }
+
     @Test fun toolSelectionIgnoresOutOfRangeAndFractionalValues() {
         val code = "M83\nT1\nG1 X1 E1\nT150\nG1 X2 E1\nT2.5\nG1 X3 E1\nT-1\nG1 X4 E1\nT7\nG1 X5 E1\n"
         assertEquals(listOf(1, 1, 1, 1, 7), parse(code).layers.single().tools.map { it.toInt() })

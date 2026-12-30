@@ -627,7 +627,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     fun setColor(slot: Int, color: String) {
         val (preset, before) = filaments.getOrNull(slot) ?: return
+        // Another colour is no longer the spool it was picked from, but still goes through the nozzle that spool fed.
+        val fed = spoolOf(slot)?.nozzle?.takeIf { before != color }
         filaments[slot] = preset to color; syncColors()
+        if (fed != null && slot !in chosenNozzles) chosenNozzles[slot] = fed
         if (filaments.size > 1 && before != color) invalidate() // how much a filament change flushes depends on both colours
     }
 
