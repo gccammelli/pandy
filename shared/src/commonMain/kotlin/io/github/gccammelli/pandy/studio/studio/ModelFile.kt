@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.studio
 
+import io.github.gccammelli.pandy.studio.io.HelperParts
 import io.github.gccammelli.pandy.studio.io.Stl
 import io.github.gccammelli.pandy.studio.io.ThreeMf
 import io.github.gccammelli.pandy.studio.io.Zip
@@ -14,11 +15,14 @@ import io.github.gccammelli.pandy.studio.io.SceneObject
  * file and touches nothing the screen shows, so it can, and for the screen's sake should, run off the main thread.
  */
 sealed class ModelFile {
+    /** The file's parts that aren't solid. The models are without them, so the user has to agree before it opens. */
+    abstract val helpers: HelperParts
+
     /** A plain model file's objects. [placed]: its format says where they are (an STL's doesn't). */
-    class Models(val models: List<PlacedModel>, val placed: Boolean) : ModelFile()
+    class Models(val models: List<PlacedModel>, val placed: Boolean) : ModelFile() { override val helpers get() = HelperParts.NONE }
 
     /** A 3MF project's plates; at least one has models. */
-    class Project(val plates: List<Plate>) : ModelFile()
+    class Project(val plates: List<Plate>, override val helpers: HelperParts = HelperParts.NONE) : ModelFile()
 
     /**
      * A project's plate: its plater [id], its name (blank when it has none) and its models. In the build, Bambu Studio
@@ -49,7 +53,12 @@ sealed class ModelFile {
             val items = ThreeMf.readBuild(archive, onStep = onStep)
             val plates = project?.takeIf { it.isNotEmpty() } ?: listOf(ProjectPlate(1, "", items.map { it.first }.toSet()))
             require(plates.any { p -> items.any { it.first in p.instances } }) { "This project has no objects." }
-            return Project(plates.map { p -> Plate(p.id, p.name, items.filter { it.first in p.instances }.map { onStep(); PlacedModel.of(it.second) }) })
+            // Only what is on a plate goes in the editor, and an object that was nothing but helper parts leaves nothing to show.
+            val used = items.filter { i -> plates.any { i.first in it.instances } }
+            val opened = plates.map { p ->
+                Plate(p.id, p.name, used.filter { it.first in p.instances && (it.second.helpers.isEmpty || it.second.mesh.triangleCount > 0) }.map { onStep(); PlacedModel.of(it.second) })
+            }
+            return Project(opened, used.fold(HelperParts.NONE) { all, i -> all + i.second.helpers }.copy(alone = opened.all { p -> p.models.all { it.mesh.triangleCount == 0 } }))
         }
     }
 }

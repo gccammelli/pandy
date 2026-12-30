@@ -29,10 +29,21 @@ jobs:
         with:
           cache-disabled: true
 
+      # Maven Central sometimes refuses one of these for a while (HTTP 429), for longer than Gradle itself keeps trying.
+      - name: Fetch the test libraries
+        run: |
+          for wait in 30 60 120; do
+            ./gradlew fetchTestLibraries && exit 0
+            echo "::warning::A test library couldn't be downloaded; trying again in $wait seconds"
+            sleep "$wait"
+          done
+          ./gradlew fetchTestLibraries
+
       - name: Test
         run: |
           python3 .github/scripts/public_issue_patch.py --self-test
           python3 .github/scripts/test_public_issue_workflows.py
+          python3 .github/scripts/test_build_workflow.py
           python3 tools/check_codecov.py --self-test
           ./gradlew testDebugUnitTest :shared:koverXmlReportDebug :shared:koverVerifyDebug
 

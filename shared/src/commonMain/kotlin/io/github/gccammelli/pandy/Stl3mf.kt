@@ -120,9 +120,12 @@ private val CRC_TABLE = IntArray(256) { n ->
     c
 }
 
-internal fun crc32(data: ByteArray): Int {
+internal fun crc32(data: ByteArray, onStep: () -> Unit = {}): Int {
     var c = -1
-    for (b in data) c = CRC_TABLE[(c xor b.toInt()) and 0xFF] xor (c ushr 8)
+    for (i in data.indices) {
+        if (i and 0xFFFFF == 0) onStep()
+        c = CRC_TABLE[(c xor data[i].toInt()) and 0xFF] xor (c ushr 8)
+    }
     return c.inv()
 }
 

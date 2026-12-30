@@ -986,6 +986,33 @@ class DirectPrinter(
         return out
     }
 
+    /**
+     * The file that Home Assistant's [ensureOnPrinter] would find on the printer for [f] and print instead of its own copy:
+     * one of the same size, under the same name or the name without the size in front. Null when there is none.
+     */
+    internal suspend fun copyOnPrinter(f: CachedFile): CachedFile? {
+        val path = printerPath(f.path); val dir = path.substringBeforeLast('/'); val name = path.substringAfterLast('/')
+        listings -= dir.ifEmpty { "/" } // what is there now, not what was there when the page was opened
+        val there = listCachedOrMissing(dir.ifEmpty { "/" })
+        return listOf(name, name.removePrefix("${f.size}-")).firstOrNull { n -> there.any { it.name == n && it.size == f.size && !it.dir } }
+            ?.let { f.copy(name = it, path = "${config.serial}/prints$dir/$it") }
+    }
+
+    /** Read from the printer's storage in parts, so that a check nobody waits for any more stops soon. No answer is no failure of the connection. */
+    override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? = try {
+        val path = printerPath(f.path)
+        plateGcode(sizeOf(path), plate) { offset, length ->
+            if (length <= READ_PART) storage.read(path, offset, length) else ByteArray(length).also { all ->
+                for (at in 0 until length step READ_PART) {
+                    currentCoroutineContext().ensureActive()
+                    val part = storage.read(path, offset + at, minOf(READ_PART, length - at))
+                    if (part.size != minOf(READ_PART, length - at)) throw ApiException("The printer sent less of the file than it has")
+                    part.copyInto(all, at)
+                }
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+
     /** A timelapse copied to the phone, for the player. */
     suspend fun localVideo(cachePath: String): String = cacheFile(cachePath.substringAfterLast('/'), storage.read(printerPath(cachePath)))
 

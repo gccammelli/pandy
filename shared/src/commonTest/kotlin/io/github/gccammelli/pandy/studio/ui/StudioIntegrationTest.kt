@@ -11,6 +11,8 @@ import io.github.gccammelli.pandy.Entity
 import io.github.gccammelli.pandy.FakeHomeAssistant
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.printers
+import io.github.gccammelli.pandy.WebDownload
+import io.github.gccammelli.pandy.ui.PRINT_SHEET_BUSY
 import io.github.gccammelli.pandy.ui.debugDownload
 import io.github.gccammelli.pandy.loadedSpools
 import io.github.gccammelli.pandy.nozzleFlowLabel
@@ -19,9 +21,11 @@ import io.github.gccammelli.pandy.studio.io.SceneObject
 import io.github.gccammelli.pandy.studio.io.Stl
 import io.github.gccammelli.pandy.studio.io.ThreeMf
 import io.github.gccammelli.pandy.studio.io.Zip
+import io.github.gccammelli.pandy.studio.io.helperProject
 import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.slicer.EngineInfo
+import io.github.gccammelli.pandy.studio.studio.ModelFile
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.ui.Nav
 import io.github.gccammelli.pandy.ui.Screen
@@ -38,6 +42,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** Studio inside Pandy: getting the slicer, files opened with Pandy, and printing a sliced plate. */
@@ -108,6 +113,15 @@ class StudioIntegrationTest {
         Nav.tab = 2
         assertFalse(StudioSession.open("notes.pdf", byteArrayOf(1)))
         assertEquals(2, Nav.tab)
+    }
+
+    @Test fun aProjectFromAnotherAppNeverReplacesAnOpenPrintSheet() {
+        val said = mutableListOf<String>()
+        assertTrue(StudioSession.open("first.3mf", project3mf, refused = said::add)); assertTrue(said.isEmpty())
+        Nav.tab = 2
+        assertTrue(StudioSession.open("second.3mf", project3mf, refused = said::add))
+        assertEquals("first.3mf", debugDownload.value!!.name); assertEquals(0, Nav.tab) // the open sheet is shown
+        assertEquals(listOf("Finish or close the current print first"), said)
     }
 
     @Test fun sharedFilesWithoutAUsableNameAreNamedByTheirContent() {
@@ -209,6 +223,80 @@ class StudioIntegrationTest {
         StudioSession.open("project.3mf", project, project = false, plate = 1); StudioSession.open("project.3mf", project, project = false, plate = 2)
         StudioSession.takePending(); StudioSession.answer(true)
         assertEquals(4, s.scene.plates.size); assertEquals(3, s.scene.current)
+    }
+
+    @Test fun aProjectWithHelperPartsOpensOnlyWithoutThemAndOnlyIfTheUserSaysSo() {
+        val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
+        s.addSample("old", Shapes.box(10f, 10f, 10f))
+        fun names() = s.scene.allObjects.map { it.name }
+        val modifiers = helperProject("modifier_part", "support_blocker")
+        fun replaceWith(name: String, bytes: ByteArray) { StudioSession.open(name, bytes, project = false); StudioSession.takePending(); StudioSession.answer(true) }
+
+        replaceWith("bracket.3mf", modifiers)
+        assertEquals("modifiers and support blockers", StudioSession.askingHelpers.single().helpers.toString())
+        assertEquals(listOf("old"), names()); assertNull(StudioSession.notice); assertNull(StudioSession.opening)
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel)
+        assertEquals(listOf("old"), names()); assertTrue(StudioSession.askingHelpers.isEmpty())
+
+        // The answer still replaces the project, as the user said when opening it.
+        replaceWith("bracket.3mf", modifiers); StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("bracket"), names()); assertEquals(20f, s.scene.allObjects.single().worldBounds().size.z)
+        assertEquals(StudioScreen.Plate, StudioSession.nav.current)
+
+        // Without its negative parts a model would lose its holes: even that answer doesn't open it.
+        replaceWith("holes.3mf", helperProject("negative_part")); StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("bracket"), names()); assertEquals(1, StudioSession.askingHelpers.size)
+        assertFailsWith<IllegalArgumentException> { s.addFile("holes.3mf", helperProject("negative_part")) }
+        assertFailsWith<IllegalArgumentException> { s.addFile(ModelFile.read("holes.3mf", helperProject("negative_part")), 1, replace = false, withoutHelpers = true) }
+        assertFailsWith<IllegalArgumentException> { s.openProject(modifiers) }
+
+        // An open print sheet keeps its model, and the question stays for later.
+        val open = WebDownload(null, "other.3mf", null, ByteArray(1), printSheet = true); debugDownload.value = open; val told = mutableListOf<String>()
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Print, told::add)
+        assertSame(open, debugDownload.value); assertEquals(listOf(PRINT_SHEET_BUSY), told); assertEquals("holes.3mf", StudioSession.askingHelpers.single().file.first)
+        debugDownload.value = null
+
+        // Print gets the file as it is.
+        val holes = StudioSession.askingHelpers.single().file.second
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Print)
+        assertTrue(StudioSession.askingHelpers.isEmpty())
+        assertEquals("holes.3mf", debugDownload.value?.name); assertSame(holes, debugDownload.value?.bytes); assertEquals(0, Nav.tab)
+        assertEquals(listOf("bracket"), names())
+        debugDownload.value = null
+    }
+
+    @Test fun filesWithHelperPartsAreAskedAboutOneByOneAndTheOthersOpen() {
+        val s = runBlocking { StudioSession.start(StudioTestHost(), null, this) }
+        fun names() = s.scene.allObjects.map { it.name }
+        val file = helperProject("support_enforcer")
+        StudioSession.offer(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("cube.stl", stl, 1), Triple("b.3mf", helperProject("negative_part"), 1)))
+        assertEquals(listOf("cube"), names()); assertEquals(listOf("a.3mf", "b.3mf"), StudioSession.askingHelpers.map { it.file.first })
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertEquals(listOf("cube", "bracket"), names()); assertEquals(listOf("b.3mf"), StudioSession.askingHelpers.map { it.file.first })
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel)
+
+        // Agreed to give up the project as it was then: a model that came since is asked about first.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1)), StudioSession.models(s)) } }
+        s.addSample("new", Shapes.box(10f, 10f, 10f))
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout)
+        assertNotNull(StudioSession.asking); assertEquals(3, names().size)
+        // That answer is enough: the parts aren't asked about again.
+        StudioSession.answer(false)
+        assertTrue(StudioSession.askingHelpers.isEmpty()); assertEquals(listOf("cube", "bracket", "new", "bracket"), names())
+
+        // Picked together in place of the project: the first that opens replaces it, the others join that one.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("cube.stl", stl, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        assertEquals(listOf("cube"), names())
+        repeat(2) { StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking) }
+        assertEquals(listOf("cube", "bracket", "bracket"), names())
+
+        // One answer about a model that came meanwhile is enough for all of them.
+        runBlocking { StudioSession.open { StudioSession.put(s, StudioSession.nav, listOf(Triple("a.3mf", file, 1), Triple("b.3mf", file, 1)), StudioSession.models(s)) } }
+        s.addSample("late", Shapes.box(10f, 10f, 10f))
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNotNull(StudioSession.asking); StudioSession.answer(true)
+        assertEquals(listOf("bracket"), names())
+        StudioSession.answerHelpers(StudioSession.HelperAnswer.OpenWithout); assertNull(StudioSession.asking)
+        assertEquals(listOf("bracket", "bracket"), names())
     }
 
     @Test fun openingAModelOverAnotherAsksAndReplacesIt() {

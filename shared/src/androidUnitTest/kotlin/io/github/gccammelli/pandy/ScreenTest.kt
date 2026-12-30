@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import io.github.gccammelli.pandy.studio.io.HelperParts
+import io.github.gccammelli.pandy.studio.io.PartKind
 import io.github.gccammelli.pandy.ui.*
 import org.junit.Rule
 import org.junit.Test
@@ -57,7 +59,8 @@ class ScreenTest {
         override fun setDarkBars(dark: Boolean) = Unit
         override fun saveFile(name: String, mime: String, bytes: ByteArray, done: (Throwable?) -> Unit) {
             savedFiles += Triple(name,mime,bytes)
-            done(saveFileError)
+            val end={ done(if (saveCancelled) kotlinx.coroutines.CancellationException("Not saved") else saveFileError) }
+            if (saveHeld) endSave=end else end()
         }
         override fun openApp(androidPackage: String, storeUrl: String) = Unit
         override fun landscape(on: Boolean) = Unit
@@ -75,6 +78,11 @@ class ScreenTest {
     private val savedFiles = java.util.concurrent.CopyOnWriteArrayList<Triple<String,String,ByteArray>>()
     private var saveImageError: Throwable?=null
     private var saveFileError: Throwable?=null
+    /** As when the person leaves the system's save screen. */
+    private var saveCancelled=false
+    /** As on a phone that is still writing: the save ends with [endSave]. */
+    private var saveHeld=false
+    private var endSave: (() -> Unit)?=null
     private var commandFailure: String?=null
     private var filesFailure: String?=null
     private var filesFailureWithoutMessage=false
@@ -125,6 +133,7 @@ class ScreenTest {
                 override suspend fun deleteFile(path: String) { filesFailure?.let { throw ApiException(it) }; demo.deleteFile(path) }
                 override suspend fun post(path: String,body: String): String {
                     commands += path to body
+                    if ("print_project_file" in path) startGate?.invoke()
                     commandFailure?.let { throw ApiException(it) }
                     return demo.post(path,body)
                 }
@@ -400,6 +409,17 @@ class ScreenTest {
     @Test fun h3cAmsSettingsPointToBambuStudio() {
         show("AMS Settings") { AmsSettingsScreen(h3cPrinter()) }
         compose.onNodeWithText("Use Bambu Studio to change AMS settings on the H3C.").assertExists()
+    }
+
+    @Test fun h3cPrintSheetSaysWhereToPrintInstead() {
+        homeAssistantMode()
+        val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
+        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle)))
+        prepareModel(stlBytes(), name = "a.stl")
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        assertTrue(commands.none { "print_project_file" in it.first })
     }
 
     @Test fun h3cReprintSaysWhereToPrintInstead() {
@@ -848,6 +868,10 @@ class ScreenTest {
         }.toByteArray()
 
     private val sheetShown = androidx.compose.runtime.mutableStateOf(true)
+    private val nextDownload = androidx.compose.runtime.mutableStateOf<WebDownload?>(null) // takes the place of the sheet's file
+    /** Holds up slicing, and starting the print. */
+    private var sliceGate: (suspend () -> Unit)? = null
+    private var startGate: (suspend () -> Unit)? = null
     private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model","lan_name","lan_printers") // a started print saves the printer
@@ -865,6 +889,7 @@ class ScreenTest {
         val http = io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { request ->
             org.junit.Assert.assertNull(request.headers["X-Printer-Code"])
             requests?.add(request.url)
+            if (request.url.encodedPath.endsWith("/slice")) sliceGate?.invoke()
             if (request.url.encodedPath.endsWith("/settings") && settingsHeaders != null) respond(
                 """{"version":1,"settings":[{"group":"Support","key":"enable_support","label":"Generate support","type":"choice","options":[{"value":"1","label":"On"},{"value":"0","label":"Off"}]}]}""")
             else if(failSlice) respond("""{"error":"Slicing failed in test"}""",io.ktor.http.HttpStatusCode.ServiceUnavailable)
@@ -874,7 +899,7 @@ class ScreenTest {
                 val said = warnings?.let { ",\"warnings\":" + JsonArray(it.map(::JsonPrimitive)) }.orEmpty()
                 val result = if(filaments==null) (if (warnings==null) "{}" else """{"plates":[]$said}""") else """{"plates":[{"index":1,"filaments":$filaments}]$said}"""
                 val metadata = if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
-                respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf(
+                respond(slicedFile(),headers=io.ktor.http.headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf(metadata)))
             }
@@ -885,14 +910,16 @@ class ScreenTest {
                 override suspend fun list(dir: String) = emptyList<FileEntry>()
                 override suspend fun read(path: String,offset: Long,length: Int) = byteArrayOf()
                 override suspend fun write(path: String,data: ByteArray,progress: (Float)->Unit) {
-                    org.junit.Assert.assertArrayEquals(byteArrayOf(1,2,3),data); uploads += path
+                    org.junit.Assert.assertArrayEquals(slicedFile(),data); uploads += path
                 }
             }
         })
         val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val download = WebDownload(null,if(model==null) "Test model.3mf" else "Test model.stl",null,model ?: modelBytes(),true)
+        debugDownload.value=download
         compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
-            if (sheetShown.value) PrintModelSheet(download,{closed.set(true)},slicerClient=slicer,storage=storage)
+            // As the Models tab shows it, which takes what is in debugDownload.
+            if (sheetShown.value) debugDownload.value?.let { PrintModelSheet(nextDownload.value ?: it,{closed.set(true)},slicerClient=slicer,storage=storage) }
         } } }
         compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Next").performClick()
@@ -1040,7 +1067,7 @@ class ScreenTest {
         compose.runOnIdle { Nav.site=ModelSite.MakerWorld }
     }
 
-    @Test fun cults3dOpensFromTheMenuAndItsDownloadsAreSavedEvenWithAPrinterAndSlicer() {
+    @Test fun cults3dOpensFromTheMenuAndSaveSavesItsDownloads() {
         Repo.setSlicer("http://slicer.example:8737",null)
         compose.runOnIdle { Nav.site=ModelSite.MakerWorld; Nav.tab=0 }
         show("Models") { Tabs(st,printer) }
@@ -1057,12 +1084,428 @@ class ScreenTest {
             for ((name,type) in listOf("model.zip" to "application/octet-stream","pack.zip" to "application/zip","part.stl" to "application/octet-stream")) {
                 savedFiles.clear()
                 compose.runOnIdle { shadow.downloadListener.onDownloadStart("https://downloader.cults3d.com/a/$name","","attachment; filename=\"$name\"",type,3) }
+                compose.onNodeWithText("Print it with Pandy, or save it to this phone?").assertExists()
+                compose.onNodeWithText("Save").performClick()
                 compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }
                 assertEquals(name,savedFiles.single().first)
                 assertEquals(if (name.endsWith(".zip")) "application/zip" else "model/stl",savedFiles.single().second)
                 compose.onNodeWithText("Select a Print Profile").assertDoesNotExist()
             }
         } finally { downloadModel=realDownload; Repo.setSlicer(null,null); compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
+    }
+
+    /** Cults3D hands over [file] as [name]: runs [then] with what Pandy shows for it. [fetched] counts how often it was downloaded. */
+    private fun cults3dDownload(name: String, file: suspend () -> ByteArray, url: String = "https://downloader.cults3d.com/a/$name", then: (fetched: () -> Int, again: () -> Unit) -> Unit) {
+        Nav.site=ModelSite.Cults3D
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { ModelsTab() } } }
+        val shadow=org.robolectric.Shadows.shadowOf(descendants(compose.activity.window.decorView).filterIsInstance<android.webkit.WebView>().single())
+        val count=java.util.concurrent.atomic.AtomicInteger()
+        val realDownload=downloadModel
+        downloadModel={ _,_ -> count.incrementAndGet(); file() }
+        fun hand()=compose.runOnIdle { shadow.downloadListener.onDownloadStart(url,"","attachment; filename=\"$name\"","application/octet-stream",3) }
+        try { hand(); then({ count.get() }) { hand() } } finally { downloadModel=realDownload; compose.runOnIdle { Nav.site=ModelSite.MakerWorld } }
+    }
+    private fun waitForText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isNotEmpty() }
+    private fun noText(text: String) = compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(text,substring=true).fetchSemanticsNodes().isEmpty() }
+    /** Until the 3D preview shows the model or the plate's picture: it says "Loading…" first, and "3D preview unavailable" when there is neither. */
+    private fun waitForPreview() = compose.waitUntil(5000) { compose.waitForIdle(); listOf("Loading…","3D preview unavailable").all { compose.onAllNodesWithText(it).fetchSemanticsNodes().isEmpty() } }
+    private fun saved(): Triple<String,String,ByteArray> { compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.isNotEmpty() }; return savedFiles.single() }
+    private val choice="Print it with Pandy, or save it to this phone?"
+    private val twoModels get() = zipStored(listOf("Box/Parts/lid.stl" to stlBytes(), "Box/box.stl" to stlBytes(), "__MACOSX/Parts/._lid.stl" to byteArrayOf(1), "read me.txt" to byteArrayOf(1)))
+
+    /** Print on a download that holds one model goes straight to the print sheet, which gets that model as [shown]. */
+    private fun printsStraightAway(name: String, file: ByteArray, shown: String) = cults3dDownload(name,{ file }) { fetched,_ ->
+        compose.onNodeWithText(choice).assertExists(); assertEquals(0,fetched()) // nothing is fetched before the person chose
+        compose.onNodeWithText("Print").performClick()
+        waitForText("Select a Print Profile")
+        assertEquals(shown,debugDownload.value!!.name); assertEquals(1,fetched())
+        compose.onNodeWithText(choice).assertDoesNotExist(); org.junit.Assert.assertTrue(savedFiles.isEmpty() && commands.isEmpty())
+    }
+    @Test fun anStlFromCults3dGoesToThePrintSheet() = printsStraightAway("part.stl",stlBytes(),"part.stl")
+    @Test fun a3mfFromCults3dGoesToThePrintSheetAndIsNotOpenedAsAZip() = printsStraightAway("project.3mf",modelBytes(),"project.3mf")
+    @Test fun aCults3dFileWithAnUnclearNameIsToldByItsContent() = printsStraightAway("download.bin",modelBytes(),"download.3mf")
+    @Test fun aCults3dZipWithOneModelGoesToThePrintSheet() = printsStraightAway("pack.zip",zipStored(listOf("a/only.stl" to stlBytes(), "read me.txt" to byteArrayOf(1))),"only.stl")
+
+    /** Opens [model] out of a Cults3D ZIP up to the question before the print. A non-PLA spool is chosen: by preset for a project, by its chip for an STL. */
+    private fun asksFromAZip(model: Pair<String,ByteArray>, check: (Spool) -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val chip = printer.ams.first { it.first.slotForTrayId(slot) != null }.first.let { "${'A' + it.index - 1}${it.slotForTrayId(slot)!! + 1}" }
+        val before = Repo.filamentPreset(printer.serial)
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        Repo.state.value=st.copy(printers=listOf(changed("sensor.print_status" to "idle")))
+        try {
+            cults3dDownload("pack.zip",{ zipStored(listOf("a/${model.first}" to model.second, "read me.txt" to byteArrayOf(1))) }) { _,_ ->
+                compose.onNodeWithText("Print").performClick()
+                waitForText("Select a Print Profile")
+                compose.onNodeWithText("Next").performClick()
+                if (model.first.endsWith(".stl")) compose.onNodeWithText(chip).performScrollTo().performClick()
+                else compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick() // use my filament presets
+                compose.waitForIdle()
+                compose.onNodeWithText("Print (demo)",substring=false).performClick()
+                check(spool)
+                compose.onNodeWithText("Cancel").performClick()
+                org.junit.Assert.assertTrue(commands.isEmpty())
+            }
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+    @Test fun aProjectOutOfACults3dZipAsksBeforePrintingInAnotherMaterial() = asksFromAZip("project.3mf" to modelBytes()) { spool ->
+        compose.onNodeWithText("Print ${spool.type} with PLA settings?").assertExists()
+        compose.onNodeWithText("Print anyway").assertExists()
+    }
+    @Test fun anStlOutOfACults3dZipIsNotAskedAboutAnotherMaterial() = asksFromAZip("part.stl" to stlBytes()) {
+        compose.onNodeWithText("Start demo print?").assertExists()
+        compose.onNodeWithText("Print anyway").assertDoesNotExist()
+        compose.onNodeWithText("prepared for",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("sliced for PLA",substring=true).assertDoesNotExist()
+    }
+
+    @Test fun aCults3dZipWithSeveralModelsAsksWhichOne() = cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+        compose.onNodeWithText("Print").performClick()
+        waitForText("Which model do you want to print?")
+        compose.onNodeWithText("box.stl").assertExists(); compose.onNodeWithText("._lid.stl").assertDoesNotExist()
+        val size=sizeText(stlBytes().size.toLong())
+        compose.onNodeWithText("Box · $size").assertExists(); compose.onNodeWithText("Box/Parts · $size").assertExists()
+        compose.onNodeWithText("lid.stl").performClick()
+        waitForText("Select a Print Profile")
+        assertEquals("lid.stl",debugDownload.value!!.name); org.junit.Assert.assertArrayEquals(stlBytes(),debugDownload.value!!.bytes)
+        assertEquals(1,fetched())
+    }
+
+    @Test fun theWholeCults3dZipCanBeSavedFromTheList() = cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+        compose.onNodeWithText("Save the whole file instead").performClick()
+        val (name,mime,bytes)=saved()
+        assertEquals("pack.zip" to "application/zip",name to mime); org.junit.Assert.assertArrayEquals(twoModels,bytes); assertEquals(1,fetched())
+    }
+
+    @Test fun aCults3dFileThatCantBePrintedSaysWhyAndIsSavedWithoutFetchingItAgain() {
+        val rar="Rar!\u001A\u0007 and so on".encodeToByteArray()
+        cults3dDownload("pack.zip",{ rar }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Pandy can't open RAR files")
+            compose.onNodeWithText("Save").performClick()
+            org.junit.Assert.assertArrayEquals(rar,saved().third); assertEquals(1,fetched())
+            noText("Pandy can't open RAR files")
+        }
+    }
+
+    @Test fun aBrokenModelInACults3dZipSaysSoAndTheZipCanBeSaved() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "bad.stl" to byteArrayOf(1,2,3)))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("bad.stl")
+            compose.onNodeWithText(sizeText(3)).assertExists() // all in one folder: only the size
+            compose.onNodeWithText("bad.stl").performClick()
+            waitForText("isn't a model Pandy can read"); org.junit.Assert.assertNull(debugDownload.value)
+            compose.onNodeWithText("Save the whole file instead").performClick()
+            org.junit.Assert.assertArrayEquals(zip,saved().third); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun aFailedCults3dDownloadSaysWhyAndSaveFetchesItAgain() {
+        var broken=true
+        cults3dDownload("part.stl",{ if (broken) throw ApiException("The download failed (HTTP 403)") else stlBytes() }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("HTTP 403")
+            broken=false; compose.onNodeWithText("Save").performClick()
+            org.junit.Assert.assertArrayEquals(stlBytes(),saved().third); assertEquals(2,fetched())
+        }
+    }
+
+    @Test fun aCults3dDownloadThatDoesntFitInMemoryIsAMessage() = cults3dDownload("pack.zip",{ throw OutOfMemoryError("Failed to allocate") }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("needs more memory than the phone has free")
+    }
+
+    @Test fun closingTheCults3dChoiceWhileItDownloadsStopsItAndTheNextDownloadWorks() {
+        val stopped=java.util.concurrent.atomic.AtomicBoolean(); var slow=true
+        cults3dDownload("pack.zip",{ if (slow) try { kotlinx.coroutines.awaitCancellation() } finally { stopped.set(true) } else twoModels }) { _,again ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Downloading…")
+            again(); org.junit.Assert.assertTrue(messages.contains("A download is already in progress"))
+            compose.onNodeWithContentDescription("Close").performClick(); noText("Downloading…")
+            compose.waitUntil(5000) { stopped.get() }
+            // Nothing is left over: the next download asks again, its list closes too, and so does the question itself.
+            slow=false; again(); compose.onNodeWithText(choice).assertExists()
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+            compose.onNodeWithContentDescription("Close").performClick(); noText("Which model")
+            again(); compose.onNodeWithText(choice).assertExists()
+            compose.runOnUiThread { @Suppress("DEPRECATION") org.robolectric.shadows.ShadowDialog.getLatestDialog().onBackPressed() }; noText(choice)
+            again(); compose.onNodeWithText(choice).assertExists()
+            org.junit.Assert.assertTrue(savedFiles.isEmpty()); org.junit.Assert.assertNull(debugDownload.value)
+        }
+    }
+
+    /** Two more models arrive while the first is [slicing], or else starting: neither takes its place, and only the first is printed. */
+    private fun nothingReplacesAPrint(slicing: Boolean) {
+        val gate=kotlinx.coroutines.CompletableDeferred<Unit>(); if (slicing) sliceGate={ gate.await() } else startGate={ gate.await() }
+        val asked=java.util.Collections.synchronizedList(mutableListOf<io.ktor.http.Url>())
+        val (uploads,closed)=prepareRealPrint("""[{"id":"1","type":"PLA","color":"#FFFFFF"}]""",requests=asked)
+        val first=debugDownload.value
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); if (slicing) asked.any { it.encodedPath.endsWith("/slice") } else startedPrints()==1 }
+        val said=mutableListOf<String>()
+        compose.runOnIdle {
+            org.junit.Assert.assertFalse(openPrintSheet(WebDownload(null,"second.stl",null,stlBytes(),true)))
+            org.junit.Assert.assertTrue(io.github.gccammelli.pandy.studio.ui.StudioSession.open("third.3mf",modelBytes(),project=true,refused=said::add))
+        }
+        compose.waitForIdle()
+        org.junit.Assert.assertSame(first,debugDownload.value); assertEquals(listOf(PRINT_SHEET_BUSY),said)
+        compose.onNodeWithText("Select a Print Profile").assertDoesNotExist() // still the page the print was started from
+        gate.complete(Unit); compose.waitUntil(5000) { compose.waitForIdle(); closed.get() }
+        assertEquals(1,asked.count { it.encodedPath.endsWith("/slice") }); assertEquals(1,uploads.size); assertEquals(1,startedPrints())
+    }
+    @Test fun nothingReplacesAModelThatIsBeingSliced() = nothingReplacesAPrint(slicing=true)
+    @Test fun nothingReplacesAModelWhosePrintIsStarting() = nothingReplacesAPrint(slicing=false)
+
+    @Test fun aModelTooBigForThePrintSheetSaysSoInPlainWords() {
+        val realDownload=downloadModel; downloadModel={ _,_ -> throw OutOfMemoryError("Java heap space") }
+        try {
+            compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { PrintModelSheet(WebDownload("https://x.example/big.stl","big.stl",null,printSheet=true),{}) } } }
+            waitForText("needs more memory than the phone has free"); compose.onNodeWithText("Java heap space",substring=true).assertDoesNotExist()
+        } finally { downloadModel=realDownload }
+    }
+
+    /** Back is pressed while a model is opened, which is done before the sheet has slid away. */
+    @Test fun backWhileACults3dModelIsOpenedCancelsAtOnce() {
+        val realOpen=openDownload; val done=java.util.concurrent.atomic.AtomicBoolean()
+        openDownload={ name,bytes,step -> Thread.sleep(120); realOpen(name,bytes,step).also { done.set(true) } }
+        try {
+            cults3dDownload("part.stl",{ stlBytes() }) { _,again ->
+                compose.waitForIdle(); compose.mainClock.autoAdvance=false
+                compose.onNodeWithText("Print").performClick(); repeat(3) { compose.mainClock.advanceTimeByFrame() }
+                compose.runOnUiThread { @Suppress("DEPRECATION") org.robolectric.shadows.ShadowDialog.getLatestDialog().onBackPressed() }
+                compose.mainClock.advanceTimeByFrame()
+                val until=System.nanoTime()+5_000_000_000L
+                while (!done.get() && System.nanoTime()<until) Thread.sleep(5)
+                org.junit.Assert.assertTrue(done.get())
+                repeat(60) { compose.mainClock.advanceTimeByFrame(); Thread.sleep(5) }
+                compose.mainClock.autoAdvance=true; compose.waitForIdle()
+                org.junit.Assert.assertNull(debugDownload.value); noText("Opening…")
+                again(); compose.onNodeWithText("Print").performClick(); waitForText("Select a Print Profile") // and the next one opens
+            }
+        } finally { openDownload=realOpen }
+    }
+
+    /** Looks like an STL, but has no model in it, which only shows once the print sheet converts it. */
+    private val hollowStl="solid x\nfacet\nendsolid x\n".encodeToByteArray()
+
+    @Test fun aCults3dModelThePrintSheetCantUseIsSavedWithoutFetchingItAgain() = cults3dDownload("part.stl",{ hollowStl }) { fetched,again ->
+        compose.onNodeWithText("Print").performClick(); waitForText("has no model in it")
+        compose.onNodeWithText("Save").performClick()
+        val (name,_,bytes)=saved(); assertEquals("part.stl",name); org.junit.Assert.assertArrayEquals(hollowStl,bytes); assertEquals(1,fetched())
+        org.junit.Assert.assertNull(debugDownload.value); again(); compose.onNodeWithText(choice).assertExists()
+    }
+
+    @Test fun aDamagedModelOutOfACults3dZipSavesTheWholeZip() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "hollow.stl" to hollowStl))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("hollow.stl"); compose.onNodeWithText("hollow.stl").performClick(); waitForText("has no model in it")
+            compose.onNodeWithText("Save the whole file").performClick()
+            val (name,mime,bytes)=saved(); assertEquals("pack.zip" to "application/zip",name to mime); org.junit.Assert.assertArrayEquals(zip,bytes); assertEquals(1,fetched())
+        }
+    }
+
+    /** Runs out of memory the first [times] an STL is wrapped. */
+    private fun shortOfMemory(times: Int,test: (wraps: () -> Int) -> Unit) {
+        val real=wrapStl; val wraps=java.util.concurrent.atomic.AtomicInteger()
+        wrapStl={ if (wraps.incrementAndGet()<=times) throw OutOfMemoryError("Java heap space") else real(it) }
+        try { test { wraps.get() } } finally { wrapStl=real }
+    }
+
+    @Test fun theZipIsLetGoWhenTheModelNeedsItsMemory() = shortOfMemory(1) { wraps ->
+        cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("Select a Print Profile")
+            assertEquals(2,wraps()); assertEquals(1,fetched()); org.junit.Assert.assertNull(debugDownload.value!!.original!!.file.bytes)
+        }
+    }
+
+    @Test fun aModelThatDoesntFitEvenWithoutItsZipCanStillBeSaved() = shortOfMemory(9) { wraps ->
+        cults3dDownload("pack.zip",{ twoModels }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("needs more memory than the phone has free")
+            assertEquals(2,wraps()); compose.onNodeWithText("Save the whole file").performClick()
+            org.junit.Assert.assertArrayEquals(twoModels,saved().third); assertEquals(2,fetched()) // the ZIP was given up, so it is fetched again
+        }
+    }
+
+    @Test fun aFailedSecondDownloadLeavesThePrintSheetToTryAgain() = shortOfMemory(9) { _ ->
+        var state=0; val gate=kotlinx.coroutines.CompletableDeferred<Unit>()
+        cults3dDownload("pack.zip",{ when (state) { 1 -> { gate.await(); throw ApiException("The download failed (HTTP 403)") }; else -> twoModels } }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("needs more memory than the phone has free")
+            state=1; compose.onNodeWithText("Save the whole file").performClick(); waitForText("Downloading…")
+            gate.complete(Unit); waitForText("Save the whole file"); org.junit.Assert.assertTrue(messages.contains("The download failed (HTTP 403)")); org.junit.Assert.assertTrue(savedFiles.isEmpty())
+            state=2; compose.onNodeWithText("Save the whole file").performClick()
+            org.junit.Assert.assertArrayEquals(twoModels,saved().third); assertEquals(3,fetched()); compose.waitForIdle(); org.junit.Assert.assertNull(debugDownload.value)
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun anErrorWithAVeryLongNameKeepsItsButtonsInSight() {
+        val zip=zipStored(listOf("a".repeat(60_000)+".stl" to byteArrayOf(1), "b.stl" to stlBytes()))
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model"); compose.onNodeWithText("aaaaaaaaaa",substring=true).performClick(); waitForText("isn't a model Pandy can read")
+            compose.onNodeWithText("Choose another model").assertIsDisplayed(); compose.onNodeWithText("Save the whole file instead").assertIsDisplayed()
+        }
+    }
+
+    @Test fun aCancelledOrFailedSaveLeavesThePrintSheetToTryAgain() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "hollow.stl" to hollowStl))
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("hollow.stl"); compose.onNodeWithText("hollow.stl").performClick(); waitForText("has no model in it")
+            fun save(times: Int) { compose.onNodeWithText("Save the whole file").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.size==times } }
+            saveCancelled=true; save(1); compose.onNodeWithText("Save the whole file").assertExists()
+            saveCancelled=false; saveFileError=java.io.IOException("Disk full"); save(2); org.junit.Assert.assertTrue(messages.contains("Disk full")); compose.onNodeWithText("Save the whole file").assertExists()
+            saveFileError=null; save(3); noText("Save the whole file"); org.junit.Assert.assertNull(debugDownload.value)
+            org.junit.Assert.assertTrue(savedFiles.all { it.third.contentEquals(zip) }); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun saveStaysOffUntilThePhoneHasSavedTheFile() = cults3dDownload("part.stl",{ hollowStl }) { _,again ->
+        compose.onNodeWithText("Print").performClick(); waitForText("has no model in it"); saveHeld=true
+        fun save(times: Int) {
+            compose.onNodeWithText("Save").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); savedFiles.size==times }
+            compose.onNodeWithText("Saving…").assertIsNotEnabled().performClick(); compose.waitForIdle(); assertEquals(times,savedFiles.size)
+        }
+        fun end() { compose.runOnIdle { endSave!!() }; compose.waitForIdle() }
+        saveCancelled=true; save(1); messages.clear(); end(); compose.onNodeWithText("Save").assertIsEnabled(); org.junit.Assert.assertTrue(messages.isEmpty()) // left the save screen
+        saveCancelled=false; saveFileError=java.io.IOException("Disk full"); save(2); end(); compose.onNodeWithText("Save").assertIsEnabled(); org.junit.Assert.assertTrue("Disk full" in messages)
+        saveFileError=null; save(3); val unheard=endSave!!
+        // Even if the phone never says how it ended, only this sheet's button stays off.
+        compose.onNodeWithContentDescription("Back").performClick(); again(); compose.onNodeWithText("Print").performClick(); waitForText("has no model in it")
+        save(4); compose.runOnIdle { unheard() }; compose.onNodeWithText("Saving…").assertIsNotEnabled(); org.junit.Assert.assertNotNull(debugDownload.value) // an older save ends nothing here
+        end(); org.junit.Assert.assertNull(debugDownload.value)
+    }
+
+    /** The model gets ready after the X was pressed, but before the closed question has left the screen. */
+    @Test fun closingTheQuestionJustAsTheModelGetsReadyOpensNothing() {
+        val realOpen=openDownload; val ready=java.util.concurrent.CountDownLatch(1); val done=java.util.concurrent.atomic.AtomicBoolean()
+        openDownload={ name,bytes,step -> ready.await(5,java.util.concurrent.TimeUnit.SECONDS); realOpen(name,bytes,step).also { done.set(true) } }
+        try {
+            cults3dDownload("part.stl",{ stlBytes() }) { _,again ->
+                compose.onNodeWithText("Print").performClick(); waitForText("Opening…"); compose.mainClock.autoAdvance=false
+                val close=compose.onNodeWithContentDescription("Close").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                compose.runOnUiThread {
+                    ready.countDown(); val until=System.nanoTime()+5_000_000_000L
+                    while (!done.get() && System.nanoTime()<until) Thread.sleep(1)
+                    Thread.sleep(50) // its result waits for the main thread, where X is pressed first
+                    close()
+                }
+                repeat(30) { compose.mainClock.advanceTimeByFrame() }; compose.mainClock.autoAdvance=true; compose.waitForIdle()
+                org.junit.Assert.assertTrue(done.get()); org.junit.Assert.assertNull(debugDownload.value); noText("Opening…")
+                again(); compose.onNodeWithText("Print").performClick(); waitForText("Select a Print Profile")
+            }
+        } finally { openDownload=realOpen }
+    }
+
+    @Test fun aSingleModelThatDoesntFitIsNotTriedTwice() = shortOfMemory(9) { wraps ->
+        cults3dDownload("part.stl",{ stlBytes() }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("needs more memory than the phone has free"); assertEquals(1,wraps())
+            compose.onNodeWithText("Save").performClick(); org.junit.Assert.assertArrayEquals(stlBytes(),saved().third); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun theZipIsNotKeptOnceItsModelIsRead() = cults3dDownload("pack.zip",{ twoModels }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("lid.stl"); compose.onNodeWithText("lid.stl").performClick(); waitForText("Select a Print Profile")
+        org.junit.Assert.assertNull(debugDownload.value!!.original!!.file.bytes)
+    }
+
+    @Test fun aModelFromAnotherSiteGetsNoSaveOnThePrintSheet() {
+        debugDownload.value=WebDownload(null,"x.stl",null,hollowStl,true)
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { ModelsTab() } } }
+        waitForText("has no model in it"); compose.onNodeWithText("Save",substring=true).assertDoesNotExist()
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun onAShortScreenTheButtonUnderALongCults3dListStaysInSight() = longListKeepsItsButton()
+    @Config(sdk = [35], qualifiers = "w640dp-h360dp-land")
+    @Test fun onItsSideTheButtonUnderALongCults3dListStaysInSight() = longListKeepsItsButton()
+    private fun longListKeepsItsButton() {
+        val zip=zipStored((10..60).map { "Part $it.stl" to stlBytes() })
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+            compose.onNodeWithText("Save the whole file instead").assertIsDisplayed()
+            val button=compose.onNodeWithText("Save the whole file instead").fetchSemanticsNode()
+            org.junit.Assert.assertEquals(button.size.height.toFloat(),button.boundsInRoot.height,1f) // all of it
+            compose.onNodeWithText("Part 10.stl").assertIsDisplayed()
+            compose.onNodeWithText("Save the whole file instead").performClick(); org.junit.Assert.assertArrayEquals(zip,saved().third)
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "w360dp-h640dp")
+    @Test fun aVeryLongDownloadNameLeavesRoomForPrintAndSave() {
+        val name="long name ".repeat(400)+".zip"
+        cults3dDownload(name,{ twoModels },url="https://downloader.cults3d.com/a/1") { _,_ ->
+            compose.onNodeWithText("Print").assertIsDisplayed(); compose.onNodeWithText("Save").assertIsDisplayed()
+        }
+    }
+
+    @Test fun aLockedModelInACults3dZipSaysSoAndAnotherCanBePicked() {
+        val zip=zipStored(listOf("good.stl" to stlBytes(), "lock.stl" to stlBytes())).also { b ->
+            for (i in 0..b.size-54) { val n=when(b[i+2].toInt()) { 1 -> 46; 3 -> 30; else -> continue }
+                if (b[i]=='P'.code.toByte() && b[i+1]=='K'.code.toByte() && b.decodeToString(i+n,i+n+8)=="lock.stl") b[i+if(n==46) 8 else 6]=1 }
+        }
+        cults3dDownload("pack.zip",{ zip }) { fetched,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("lock.stl"); compose.onNodeWithText("lock.stl").performClick()
+            waitForText("locked with a password"); compose.onNodeWithText("Save the whole file instead").assertExists()
+            compose.onNodeWithText("Choose another model").performClick(); compose.onNodeWithText("good.stl").performClick()
+            waitForText("Select a Print Profile"); assertEquals("good.stl",debugDownload.value!!.name); assertEquals(1,fetched())
+        }
+    }
+
+    @Test fun aVeryLongNameInACults3dZipLeavesRoomForTheOthers() {
+        cults3dDownload("pack.zip",{ zipStored(listOf("a".repeat(60_000)+".stl" to stlBytes(), "b.stl" to stlBytes())) }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+            compose.onNodeWithText("b.stl").assertIsDisplayed()
+            org.junit.Assert.assertTrue(compose.onNodeWithText("aaaaaaaaaa",substring=true).fetchSemanticsNode().size.height < 200)
+        }
+    }
+
+    @Test fun aCults3dDownloadNeverReplacesTheModelOfAnOpenPrintSheet() = cults3dDownload("part.stl",{ stlBytes() }) { fetched,again ->
+        compose.onNodeWithText("Print").performClick(); waitForText("Select a Print Profile")
+        val printing=debugDownload.value
+        again(); compose.waitForIdle()
+        compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals(1,messages.count { it=="Finish or close the current print first" })
+        // Also when the sheet opened after the question was asked.
+        compose.runOnIdle { debugDownload.value=null }; again(); compose.onNodeWithText(choice).assertExists()
+        compose.runOnIdle { debugDownload.value=printing }
+        compose.onNodeWithText("Print").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); messages.count { it=="Finish or close the current print first" }==2 }
+        org.junit.Assert.assertSame(printing,debugDownload.value); assertEquals(2,fetched())
+        // The download isn't lost: the question is back, and Print works once the sheet is closed, without fetching it again.
+        compose.onNodeWithText(choice).assertExists()
+        compose.runOnIdle { debugDownload.value=null }
+        compose.onNodeWithText("Print").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); debugDownload.value!=null }
+        compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals(2,fetched())
+    }
+
+    @Test fun aCults3dDownloadThatFailsWithoutAReasonNamesTheFile() = cults3dDownload("pack.zip",{ throw IllegalStateException() }) { _,_ ->
+        compose.onNodeWithText("Print").performClick(); waitForText("Couldn't open pack.zip")
+    }
+
+    @Test fun closingTheCults3dChoiceStopsReadingTheZip() {
+        val realOpen=openDownload; val reading=java.util.concurrent.atomic.AtomicBoolean(); val stopped=java.util.concurrent.atomic.AtomicBoolean()
+        openDownload={ _,_,step -> reading.set(true); try { while (true) { step(); Thread.sleep(5) }; error("never") } finally { stopped.set(true) } }
+        try {
+            cults3dDownload("pack.zip",{ twoModels }) { _,again ->
+                compose.onNodeWithText("Print").performClick(); waitForText("Opening…"); compose.waitUntil(5000) { reading.get() }
+                compose.onNodeWithContentDescription("Close").performClick(); noText("Opening…"); compose.waitUntil(5000) { stopped.get() }
+                openDownload=realOpen; again(); compose.onNodeWithText("Print").performClick(); waitForText("Which model")
+                org.junit.Assert.assertNull(debugDownload.value); org.junit.Assert.assertTrue(savedFiles.isEmpty())
+            }
+        } finally { openDownload=realOpen }
+    }
+
+    @Test fun namesInACults3dZipAreShownWithoutFolderTricksOrHiddenCharacters() {
+        val zip=zipStored(listOf("../../etc/lid.stl" to stlBytes(), "/abs/box.stl" to stlBytes(), "a\u202E/mod\u202Eel.stl" to stlBytes()))
+        cults3dDownload("pack.zip",{ zip }) { _,_ ->
+            compose.onNodeWithText("Print").performClick(); waitForText("Which model"); val size=sizeText(stlBytes().size.toLong())
+            for (text in listOf("lid.stl","etc · $size","box.stl","abs · $size","model.stl","a · $size")) compose.onNodeWithText(text).assertExists()
+            compose.onNodeWithText("model.stl").performClick(); waitForText("Select a Print Profile")
+            assertEquals("model.stl",debugDownload.value!!.name)
+        }
+    }
+
+    @Test fun withoutAPrinterCults3dDownloadsAreJustSaved() {
+        Repo.state.value=UiState(on=true,printers=emptyList())
+        cults3dDownload("pack.zip",{ twoModels }) { _,_ -> compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals("pack.zip",saved().first) }
+    }
+    @Test fun cults3dFilesThatCantBeModelsAreJustSaved() = cults3dDownload("pack.rar",{ byteArrayOf(1) }) { _,_ ->
+        compose.onNodeWithText(choice).assertDoesNotExist(); assertEquals("pack.rar",saved().first)
     }
 
     private fun stlBytes() = ("solid x\n" + listOf("0 0 0","10 0 0","0 10 0","0 0 10").let { v -> listOf(listOf(0,1,2),listOf(0,1,3),listOf(0,2,3),listOf(1,2,3)).joinToString("") { t -> "facet normal 0 0 0\nouter loop\n" + t.joinToString("") { "vertex ${v[it]}\n" } + "endloop\nendfacet\n" } } + "endsolid x\n").encodeToByteArray()
@@ -2075,7 +2518,7 @@ class ScreenTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("3D preview unavailable").assertDoesNotExist()
         compose.onAllNodes(isToggleable()).onFirst().performClick()
-        compose.onNodeWithText("3D preview unavailable").assertExists()
+        waitForText("3D preview unavailable") // "Loading…" until the model is read, which the picture hid
         compose.onNodeWithText("Confirm").performClick()
         compose.onNodeWithText("Prepare to Print").assertExists()
         org.junit.Assert.assertTrue(commands.isEmpty())
@@ -2088,7 +2531,7 @@ class ScreenTest {
         compose.onAllNodesWithText("⌄").assertCountEquals(0)
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("3D preview unavailable").fetchSemanticsNodes().isEmpty() }
+        waitForPreview()
         compose.onNodeWithText("Show the plate").assertExists()
         // Nothing to customise on a plain model: the reason is shown instead of a Customize colors row.
         compose.onNodeWithText("Customize colors").assertDoesNotExist()
@@ -2404,6 +2847,235 @@ class ScreenTest {
         } finally { gate.complete(Unit) }
     }
 
+    private val reprintPrinter = androidx.compose.runtime.mutableStateOf<Printer?>(null)
+    private val reprintOpen = androidx.compose.runtime.mutableStateOf(true)
+    private fun reprintStatus(status: String) { compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to status) }; compose.waitForIdle() }
+    /** Opens the sheet to print a file again whose check gives [found], once [gate] opens. */
+    private fun reprint(file: CachedFile, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null, printing: Boolean = false, found: () -> ByteArray?): () -> Int {
+        val demo = FakeHomeAssistant()
+        val backend = object : HaBackend by demo {
+            override suspend fun get(path: String): String = if (path.endsWith(".slice_info.config")) "<config/>" else demo.get(path)
+            override suspend fun post(path: String, body: String): String { commands += path to body; return if (path.endsWith("ensure_cache_file")) "{}" else demo.post(path, body) }
+            override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? { gate?.await(); return found() }
+        }
+        for (field in listOf("ha", "extras")) Repo::class.java.getDeclaredField(field).apply { isAccessible = true }.set(Repo, backend)
+        var closed = 0
+        reprintPrinter.value = changed("sensor.print_status" to if (printing) "running" else "idle")
+        reprintOpen.value = true
+        show("Print") { if (reprintOpen.value) ReprintSheet(reprintPrinter.value!!, file, { closed++; reprintOpen.value = false }) }
+        if (!printing) compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Send").fetchSemanticsNodes().any { !it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled) } }
+        return { closed }
+    }
+    /** Opens [gate] and waits until the sheet has taken in what the check found. Nothing is drawn meanwhile. */
+    private fun checkEnds(gate: kotlinx.coroutines.CompletableDeferred<Unit>) {
+        org.junit.Assert.assertFalse(compose.mainClock.autoAdvance)
+        val set = java.util.concurrent.atomic.AtomicBoolean()
+        val watch = androidx.compose.runtime.snapshots.Snapshot.registerGlobalWriteObserver { if ((it as? androidx.compose.runtime.State<*>)?.value is PrintFileCheck) set.set(true) }
+        try {
+            gate.complete(Unit); val end = System.currentTimeMillis() + 8000
+            while (!set.get() && System.currentTimeMillis() < end) { compose.mainClock.scheduler.runCurrent(); Thread.sleep(5) }
+        } finally { watch.dispose() }
+        org.junit.Assert.assertTrue("the check's result never came", set.get())
+    }
+    private fun shown(text: String) = compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
+    private fun starts() = commands.count { it.first.endsWith("/print_project_file") }
+
+    @Test fun aFileThatCouldDamageThePrinterIsPrintedAgainOnlyIfThePersonSaysSo() {
+        val file = CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "2026-10-01T08:00", null)
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("Pandy found a possible problem in this file.")
+        compose.onNodeWithText("Send").performClick()
+        compose.onNodeWithText("Print this file anyway?").assertExists(); compose.onNodeWithText("M104 S400", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+        compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Print anyway").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        // Remembered for this file and reason only.
+        val reasons = listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")
+        val serial = printer.serial
+        assertTrue(Repo.acceptedPrint(serial, file, 1, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 1, reasons + "Another."))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file.copy(modified = "2026-10-02T08:00"), 1, reasons))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file, 2, reasons)); org.junit.Assert.assertFalse(Repo.acceptedPrint("OTHER", file, 1, reasons))
+        org.junit.Assert.assertFalse(Repo.acceptedPrint(serial, file.copy(path = "TEST/prints/Test.3mf"), 1, reasons)) // of the same name in another folder
+    }
+
+    @Test fun anAnswerGivenBeforeIsNotAskedForAgain() {
+        val file = CachedFile("Again.3mf", "TEST/prints/cache/Again.3mf", 10, "2026-10-01T08:00", null)
+        Repo.acceptPrint(printer.serial, file, 1, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C."))
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("You chose to print it anyway before.")
+        compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    @Test fun aFileThatCantBeCheckedPrintsWithANote() {
+        val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null)) { null }
+        shown("Pandy couldn't check this file for collisions.")
+        compose.onNodeWithText("Send").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    @Test fun sendWaitsForTheCheckAndOffersToGoOnWithoutIt() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), gate) { null }
+            shown("Checking this file for collisions…")
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); assertEquals(0, starts())
+            shown("Still checking the file"); compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+            compose.onNodeWithText("Send").performClick(); shown("Still checking the file"); compose.onNodeWithText("Print without waiting").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aCheckThatFailsAfterSendWasTappedAsksBeforePrinting() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Late.3mf", "TEST/prints/cache/Late.3mf", 10, "", null), gate) { null }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); gate.complete(Unit)
+            shown("Print this file anyway?"); assertEquals(0, starts())
+            compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts())
+            // The note under the file says so by now, but who has said no is asked again, as often as they say it.
+            repeat(2) { compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?"); compose.onNodeWithText("Cancel").performClick(); compose.waitForIdle(); assertEquals(0, starts()) }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Print anyway").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    /** Taps [button] as it was drawn before the check ended with [found]: the check is done, and the sheet doesn't show it yet. */
+    private fun tapAsTheCheckEnds(button: String, name: String, found: () -> ByteArray?): () -> Int {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("$name.3mf", "TEST/prints/cache/$name.3mf", 10, "", null), gate, found = found)
+            if (button != "Send") { compose.onNodeWithText("Send").performClick(); shown(button) }
+            var node: androidx.compose.ui.semantics.SemanticsNode? = compose.onNodeWithText(button).fetchSemanticsNode()
+            while (node != null && !node.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick)) node = node.parent
+            val tap = node!!.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+            compose.mainClock.autoAdvance = false
+            checkEnds(gate)
+            compose.runOnUiThread { tap() }
+            compose.mainClock.autoAdvance = true; compose.waitForIdle()
+            return closed
+        } finally { compose.mainClock.autoAdvance = true; gate.complete(Unit) }
+    }
+
+    @Test fun aTapInTheMomentTheCheckEndsAsksAboutWhatItFound() {
+        tapAsTheCheckEnds("Send", "Moment") { "G28\nM104 S400\n".toByteArray() }
+        shown("Print this file anyway?"); compose.onNodeWithText("M104 S400", substring = true).assertExists(); assertEquals(0, starts())
+    }
+
+    @Test fun printWithoutWaitingAsksWhenTheCheckHasJustFoundSomething() {
+        tapAsTheCheckEnds("Print without waiting", "Moment 2") { "G28\nM104 S400\n".toByteArray() }
+        shown("Print this file anyway?"); assertEquals(0, starts())
+        compose.onNodeWithText("Print anyway").performClick()
+        val file = CachedFile("Moment 2.3mf", "TEST/prints/cache/Moment 2.3mf", 10, "", null)
+        compose.waitUntil(5000) { compose.waitForIdle(); Repo.acceptedPrint(printer.serial, file, 1, listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")) }
+        assertEquals(1, starts())
+    }
+
+    @Test fun aTapInTheMomentTheCheckFailsAsksToo() {
+        tapAsTheCheckEnds("Send", "Moment 3") { null }
+        shown("Print this file anyway?"); compose.onAllNodesWithText("Pandy couldn't check this file for collisions.").onFirst().assertExists(); assertEquals(0, starts())
+    }
+
+    @Test fun aTapInTheMomentTheCheckFindsNothingPrints() {
+        val closed = tapAsTheCheckEnds("Send", "Moment 4") { "G28\n".toByteArray() }
+        compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+    }
+
+    /** Send waits for the check; the person leaves the sheet by [leave], and the check ends well while it is still sliding away. */
+    private fun leftWhileSendWaits(slides: Boolean = true, leave: () -> Unit) {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Left.3mf", "TEST/prints/cache/Left.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            compose.mainClock.autoAdvance = false
+            leave(); repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            if (slides) { org.junit.Assert.assertEquals("the sheet is still there", 0, closed()); checkEnds(gate) } else gate.complete(Unit)
+            compose.mainClock.autoAdvance = true
+            compose.waitUntil(8000) { compose.waitForIdle(); !reprintOpen.value }
+            Thread.sleep(500); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { compose.mainClock.autoAdvance = true; gate.complete(Unit) }
+    }
+
+    @Test fun swipingTheSheetAwayEndsAWaitingSend() = leftWhileSendWaits { compose.onNodeWithText("Print").performTouchInput { swipe(center, center + androidx.compose.ui.geometry.Offset(0f, 2000f), 100) } }
+    @Test fun backEndsAWaitingSend() = leftWhileSendWaits {
+        // The sheet is a window of its own, which Back goes to.
+        compose.runOnUiThread { (org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog).onBackPressedDispatcher.onBackPressed() }
+    }
+    @Test fun aTapBesideTheSheetEndsAWaitingSend() = leftWhileSendWaits { compose.onNodeWithContentDescription("Close sheet").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) }
+    @Test fun closingTheSheetEndsAWaitingSend() = leftWhileSendWaits(slides = false) { compose.onNodeWithContentDescription("Close").performClick() }
+    @Test fun leavingTheScreenEndsAWaitingSend() = leftWhileSendWaits(slides = false) { compose.runOnUiThread { reprintOpen.value = false } }
+
+    @Test fun theFileIsCheckedOnceThePrinterIsFree() {
+        var checks = 0
+        reprint(CachedFile("Later.3mf", "TEST/prints/cache/Later.3mf", 10, "", null), printing = true) { checks++; "G28\nM104 S400\n".toByteArray() }
+        shown("Bed leveling"); Thread.sleep(300); compose.waitForIdle(); assertEquals(0, checks)
+        compose.onAllNodesWithText("Checking this file", substring = true).assertCountEquals(0)
+        reprintStatus("idle"); shown("Pandy found a possible problem in this file."); assertEquals(1, checks)
+        // What was found stays, whatever the printer does next.
+        reprintStatus("running"); reprintStatus("idle"); shown("Pandy found a possible problem in this file."); assertEquals(1, checks)
+    }
+
+    @Test fun aPrintNeverStartsLaterOnItsOwn() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            reprint(CachedFile("Busy.3mf", "TEST/prints/cache/Busy.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            reprintStatus("running"); assertTrue(messages.any { it == "The printer is busy" })
+            reprintStatus("idle"); gate.complete(Unit)
+            compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText("Checking this file", substring = true).fetchSemanticsNodes().isEmpty() }
+            Thread.sleep(300); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun anotherPrinterStartsAfresh() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>(); var checks = 0
+        fun other() { compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to "idle", serial = "OTHER") }; compose.waitForIdle() }
+        try {
+            reprint(CachedFile("Two.3mf", "TEST/prints/cache/Two.3mf", 10, "", null), gate) { checks++; "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists()
+            // The one Send was tapped for is gone: nothing is sent to the next one.
+            other(); compose.onNodeWithText("Send").assertExists(); gate.complete(Unit)
+            compose.waitUntil(8000) { compose.waitForIdle(); compose.onAllNodesWithText("Checking this file", substring = true).fetchSemanticsNodes().isEmpty() }
+            Thread.sleep(300); compose.waitForIdle(); assertEquals(0, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun aQuestionAboutOnePrinterEndsWithIt() {
+        reprint(CachedFile("Three.3mf", "TEST/prints/cache/Three.3mf", 10, "", null)) { "G28\nM104 S400\n".toByteArray() }
+        shown("possible problem"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        compose.runOnIdle { reprintPrinter.value = changed("sensor.print_status" to "idle", serial = "OTHER") }; compose.waitForIdle()
+        compose.onNodeWithText("Print this file anyway?").assertDoesNotExist(); shown("possible problem"); assertEquals(0, starts())
+        compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+    }
+
+    @Test fun aYesIsRememberedOnlyIfThePrintIsSent() {
+        val file = CachedFile("Yes.3mf", "TEST/prints/cache/Yes.3mf", 10, "", null)
+        val reasons = listOf("The sliced file sets M104 S400.0, beyond the printer's limit of 350 °C.")
+        val closed = reprint(file) { "G28\nM104 S400\n".toByteArray() }
+        shown("Pandy found a possible problem"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        reprintStatus("running"); compose.onNodeWithText("Print anyway").performClick(); compose.waitForIdle()
+        assertTrue(messages.any { it == "The printer is busy" }); assertEquals(0, starts()); org.junit.Assert.assertFalse(Repo.acceptedPrint(printer.serial, file, 1, reasons))
+        reprintStatus("idle"); compose.onNodeWithText("Send").performClick(); shown("Print this file anyway?")
+        compose.onNodeWithText("Print anyway").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }
+        assertEquals(1, starts()); assertTrue(Repo.acceptedPrint(printer.serial, file, 1, reasons))
+    }
+
+    @Test fun aLateQuestionAboutAnUncheckedFileCanBeAnsweredWithYes() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Late.3mf", "TEST/prints/cache/Late.3mf", 10, "", null), gate) { null }
+            compose.onNodeWithText("Send").performClick(); gate.complete(Unit); shown("Print this file anyway?")
+            compose.onNodeWithText("Print anyway").performClick(); compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
+    @Test fun sendGoesOnByItselfWhenTheCheckFindsNothing() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        try {
+            val closed = reprint(CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), gate) { "G28\n".toByteArray() }
+            compose.onNodeWithText("Send").performClick(); compose.onNodeWithText("Checking…").assertExists(); gate.complete(Unit)
+            compose.waitUntil(5000) { compose.waitForIdle(); closed() > 0 }; assertEquals(1, starts())
+        } finally { gate.complete(Unit) }
+    }
+
     private fun cachedPrintWithLoadedFilament(ht: Boolean) {
         val ready=changed("sensor.print_status" to "idle")
         val ams=ready.info.ams.first()
@@ -2459,13 +3131,13 @@ class ScreenTest {
         compose.onNodeWithText("Remaining  ").assertExists()
     }
 
-    private fun changed(vararg entries: Pair<String,String>): Printer {
+    private fun changed(vararg entries: Pair<String,String>, serial: String = printer.serial): Printer {
         val states = snapshot.toMutableMap()
         for ((key,value) in entries) {
             val id = printer.info.ids.getValue(key)
             states[id] = Entity(id,value,states.getValue(id).attrs)
         }
-        return Printer(printer.info,states)
+        return Printer(printer.info.copy(serial = serial),states)
     }
 
     @Test fun finishedFailedAndOfflineDevicesRemainDistinct() {
@@ -2739,6 +3411,7 @@ class ScreenTest {
         compose.onNodeWithText("◎ 2g").assertExists()
         compose.onNodeWithText("3D Preview").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
+        noText("Loading…") // there is no model in it to show
         compose.onNodeWithText("Model colors").assertExists()
         compose.onRoot().performTouchInput { swipe(androidx.compose.ui.geometry.Offset(width*.4f,height*.4f),androidx.compose.ui.geometry.Offset(width*.6f,height*.5f),300) }
         compose.onNodeWithContentDescription("Back").performClick()
@@ -3883,7 +4556,7 @@ class ScreenTest {
             assertEquals(listOf("session=test-cookie"),cookies.toList())
             compose.onNodeWithText("Next").performClick()
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
-            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("3D preview unavailable").fetchSemanticsNodes().isEmpty() }
+            waitForPreview()
             fun frame(): IntArray = compose.runOnIdle {
                 val view=compose.activity.window.decorView
                 val bitmap=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)
@@ -3970,6 +4643,79 @@ class ScreenTest {
         assertEquals(0,completed); compose.onNodeWithText("Connect",substring=false).assertIsEnabled().performClick()
         compose.waitUntil(5000) { compose.waitForIdle(); completed==1 }
         assertEquals(listOf(LanConfig("192.0.2.9","01P00000ABC","test-code","P1S",""),LanConfig("192.0.2.9","01P00000ABC","test-code","P1S","")),attempts)
+    }
+
+    /** Bambu Studio, which slices every print of this sheet, takes OrcaSlicer's seam parts and PrusaSlicer's helper parts for solid ones. */
+    @Test fun aPlateWithPartsThatWouldPrintAsSolidIsNotPrinted() {
+        fun plate(id: Int, item: Int) = """<plate><metadata key="plater_id" value="$id"/><model_instance><metadata key="object_id" value="$item"/><metadata key="instance_id" value="0"/></model_instance></plate>"""
+        fun project(subtype: String) = mapOf("Metadata/model_settings.config" to """<config><object id="1"><part id="1" subtype="$subtype"/></object><object id="2"><part id="1" subtype="normal_part"/></object>${plate(1,1)}${plate(2,2)}</config>""".toByteArray())
+        fun prusa(type: String) = mapOf("Metadata/model_settings.config" to "<config/>".toByteArray(), "Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="0"><metadata type="volume" key="volume_type" value="$type"/></volume></object></config>""".toByteArray())
+        val status=printer.info.ids.getValue("sensor.print_status")
+        Repo.state.value=st.copy(printers=listOf(Printer(printer.info,snapshot+(status to Entity(status,"idle",JsonObject(emptyMap()))))))
+        val file=androidx.compose.runtime.mutableStateOf(WebDownload(null,"Seam.3mf",null,modelBytes(project("precise_seam_center")),true))
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme { PrintModelSheet(file.value,{}) } } }
+        fun prepare(name: String, files: Map<String,ByteArray>) {
+            compose.runOnIdle { file.value=WebDownload(null,name,null,modelBytes(files),true) }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText(name.removeSuffix(".3mf")).fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Next").performClick()
+        }
+        prepare("Seam parts.3mf",project("precise_seam_center"))
+        System.getenv("PANDY_SHOTS")?.let { dir -> compose.runOnIdle {
+            val view=compose.activity.window.decorView
+            Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }.let { b -> java.io.File(dir,"print-refused.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) } }
+        } }
+        compose.onNodeWithText("This plate has seam parts, which would be printed as solid plastic here",substring=true).assertExists()
+        compose.onNodeWithText("Print (demo)").assertIsNotEnabled()
+        // The other plate has none of them.
+        compose.onNodeWithText("Plate 2").performScrollTo().performClick()
+        compose.onNodeWithText("solid plastic",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print (demo)").assertIsEnabled()
+        for((type,label) in listOf("ParameterModifier" to "modifiers","NegativeVolume" to "negative parts")) {
+            prepare("$label.3mf",prusa(type))
+            compose.onNodeWithText("This plate has $label, which would be printed as solid plastic here",substring=true).assertExists()
+            compose.onNodeWithText("Print (demo)").assertIsNotEnabled()
+        }
+        // What Bambu Studio knows is used for what it is.
+        prepare("Known parts.3mf",project("negative_part"))
+        compose.onNodeWithText("solid plastic",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print (demo)").assertIsEnabled()
+        org.junit.Assert.assertTrue(commands.isEmpty())
+    }
+
+    /** A file that arrives while the sheet asks to start the one before it is refused too. */
+    @Test fun aPlateWithSolidPartsIsNotStartedFromAQuestionThatWasOpen() {
+        val requests=mutableListOf<io.ktor.http.Url>()
+        val withStudio=object : PlatformUi by platform { override val studio = io.github.gccammelli.pandy.studio.ui.StudioTestHost() }
+        val (uploads,closed)=prepareRealPrint("[]",requests=requests,ui=withStudio)
+        val seam="""<config><object id="1"><part id="1" subtype="precise_seam_center"/></object></config>""".toByteArray()
+        compose.runOnIdle { nextDownload.value=WebDownload(null,"Seam parts.3mf",null,modelBytes(mapOf("Metadata/model_settings.config" to seam)),true) }
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Seam parts").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Start",substring=false).performClick()
+        compose.onNodeWithText("Next").performClick()
+        compose.onAllNodesWithText("Open it in Pandy Studio to print it without them",substring=true).onFirst().assertExists()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        // Studio opens all plates together, so it can't take this one while another has negative parts.
+        fun plate(id: Int)="""<plate><metadata key="plater_id" value="$id"/><model_instance><metadata key="object_id" value="$id"/><metadata key="instance_id" value="0"/></model_instance></plate>"""
+        val negative="""<config><object id="1"><part id="1" subtype="precise_seam_center"/></object><object id="2"><part id="1" subtype="negative_part"/></object>${plate(1)}${plate(2)}</config>""".toByteArray()
+        val both="""<model><resources><object id="1"/><object id="2"/></resources><build><item objectid="1"/><item objectid="2"/></build></model>""".toByteArray()
+        compose.runOnIdle { nextDownload.value=WebDownload(null,"Two plates.3mf",null,modelBytes(mapOf("Metadata/model_settings.config" to negative,"3D/3dmodel.model" to both)),true) }
+        compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Next").fetchSemanticsNodes().isNotEmpty() && compose.onAllNodesWithText("Two plates").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Next").performClick()
+        compose.onAllNodesWithText("This plate has seam parts",substring=true).onFirst().assertExists()
+        compose.onNodeWithText("Open it in Pandy Studio to print it without them",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Print current plate").assertIsNotEnabled()
+        org.junit.Assert.assertTrue(requests.none { it.encodedPath.endsWith("/slice") }); org.junit.Assert.assertTrue(uploads.isEmpty()); org.junit.Assert.assertFalse(closed.get())
+    }
+
+    @Test fun solidPartsAreExplainedByWhatCanBeDoneAboutThem() {
+        fun text(vararg kinds: PartKind, lost: Boolean=false, others: HelperParts?=HelperParts.NONE)=HelperParts(kinds.toSet(),if(lost) kinds.toSet() else emptySet()).let { solidPartsBlock(it,others?.plus(it)) }
+        org.junit.Assert.assertTrue(text(PartKind.Seam).contains("Open it in Pandy Studio"))
+        org.junit.Assert.assertFalse(text(PartKind.Seam,others=null).contains("Studio"))
+        // Studio would fill the holes of negative parts, so it doesn't open these either.
+        text(PartKind.Seam,PartKind.Negative).let { org.junit.Assert.assertFalse(it.contains("Studio")); org.junit.Assert.assertTrue(it.startsWith("This plate has seam parts, ")) }
+        // It opens all plates together, so those of another plate count too.
+        org.junit.Assert.assertFalse(text(PartKind.Seam,others=HelperParts(setOf(PartKind.Negative))).contains("Studio"))
+        org.junit.Assert.assertTrue(text(PartKind.Negative,PartKind.Modifier,lost=true).startsWith("This plate has negative parts and modifiers, "))
     }
 
     @Test fun theSheetClosesAtOnceWhenThereIsNoPrinterToPrintOn() {
@@ -4265,6 +5011,7 @@ class ScreenTest {
             compose.onNodeWithText("Next").performClick()
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); calls.get()==1 }
+            compose.onNodeWithText("Loading…").assertExists(); compose.onNodeWithText("3D preview unavailable").assertDoesNotExist()
             compose.runOnIdle { back!!.invoke() } // leaving cancels the unfinished load and does not mark it done
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); calls.get()>=2 }
@@ -4277,9 +5024,11 @@ class ScreenTest {
         } finally { loadPreviewMeshes=real }
     }
 
-    @Test fun aTimedOutPreviewFallsBackWithoutBlockingThePrintPreparation() {
+    @Test fun aTimedOutPreviewFallsBackWithoutBlockingThePrintPreparation() = noPreview { kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.awaitCancellation() } }
+    @Test fun aPreviewThatDoesntFitInMemoryFallsBackWithoutBlockingThePrintPreparation() = noPreview { throw OutOfMemoryError("Java heap space") }
+    private fun noPreview(load: suspend (ByteArray) -> Map<Int, PreviewMesh>) {
         val original = loadPreviewMeshes
-        loadPreviewMeshes = { kotlinx.coroutines.withTimeout(1) { kotlinx.coroutines.awaitCancellation() } }
+        loadPreviewMeshes = load
         try {
             compose.setContent { CompositionLocalProvider(LocalPlatform provides platform) { AppTheme {
                 PrintModelSheet(WebDownload(null, "Timed preview.3mf", null, modelBytes(), true), {})
@@ -4307,7 +5056,7 @@ class ScreenTest {
         for((role,state) in listOf("sensor.print_status" to "idle","binary_sensor.online" to "on")) { val id=printer.info.ids.getValue(role); values[id]=Entity(id,state,JsonObject(emptyMap())) }
         Repo.state.value=st.copy(printers=listOf(Printer(printer.info.copy(ams=emptyList()),values)))
         val http=io.ktor.client.HttpClient(io.ktor.client.engine.mock.MockEngine { _ ->
-            respond(byteArrayOf(1,2,3),headers=io.ktor.http.headersOf("Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
+            respond(slicedFile(),headers=io.ktor.http.headersOf("Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf("""{"plates":[{"index":1,"filaments":[{"id":"1","type":"PLA","color":"#FFFFFF"}]}]}""")))
         }).also { testHttpClients += it }
         val slicer=SlicerClient("http://slicer.invalid:8737",null,http=http,storageFactory={ object : PrinterStorage {
