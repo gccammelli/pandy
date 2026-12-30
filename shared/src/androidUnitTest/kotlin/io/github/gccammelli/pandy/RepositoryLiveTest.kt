@@ -66,11 +66,14 @@ class RepositoryLiveTest {
             assertEquals(listOf("Metering failed"), sent.toList())
             assertEquals(listOf("Metering failed"), Repo.pastAlerts.map { it.text })
             // On screen it is listed without a notification; with notifications off, or in the demo, neither.
-            fun another() = Repo::class.java.getDeclaredMethod("alert", List::class.java, List::class.java).apply { isAccessible = true }.let { alert ->
+            fun another(stream: kotlinx.coroutines.Job? = null) = Repo::class.java.getDeclaredMethod("alert", List::class.java, List::class.java, kotlinx.coroutines.Job::class.java).apply { isAccessible = true }.let { alert ->
                 fun at(status: String) = listOf(Printer(info, mapOf(info.ids.getValue("sensor.print_status").let { it to Entity(it, status, JsonObject(emptyMap())) })))
-                alert.invoke(Repo, at("running"), at("finish"))
+                alert.invoke(Repo, at("running"), at("finish"), stream)
             }
-            Repo.visible = true; another()
+            Repo.visible = true
+            another(kotlinx.coroutines.Job()) // a stream that has been replaced says nothing
+            assertEquals(1, Repo.pastAlerts.size)
+            another()
             assertEquals(2, Repo.pastAlerts.size); assertEquals(1, sent.size)
             Repo.setNotify(false); another()
             Repo.setNotify(true); Repo.setSetting("demo", "true"); another()

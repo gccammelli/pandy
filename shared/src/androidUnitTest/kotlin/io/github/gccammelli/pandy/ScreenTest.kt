@@ -188,6 +188,18 @@ class ScreenTest {
         } finally { Repo.setSetting("past_alerts", null) }
     }
 
+    @Test fun aNotificationSentWhileMachineAssistantIsOpenAppearsInIt() {
+        val p = st.printers.orEmpty().first()
+        try {
+            show("No messages") { AssistantScreen(p) }
+            compose.runOnIdle {
+                Repo::class.java.getDeclaredMethod("remember", PastAlert::class.java).apply { isAccessible = true }
+                    .invoke(Repo, PastAlert(1_798_551_660_000, p.serial, "Print finished", "Benchy is done"))
+            }
+            compose.onNodeWithText("Benchy is done").assertExists()
+        } finally { Repo.setSetting("past_alerts", null) }
+    }
+
     @Test fun connectionShowsDirectSetup() = show("Pandy") { Connect() }
 
     @Test fun connectionComparisonListsSlicingInEveryMode() {

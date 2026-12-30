@@ -1,6 +1,9 @@
 package io.github.gccammelli.pandy
 
 import kotlin.time.Clock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
@@ -58,6 +61,10 @@ object Repo {
     /** Shows print alerts; null where the platform can't (iOS). */
     var notifier: Notifier? = null
     private val alerts = PrintAlerts()
+    /** Counts additions to [pastAlerts], so that a screen showing the list redraws. */
+    private var alertsAdded by mutableIntStateOf(0)
+    /** Held while [alerts] takes a reading: a stream that was just replaced can still be busy with one. */
+    private val alerting = MutableStateFlow(false)
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
     var visible = false
 
@@ -379,7 +386,7 @@ object Repo {
                         now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
                         it.copy(printers = now, live = true, error = null)
                     }
-                    alert(before, now)
+                    alert(before, now, me)
                     wait = 1_000L
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -398,7 +405,15 @@ object Repo {
         }
     }
 
-    private fun alert(before: List<Printer>?, now: List<Printer>) {
+    /** Only the reading of [stream], if it is still the live one: a replaced one must not change what was told. */
+    private fun alert(before: List<Printer>?, now: List<Printer>, stream: Job?) {
+        while (!alerting.compareAndSet(false, true)) Unit // held for moments, and hardly ever by two
+        try {
+            if (liveJob.value === stream) tell(before, now)
+        } finally { alerting.value = false }
+    }
+
+    private fun tell(before: List<Printer>?, now: List<Printer>) {
         for (p in now) {
             // Followed also while nothing is shown: what was on the screen is not news afterwards.
             val event = alerts.next(before?.firstOrNull { it.serial == p.serial }, p) ?: continue
@@ -409,9 +424,15 @@ object Repo {
     }
 
     /** Newest first; see [PAST_ALERTS]. */
-    val pastAlerts: List<PastAlert> get() = readSetting("past_alerts")?.let { runCatching { json.decodeFromString<List<PastAlert>>(it) }.getOrNull() }.orEmpty()
+    val pastAlerts: List<PastAlert> get() {
+        alertsAdded // read, so that Compose watches it
+        return readSetting("past_alerts")?.let { runCatching { json.decodeFromString<List<PastAlert>>(it) }.getOrNull() }.orEmpty()
+    }
 
-    private fun remember(alert: PastAlert) = writeSetting("past_alerts", json.encodeToString((listOf(alert) + pastAlerts).take(PAST_ALERTS)))
+    private fun remember(alert: PastAlert) {
+        writeSetting("past_alerts", json.encodeToString((listOf(alert) + pastAlerts).take(PAST_ALERTS)))
+        alertsAdded++
+    }
 
     /** Dispatches a printer control action (pause, resume, stop) by serial, e.g. from a push notification action. */
     /** Returns the running action so callers can wait for it, or null when the printer is not known (yet). */
