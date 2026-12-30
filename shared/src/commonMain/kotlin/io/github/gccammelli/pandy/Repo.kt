@@ -65,6 +65,8 @@ object Repo {
     private var alertsAdded by mutableIntStateOf(0)
     /** Held while [alerts] takes a reading: a stream that was just replaced can still be busy with one. */
     private val alerting = MutableStateFlow(false)
+    /** The published printers [alerts] has taken. */
+    private var taken: List<Printer>? = null
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
     var visible = false
 
@@ -378,15 +380,13 @@ object Repo {
                 }) { ev ->
                     applyEntityEvent(states, ev)
                     val snapshot = states.toMap()
-                    val before = state.value.printers
+                    alert() // first what was published and not taken yet, so that no reading is passed over
                     // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
                     // by the name read before it (a rename changes the state, so this update retries and rereads it).
-                    var now: List<Printer> = emptyList()
                     update {
-                        now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
-                        it.copy(printers = now, live = true, error = null)
+                        it.copy(printers = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }, live = true, error = null)
                     }
-                    alert(before, now, me)
+                    alert()
                     wait = 1_000L
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -405,11 +405,17 @@ object Repo {
         }
     }
 
-    /** Only the reading of [stream], if it is still the live one: a replaced one must not change what was told. */
-    private fun alert(before: List<Printer>?, now: List<Printer>, stream: Job?) {
+    /**
+     * Tells what changed up to the published state. It follows what was published, not what a stream read, so a stream
+     * that was replaced, or is late, can't take readings out of order.
+     */
+    private fun alert() {
         while (!alerting.compareAndSet(false, true)) Unit // held for moments, and hardly ever by two
         try {
-            if (liveJob.value === stream) tell(before, now)
+            val now = state.value.printers
+            val before = taken
+            taken = now // null after a new connection: its first reading is the baseline
+            if (now != null && now !== before) tell(before, now)
         } finally { alerting.value = false }
     }
 

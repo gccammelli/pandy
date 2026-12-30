@@ -66,13 +66,13 @@ class RepositoryLiveTest {
             assertEquals(listOf("Metering failed"), sent.toList())
             assertEquals(listOf("Metering failed"), Repo.pastAlerts.map { it.text })
             // On screen it is listed without a notification; with notifications off, or in the demo, neither.
-            fun another(stream: kotlinx.coroutines.Job? = null) = Repo::class.java.getDeclaredMethod("alert", List::class.java, List::class.java, kotlinx.coroutines.Job::class.java).apply { isAccessible = true }.let { alert ->
-                fun at(status: String) = listOf(Printer(info, mapOf(info.ids.getValue("sensor.print_status").let { it to Entity(it, status, JsonObject(emptyMap())) })))
-                alert.invoke(Repo, at("running"), at("finish"), stream)
+            fun another() = Repo::class.java.getDeclaredMethod("alert").apply { isAccessible = true }.let { alert ->
+                for (status in listOf("running", "finish")) {
+                    Repo.state.value = Repo.state.value.copy(printers = listOf(Printer(info, mapOf(info.ids.getValue("sensor.print_status").let { it to Entity(it, status, JsonObject(emptyMap())) }))))
+                    alert.invoke(Repo)
+                }
             }
             Repo.visible = true
-            another(kotlinx.coroutines.Job()) // a stream that has been replaced says nothing
-            assertEquals(1, Repo.pastAlerts.size)
             another()
             assertEquals(2, Repo.pastAlerts.size); assertEquals(1, sent.size)
             Repo.setNotify(false); another()
@@ -81,6 +81,48 @@ class RepositoryLiveTest {
             Repo.setSetting("demo", null); Repo.setSetting("past_alerts", "not a list")
             assertEquals(emptyList(), Repo.pastAlerts)
         } finally { Repo.stop(); Repo.notifier = before; Repo.visible = false }
+    }
+
+    @Test fun aReadingPublishedButNotYetToldIsNotPassedOver() = runTest {
+        val demo = FakeHomeAssistant()
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val before = Repo.notifier
+        try {
+            val info = demo.printers().single()
+            fun states(status: String, message: Boolean) = listOf(
+                Triple("sensor.print_status", status, "{}"),
+                Triple("binary_sensor.hms_errors", if (message) "on" else "off",
+                    if (message) """{"Count":"1","1-Code":"HMS_0300_8004","1-Error":"Filament ran out"}""" else "{}"),
+            ).associate { (key, state, attrs) -> info.ids.getValue(key) to (state to json.parseToJsonElement(attrs) as JsonObject) }
+            val next = kotlinx.coroutines.channels.Channel<Pair<String, Boolean>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val done = java.util.concurrent.atomic.AtomicInteger()
+            init(object : HaBackend by demo {
+                override suspend fun stream(subscribe: JsonObject, onEvent: (JsonObject) -> Unit) {
+                    for ((status, message) in next) {
+                        onEvent(buildJsonObject {
+                            putJsonObject("a") { states(status, message).forEach { (id, v) -> putJsonObject(id) { put("s", v.first); put("a", v.second) } } }
+                        })
+                        done.incrementAndGet()
+                    }
+                }
+            })
+            Repo.notifier = object : Notifier {
+                override fun show(key: String, title: String, text: String) { sent += text }
+            }
+            Repo.visible = false
+            suspend fun read(status: String, message: Boolean) {
+                val count = done.get()
+                next.send(status to message)
+                withContext(Dispatchers.Default) { withTimeout(5000) { while (done.get() == count) kotlinx.coroutines.delay(5) } }
+            }
+            Repo.start()
+            read("running", false); read("pause", true)
+            // A stream that has published "resumed" and is replaced before it gets to telling.
+            val resumed = states("running", false).mapValues { (id, v) -> Entity(id, v.first, v.second) }
+            Repo.state.value = Repo.state.value.copy(printers = listOf(Printer(info, resumed)))
+            read("pause", true)
+            assertEquals(listOf("Filament ran out", "Filament ran out"), sent.toList())
+        } finally { Repo.stop(); Repo.notifier = before }
     }
 
     @Test fun liveDemoUpdatesStateAndStopsWithoutARealPrinter() = runTest {
