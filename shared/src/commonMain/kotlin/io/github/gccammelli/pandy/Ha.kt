@@ -401,6 +401,9 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
     }
 }
 
+/** The values of "sensor.print_status" during which there is a print. */
+internal val PRINTING = setOf("running", "printing", "pause", "prepare", "slicing")
+
 /** A printer with its live entity states. */
 class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
     val serial get() = info.serial
@@ -429,7 +432,7 @@ class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
         get("binary_sensor.hybrid_mode_blocks_control")?.on == true
     /** "printing", "idle", "finish", "failed", "pause", "prepare", "offline"… (the integration's print_status). */
     val status get() = state("sensor.print_status") ?: if (online) "idle" else "offline"
-    val printing get() = status in setOf("running", "printing", "pause", "prepare", "slicing")
+    val printing get() = status in PRINTING
     val paused get() = status == "pause"
     val progress get() = num("sensor.print_progress")?.toInt() ?: 0
     /** Minutes left. */

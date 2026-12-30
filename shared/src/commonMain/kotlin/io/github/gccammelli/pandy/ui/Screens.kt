@@ -660,8 +660,10 @@ fun AssistantScreen(p: Printer) {
             p.printError?.let { add(Triple("Print error", it, null as String?)) }
             p.hms.forEach { (code, msg) -> add(Triple(code.removePrefix("HMS_").replace('_', '-'), msg, p["binary_sensor.hms_errors"]?.attrs?.let { a -> a.entries.firstOrNull { it.key.endsWith("-Wiki") && a["${it.key.substringBefore('-')}-Code"]?.toString()?.trim('"') == code }?.value?.toString()?.trim('"') })) }
         }
-        if (items.isEmpty()) Empty("No messages", Icons.Outlined.CheckCircle)
+        val past = Repo.pastAlerts.filter { it.serial == p.serial }
+        if (items.isEmpty() && past.isEmpty()) Empty("No messages", Icons.Outlined.CheckCircle)
         else Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+            if (items.isEmpty()) { T("No messages now", 14.sp, C.Sub); Gap(10.dp) }
             items.forEach { (code, msg, wiki) ->
                 Card(onClick = wiki?.let { { pl.openUrl(it) } }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -673,6 +675,19 @@ fun AssistantScreen(p: Printer) {
                     if (wiki != null) { Gap(6.dp); T("View solution ›", 13.sp, C.Blue) }
                 }
                 Gap(10.dp)
+            }
+            if (past.isNotEmpty()) {
+                Gap(6.dp); T("Recent notifications", 13.sp, C.Sub); Gap(8.dp)
+                past.forEach { alert ->
+                    Card {
+                        T(formatPastTime(alert.at), 12.sp, C.Sub)
+                        Gap(4.dp)
+                        T(alert.title, 14.sp, weight = FontWeight.Medium)
+                        Gap(2.dp)
+                        T(alert.text, 14.sp, lh = 20.sp)
+                    }
+                    Gap(10.dp)
+                }
             }
         }
     }
