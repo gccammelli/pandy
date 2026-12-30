@@ -37,6 +37,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -204,13 +206,13 @@ val LocalScreenLocked = compositionLocalOf { false }
 /** Handy's bottom sheet: centred title, close X top right, content, then an optional green button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
-    Sheet(rememberModalBottomSheetState(skipPartiallyExpanded = true), onDismiss, title, centeredTitle, confirm, onConfirm, confirmEnabled, content)
+fun Sheet(onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, scrolls: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    Sheet(rememberModalBottomSheetState(skipPartiallyExpanded = true), onDismiss, title, centeredTitle, confirm, onConfirm, confirmEnabled, scrolls, content)
 
 /** The same for who needs to know its [state]: after a swipe, Back or a tap beside it the sheet slides away first, and only then calls [onDismiss]. */
 @ExperimentalMaterial3Api
 @Composable
-fun Sheet(state: SheetState, onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(state: SheetState, onDismiss: () -> Unit, title: String? = null, centeredTitle: Boolean = false, confirm: String? = "Confirm", onConfirm: () -> Unit = {}, confirmEnabled: Boolean = true, scrolls: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val screenLocked = LocalScreenLocked.current
     LaunchedEffect(screenLocked) { if (screenLocked) onDismiss() }
     ModalBottomSheet(onDismiss, sheetState = state, containerColor = C.Card,
@@ -221,7 +223,8 @@ fun Sheet(state: SheetState, onDismiss: () -> Unit, title: String? = null, cente
                 Icon(Icons.Default.Close, "Close", Modifier.align(Alignment.CenterEnd).size(28.dp).clickable(onClick = onDismiss), tint = C.Text)
             }
             if (title != null && !centeredTitle) T(title, 18.sp, weight = FontWeight.Medium, modifier = Modifier.padding(bottom = 12.dp))
-            content()
+            // [scrolls]: for content that can be taller than the screen; the button stays in reach below it.
+            if (scrolls) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { content() } else content()
             if (confirm != null) { Gap(24.dp); AccentButton(confirm, enabled = confirmEnabled, onClick = onConfirm); Gap(20.dp) }
         }
     }
