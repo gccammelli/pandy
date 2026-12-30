@@ -2,6 +2,7 @@
 
 [![Build](https://github.com/gccammelli/pandy/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/gccammelli/pandy/actions/workflows/build.yml)
 [![Coverage](https://codecov.io/gh/gccammelli/pandy/graph/badge.svg)](https://codecov.io/gh/gccammelli/pandy)
+[![CodeRabbit reviews](https://img.shields.io/coderabbit/prs/github/gccammelli/pandy?label=CodeRabbit%20reviews)](https://coderabbit.ai)
 [![Latest release](https://img.shields.io/github/v/release/gccammelli/pandy)](https://github.com/gccammelli/pandy/releases/latest)
 [![License](https://img.shields.io/github/license/gccammelli/pandy)](LICENSE)
 [![Open issues](https://img.shields.io/github/issues/gccammelli/pandy)](https://github.com/gccammelli/pandy/issues)
