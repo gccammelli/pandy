@@ -35,7 +35,8 @@ class PhoneSlicerEdgeTest {
             mapOf("wall_loops" to "3"), 2, "printer", "textured", spools)
         slice("""[null,{"type":"PETG","id":"GFG99","color":"#FFFFFF","preset":"Generic PETG"}]""")
         for (bad in listOf(null, "[]", "[null,null]", """[null,{"type":"PLA","id":"GFG99","preset":"x"}]""", """[null,{"type":"PETG","id":"GFG02","preset":"x"}]""",
-            """[null,{"type":"PETG","id":"GFG99"}]""", """[{"type":"PETG","id":"GFG99","preset":"x"},{"type":"PETG","id":"GFG99","preset":"x"}]"""))
+            """[null,{"type":"PETG","id":"GFG99"}]""", """[{"type":"PETG","id":"GFG99","preset":"x"},{"type":"PETG","id":"GFG99","preset":"x"}]""") +
+            listOf("false", "0", "\"PLA\"", "\"null\"", "[]").map { """[$it,{"type":"PETG","id":"GFG99","preset":"x"}]""" }) // the filament that stays is null, nothing else
             assertTrue("did not confirm the loaded filament" in assertFailsWith<ApiException>(bad) { slice(bad) }.message.orEmpty())
         assertTrue(phoneSlicesForSpools(PhoneSlicerResponse("""{"version":1,"filaments":true}""")))
         assertFalse(phoneSlicesForSpools(PhoneSlicerResponse("""{"version":1}""")))
