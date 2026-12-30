@@ -118,6 +118,12 @@ internal fun trayProblem(print: StudioPrint, p: Printer, i: Int, tray: Int): Str
         "Choose another spool, or set the filament's nozzle in Studio and slice again."
 }
 
+/** Why none of the loaded spools of filament [i]'s type can print it, or null when one can or none is loaded. */
+internal fun noSpoolReason(print: StudioPrint, p: Printer, i: Int): String? {
+    val reasons = p.loadedSpools().holding(print.filaments[i]["type"]).sortedBy { it.first in 247..255 }.map { trayProblem(print, p, i, it.first) }
+    return reasons.firstOrNull()?.takeIf { null !in reasons }
+}
+
 /**
  * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
  * (by filament index) while that same spool is still loaded, else same type, nearest colour, from an AMS before the external
@@ -129,11 +135,15 @@ fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = 
     val loaded = p.loadedSpools()
     if (print.filaments.size > 1) {
         val matched = IntArray(print.filaments.size) { -1 }
-        print.filaments.flatMapIndexed { i, f ->
+        val eligible = print.filaments.flatMapIndexed { i, f ->
             loaded.holding(f["type"]).filter { (tray, _) -> trayProblem(print, p, i, tray) == null }
                 .map { (tray, s) -> Triple(colorDistance(s.color, io.github.gccammelli.pandy.hexColor(f["color"])), i, tray) }
-        }.sortedWith(compareBy({ it.first }, { it.second }, { it.third })).forEach { (_, i, tray) -> if (matched[i] < 0 && tray !in matched) matched[i] = tray }
-        return matched.mapIndexed { i, tray -> picked[i]?.takeIf { c -> loaded.any { (t, s) -> PickedSpool(t, s) == c } }?.tray ?: tray }
+        }.sortedWith(compareBy({ it.first }, { it.second }, { it.third }))
+        eligible.forEach { (_, i, tray) -> if (matched[i] < 0 && tray !in matched) matched[i] = tray }
+        val trays = matched.mapIndexed { i, tray -> picked[i]?.takeIf { c -> loaded.any { (t, s) -> PickedSpool(t, s) == c } }?.tray ?: tray }.toMutableList()
+        // A choice can free the spool a filament was matched to before: one left without takes it.
+        eligible.forEach { (_, i, tray) -> if (trays[i] < 0 && tray !in trays) trays[i] = tray }
+        return trays
     }
     return print.filaments.mapIndexed { i, f ->
         // A spool feeding the other nozzle is matched only when no other holds the type, so the sheet can say why.
@@ -259,7 +269,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val holder = p.unmatchedFallbackTray().takeIf { tray -> print.filaments.size == 1 && tray >= 0 && spools.none { it.first == tray } }
     val canChoose = spools.isNotEmpty() || (lost.isNotEmpty() && holder != null)
     val mismatches = studioMismatches(print, p, picked).filter { it.filament !in lost }
-    val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> trayProblem(print, p, i, tray) }
+    val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> if (tray < 0 && i !in lost) noSpoolReason(print, p, i) else trayProblem(print, p, i, tray) }
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 } && problems.all { it == null })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = {
@@ -267,47 +277,50 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
             val sources = studioSources(print, p, picked)
             confirm = (picked + sources.withIndex().mapNotNull { (i, source) -> source.second?.let { i to it } }) to sources
         }, confirmEnabled = ready && !sending) {
-        T(print.name.removeSuffix(".gcode.3mf"), 16.sp, weight = FontWeight.Medium)
-        Gap(2.dp)
-        T("${p.name} · ${print.printer.removePrefix("Bambu Lab ")}" + (nozzleFlowLabel(print.nozzleVolumeTypes)?.let { " · $it" } ?: ""), 13.sp, C.Sub)
-        block?.let { Gap(10.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
-        SlicerWarnings(print.warnings)
-        Gap(14.dp)
-        print.filaments.forEachIndexed { i, f ->
-            val tray = trays[i]
-            val spool = spools.firstOrNull { it.first == tray }?.second
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !sending && canChoose) { picking = i }
-                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(f["color"].orEmpty())).border(1.dp, C.Line, CircleShape))
-                Spacer(Modifier.width(10.dp))
-                T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
-                if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
-                T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
-                if (canChoose) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
+        // Scrolls above the button: a plate can have more filaments than a small screen holds.
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            T(print.name.removeSuffix(".gcode.3mf"), 16.sp, weight = FontWeight.Medium)
+            Gap(2.dp)
+            T("${p.name} · ${print.printer.removePrefix("Bambu Lab ")}" + (nozzleFlowLabel(print.nozzleVolumeTypes)?.let { " · $it" } ?: ""), 13.sp, C.Sub)
+            block?.let { Gap(10.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+            SlicerWarnings(print.warnings)
+            Gap(14.dp)
+            print.filaments.forEachIndexed { i, f ->
+                val tray = trays[i]
+                val spool = spools.firstOrNull { it.first == tray }?.second
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !sending && canChoose) { picking = i }
+                    .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(f["color"].orEmpty())).border(1.dp, C.Line, CircleShape))
+                    Spacer(Modifier.width(10.dp))
+                    T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
+                    if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
+                    T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
+                    if (canChoose) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
+                }
+                if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, p.model == "H3C")}) isn't loaded now, or was changed.${if (canChoose) "" else " Load a filament, or set it on the printer, to print."}", 13.sp, C.Orange, lh = 18.sp)
+                problems.getOrNull(i)?.let { T(it, 13.sp, C.Red, lh = 18.sp) }
+                val same = trays.withIndex().filter { (j, other) -> j != i && tray >= 0 && other == tray }.mapNotNull { (j, _) -> print.filaments[j]["id"] }
+                if (same.isNotEmpty()) T("Filament ${same.joinToString(" and ")} prints from this spool too.", 13.sp, C.Orange, lh = 18.sp)
+                // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
+                if (spool != null && mismatches.any { it.filament == i }) {
+                    T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
+                }
             }
-            if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, p.model == "H3C")}) isn't loaded now, or was changed.${if (canChoose) "" else " Load a filament, or set it on the printer, to print."}", 13.sp, C.Orange, lh = 18.sp)
-            problems.getOrNull(i)?.let { T(it, 13.sp, C.Red, lh = 18.sp) }
-            val same = trays.withIndex().filter { (j, other) -> j != i && tray >= 0 && other == tray }.mapNotNull { (j, _) -> print.filaments[j]["id"] }
-            if (same.isNotEmpty()) T("Filament ${same.joinToString(" and ")} prints from this spool too.", 13.sp, C.Orange, lh = 18.sp)
-            // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
-            if (spool != null && mismatches.any { it.filament == i }) {
-                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
+            if (!Repo.demo && trays.withIndex().any { (i, tray) -> tray < 0 && i !in lost }) {
+                Gap(4.dp)
+                T(if (spools.isEmpty()) "Load this filament type on the printer, or pick the loaded one in Studio and slice again."
+                    else "Tap the filament to choose a loaded spool, or load this type on the printer.", 13.sp, C.Sub, lh = 18.sp)
             }
-        }
-        if (!Repo.demo && trays.withIndex().any { (i, tray) -> tray < 0 && i !in lost }) {
-            Gap(4.dp)
-            T(if (spools.isEmpty()) "Load this filament type on the printer, or pick the loaded one in Studio and slice again."
-                else "Tap the filament to choose a loaded spool, or load this type on the printer.", 13.sp, C.Sub, lh = 18.sp)
-        }
-        if (p.model != "H3C" && !Repo.demo && savedLan == null) {
+            if (p.model != "H3C" && !Repo.demo && savedLan == null) {
+                Gap(10.dp)
+                OutlinedTextField(code, { code = it.trim() }, Modifier.fillMaxWidth(), enabled = !sending, singleLine = true,
+                    label = { T("Printer access code", 14.sp, C.Sub) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            }
             Gap(10.dp)
-            OutlinedTextField(code, { code = it.trim() }, Modifier.fillMaxWidth(), enabled = !sending, singleLine = true,
-                label = { T("Printer access code", 14.sp, C.Sub) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            ToggleLine("Bed leveling", leveling, !sending) { leveling = it }
+            ToggleLine("Flow dynamics calibration", flow, !sending) { flow = it }
+            ToggleLine("Timelapse", timelapse, !sending) { timelapse = it }
         }
-        Gap(10.dp)
-        ToggleLine("Bed leveling", leveling, !sending) { leveling = it }
-        ToggleLine("Flow dynamics calibration", flow, !sending) { flow = it }
-        ToggleLine("Timelapse", timelapse, !sending) { timelapse = it }
     }
     confirm?.let { (held, shown) -> AlertDialog(
         onDismissRequest = { confirm = null },

@@ -144,11 +144,11 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onSettings: (()
     var nozzle by remember { mutableStateOf(studio.chosenNozzle(slot)) }
     Sheet(onDismiss, "Filament ${slot + 1}", confirm = null) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SWATCHES.take(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) studio.setColor(slot, s) } }
+            SWATCHES.take(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) { studio.setColor(slot, s); nozzle = studio.chosenNozzle(slot) } } }
         }
         Gap(6.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SWATCHES.drop(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) studio.setColor(slot, s) } }
+            SWATCHES.drop(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) { studio.setColor(slot, s); nozzle = studio.chosenNozzle(slot) } } }
         }
         if (studio.twoNozzles && (current == null || studio.filaments.size > 1)) {
             Gap(14.dp)
@@ -183,7 +183,7 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onSettings: (()
             if (p != null && loaded.isNotEmpty()) {
                 item { T("Loaded on ${p.name}", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 4.dp, bottom = 2.dp)) }
                 items(loaded) { f ->
-                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }
+                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (f.source.nozzle == null) studio.chooseNozzle(slot, nozzle); onDismiss() } // a spool brings its own nozzle
                 }
             } else if (p != null && query.isBlank()) spoolsHint(studio, p)?.let { hint ->
                 item { T(hint, 13.sp, C.Sub, modifier = Modifier.padding(vertical = 6.dp), lh = 17.sp) }

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
@@ -708,6 +709,44 @@ class StudioTabTest {
             assertEquals(listOf(null, tray), listOf(studio.spoolOf(0)?.tray, studio.spoolOf(1)?.tray))
             assertEquals(colorHex(spool.color), studio.filaments[1].second)
         }
+    }
+
+    /** The side of the spool's AMS goes before the one tapped on the sheet, or the print sheet would refuse the spool. */
+    @Test fun aLoadedSpoolBringsItsOwnNozzleToANewFilament() {
+        val profiles = profilesWithFilamentIds().entries.associate { (k, v) -> k to v.replace("X1 Carbon", "X2D").replace("\"nozzle_diameter\":[\"0.4\"]", "\"nozzle_diameter\":[\"0.4\",\"0.4\"]") }
+        val ams = printer.info.ams.map { it.copy(ids = it.ids + ("sensor.connected_nozzle" to "sensor.fed_nozzle")) }
+        val two = Printer(printer.info.copy(model = "X2D", ams = ams), entities + ("sensor.fed_nozzle" to Entity("sensor.fed_nozzle", "right", kotlinx.serialization.json.JsonObject(emptyMap()))))
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X2D 0.4 nozzle")
+        val (tray, _) = two.loadedSpools().first { it.second.type == "PLA" && it.second.externalId == null }
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 1, two) {} }
+        compose.onNodeWithText("Left").performClick()
+        compose.onNodeWithText("A${tray + 1}").performClick()
+        compose.runOnIdle { assertEquals("right", studio.spoolOf(1)?.nozzle); assertNull(studio.chosenNozzle(1)) }
+    }
+
+    /** A spool whose AMS doesn't say its side leaves the filament on the side chosen for it. */
+    @Test fun aLoadedSpoolOfUnknownSideKeepsTheChosenNozzle() {
+        val profiles = profilesWithFilamentIds().entries.associate { (k, v) -> k to v.replace("X1 Carbon", "X2D").replace("\"nozzle_diameter\":[\"0.4\"]", "\"nozzle_diameter\":[\"0.4\",\"0.4\"]") }
+        val two = Printer(printer.info.copy(model = "X2D"), entities)
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X2D 0.4 nozzle")
+        studio.setFilament(1, studio.filaments[0].first, "#FFFFFF"); studio.chooseNozzle(1, "left")
+        val (tray, _) = two.loadedSpools().first { it.second.type == "PLA" && it.second.externalId == null }
+        show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 1, two) {} }
+        compose.onNodeWithText("A${tray + 1}").performClick()
+        compose.runOnIdle { assertEquals(tray, studio.spoolOf(1)?.tray); assertNull(studio.spoolOf(1)?.nozzle); assertEquals("left", studio.chosenNozzle(1)) }
+    }
+
+    /** Sixteen filaments are more than a small screen holds: the last one and the button stay in reach. */
+    @Test @Config(qualifiers = "w360dp-h640dp") fun onASmallPhoneAPlateWithSixteenFilamentsCanStillBePrinted() {
+        val many = List(16) { mapOf("id" to "${it + 1}", "type" to "PLA", "color" to "#FFFFFF") }
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Many.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", many), printer) {} }
+        compose.onNodeWithText("16 · PLA").performScrollTo().assertIsDisplayed().performClick()
+        val (tray, _) = printer.loadedSpools().first { it.second.type == "PLA" && it.second.externalId == null }
+        // The picker's row: the sheet's own rows name the filament with the type.
+        compose.onNode(androidx.compose.ui.test.hasText(trayLabel(tray)) and androidx.compose.ui.test.hasText("PLA")).performClick()
+        compose.onNodeWithText("Filament 16 prints from this spool too.").assertExists()
+        compose.onNodeWithText("Print (demo)").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Start demo print?").assertExists()
     }
 
     @Test fun aPlateSlicedForAnotherMaterialThanItsSpoolNamesBothBeforePrinting() {
