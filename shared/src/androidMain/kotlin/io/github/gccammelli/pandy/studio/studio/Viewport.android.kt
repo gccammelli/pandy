@@ -12,6 +12,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.gccammelli.pandy.studio.model.Vec3
 import kotlin.math.atan2
@@ -139,7 +140,8 @@ actual fun Viewport(scene: Scene, dark: Boolean, modifier: Modifier, locked: Boo
     val holder = remember { arrayOfNulls<PlateView>(1) }
     AndroidView(
         factory = { ctx -> PlateView(ctx, scene, onMoved).also { holder[0] = it; it.show(dark, locked, onMoved) } },
-        modifier = modifier,
+        // Up to Android 11 such a view clears all that was drawn before it, not only its own place: the rows above it were gone.
+        modifier = modifier.clipToBounds(),
         update = { v -> v.show(dark, locked, onMoved) },
     )
     LaunchedEffect(scene) {
