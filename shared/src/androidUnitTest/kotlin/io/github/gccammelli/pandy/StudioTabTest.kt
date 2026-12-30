@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -734,6 +735,42 @@ class StudioTabTest {
         show { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, 1, two) {} }
         compose.onNodeWithText("A${tray + 1}").performClick()
         compose.runOnIdle { assertEquals(tray, studio.spoolOf(1)?.tray); assertNull(studio.spoolOf(1)?.nozzle); assertEquals("left", studio.chosenNozzle(1)) }
+    }
+
+    /** A new colour, and then another profile, for a filament a spool put on the right nozzle. */
+    @Test fun aFilamentKeepsItsSideWhenTheSheetChangesItsColour() {
+        val profiles = profilesWithFilamentIds().entries.associate { (k, v) -> k to v.replace("X1 Carbon", "X2D").replace("\"nozzle_diameter\":[\"0.4\"]", "\"nozzle_diameter\":[\"0.4\",\"0.4\"]") }
+        val studio = io.github.gccammelli.pandy.studio.ui.loadedStudio(StudioTestHost(profiles), "Bambu Lab X2D 0.4 nozzle")
+        val preset = studio.filaments[0].first
+        studio.setFilament(1, preset, "#FFFFFF", io.github.gccammelli.pandy.studio.studio.SpoolSource("S1", 0, "PLA", 0xFFFFFFFF, "GFA00", "right"))
+        var slot by androidx.compose.runtime.mutableStateOf(1)
+        var closed by androidx.compose.runtime.mutableStateOf(false)
+        show { if (!closed) androidx.compose.runtime.key(slot) { io.github.gccammelli.pandy.studio.ui.FilamentSheet(studio, slot) { closed = true } } }
+        for (colour in listOf("#C12E1F", "#00AE42")) { // one from each row
+            compose.onNodeWithContentDescription("Colour $colour").performClick().assertIsSelected()
+            compose.runOnIdle { assertEquals(colour, studio.filaments[1].second); assertEquals("right", studio.chosenNozzle(1)) }
+        }
+        compose.onAllNodesWithText(preset.name.substringBefore(" @")).onLast().performClick()
+        compose.runOnIdle { assertEquals("right", studio.chosenNozzle(1)); slot = 2; closed = false }
+        // A colour tapped for a filament not added yet changes none.
+        compose.onNodeWithContentDescription("Colour #FFFFFF").performClick()
+        compose.onNodeWithContentDescription("Colour #00AE42").performClick()
+        compose.runOnIdle { assertEquals(2, studio.filaments.size); assertEquals("#00AE42", studio.filaments[1].second) }
+    }
+
+    @Test fun thePrintSheetSaysToLoadAFilamentWhenNothingIsLoaded() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val demo = store.settings.getString("demo")
+        store.settings.putString("demo", null)
+        try {
+            val empty = Printer(printer.info.copy(ams = emptyList(), external = emptyList()), entities)
+            val two = List(2) { mapOf("id" to "${it + 1}", "type" to "PLA", "color" to "#FF0000") }
+            show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Two.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", two), empty) {} }
+            compose.onNodeWithText("Load this filament type on the printer, or pick the loaded one in Studio and slice again.").assertExists()
+            compose.onNodeWithText("Printer access code").performTextInput("12345678")
+            for (option in listOf("Bed leveling", "Flow dynamics calibration", "Timelapse")) compose.onNodeWithText(option).performScrollTo().performClick()
+            compose.onAllNodesWithText("Print").onLast().assertIsNotEnabled()
+        } finally { store.settings.putString("demo", demo) }
     }
 
     /** Sixteen filaments are more than a small screen holds: the last one and the button stay in reach. */

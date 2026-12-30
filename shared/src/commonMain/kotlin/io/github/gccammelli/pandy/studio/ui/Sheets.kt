@@ -32,6 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.colorHex
 import io.github.gccammelli.pandy.nozzleFlowLabel
@@ -252,7 +255,7 @@ private fun LoadedRow(studio: Studio, f: LoadedFilament, selected: Boolean, onPi
 @Composable
 private fun RowScope.Swatch(hex: String, selected: Boolean, onClick: () -> Unit) =
     Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(hexColor(hex)).border(if (selected) 3.dp else 1.dp, if (selected) C.Accent else C.Line, CircleShape)
-        .clickable(onClick = onClick))
+        .clickable(onClick = onClick).semantics { contentDescription = "Colour $hex"; this.selected = selected })
 
 @Composable
 fun SearchField(value: String, hint: String, onChange: (String) -> Unit) =

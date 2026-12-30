@@ -42,8 +42,10 @@ data class HelperParts(val kinds: Set<PartKind> = emptySet(), val lostInPrint: S
     val isEmpty get() = kinds.isEmpty()
     /** Without them the solid parts still have the shape they print with. A negative part's holes would be filled. */
     val canBeLeftOut get() = !alone && kinds.none { it == PartKind.Negative || it == PartKind.Unknown }
-    /** Slicing the original project (the print sheet, always with Bambu Studio) uses all of them for what they are. */
-    val workInPrint get() = lostInPrint.isEmpty() && kinds.none { it == PartKind.Seam || it == PartKind.Unknown }
+    /** Those that slicing the original project (the print sheet, always with Bambu Studio) would print as solid plastic. */
+    val solidInPrint get() = HelperParts(lostInPrint + kinds.filter { it == PartKind.Seam || it == PartKind.Unknown })
+    /** Slicing the original project uses all of them for what they are. */
+    val workInPrint get() = solidInPrint.isEmpty
 
     operator fun plus(other: HelperParts) = HelperParts(kinds + other.kinds, lostInPrint + other.lostInPrint)
 

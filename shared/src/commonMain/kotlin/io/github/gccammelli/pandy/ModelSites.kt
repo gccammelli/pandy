@@ -3,13 +3,14 @@ package io.github.gccammelli.pandy
 /**
  * The model sites Pandy browses. MakerWorld hands over complete Bambu projects; Thingiverse and Printables mostly offer
  * plain STL (or 3MF) files, which Pandy wraps into a 3MF (see [stlTo3mf]) for Pandy Slicer. Cults3D is
- * there to browse and save files from ([prints] is false): a model there can be an STL or a ZIP, which Pandy can't print.
+ * there to browse: its pages get no script and no Print button ([prints] is false). Pandy asks itself, once a file arrives,
+ * whether to print or save it ([asksToPrint]); a ZIP is opened to pick a model from ([openPrintable]).
  */
-enum class ModelSite(val label: String, val home: String, private val hosts: List<String>, private val fileHosts: List<String> = hosts, val prints: Boolean = true) {
+enum class ModelSite(val label: String, val home: String, private val hosts: List<String>, private val fileHosts: List<String> = hosts, val prints: Boolean = true, val asksToPrint: Boolean = false) {
     MakerWorld("MakerWorld", "https://makerworld.com/en", listOf("makerworld.com"), listOf("makerworld.com", "bblmw.com")),
     Thingiverse("Thingiverse", "https://www.thingiverse.com", listOf("thingiverse.com")),
     Printables("Printables", "https://www.printables.com", listOf("printables.com")),
-    Cults3D("Cults3D", "https://cults3d.com/en", listOf("cults3d.com"), prints = false);
+    Cults3D("Cults3D", "https://cults3d.com/en", listOf("cults3d.com"), prints = false, asksToPrint = true);
 
     /** Whether [host] is the site's own (or a subdomain of it). */
     fun ownsPage(host: String?): Boolean = host?.lowercase()?.removeSuffix(".")?.let { h -> hosts.any { h == it || h.endsWith(".$it") } } == true
@@ -33,10 +34,24 @@ enum class ModelSite(val label: String, val home: String, private val hosts: Lis
 /**
  * Whether a model page shows Pandy's Print. MakerWorld's own flow needs a printer that takes commands now. Thingiverse and
  * Printables always show it once there is a printer: the print sheet says what is still missing (a slicer, an offline printer).
- * A site Pandy only browses ([ModelSite.prints]) never shows it, so its downloads are always saved.
+ * A site Pandy only browses ([ModelSite.prints]) never shows it.
  */
 internal fun canPrintFromPage(site: ModelSite, printer: PrinterAvailability) =
     site.prints && (if (site == ModelSite.MakerWorld) printer == PrinterAvailability.Ready else printer != PrinterAvailability.None)
+
+/**
+ * Whether Pandy asks to print or save a file that [site] handed over: one of the site's own that could be printed, with a printer set
+ * up. Only a known ending of something else rules that out ("Vase v1.2" has none): the content decides once it is here.
+ */
+internal fun asksToPrint(site: ModelSite, url: String?, name: String, printer: PrinterAvailability) =
+    site.asksToPrint && printer != PrinterAvailability.None && url != null && site.ownsFile(url) &&
+        name.substringAfterLast('.', "").lowercase() !in NOT_PRINTABLE
+
+/** Endings of files that Pandy can't print and can't find a model in. */
+private val NOT_PRINTABLE = setOf("rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "obj", "step", "stp", "iges", "igs", "ply", "amf", "fbx", "glb", "gltf", "dae", "3ds", "off",
+    "blend", "f3d", "f3z", "scad", "fcstd", "skp", "sldprt", "sldasm", "ipt", "dwg", "dxf", "svg", "ai", "eps", "gcode", "ctb", "lys", "png", "jpg", "jpeg", "gif", "webp",
+    "bmp", "tif", "tiff", "heic", "pdf", "txt", "md", "rtf", "doc", "docx", "xls", "xlsx", "csv", "html", "htm", "xml", "json", "js", "mp4", "mov", "avi", "mkv", "webm", "mp3",
+    "apk", "exe", "msi", "dmg", "bat", "sh")
 
 /**
  * Whether a print is sliced by the plugin on this phone: when it is installed, and also when there is no other slicer
@@ -88,12 +103,21 @@ fun downloadName(guessed: String): String {
     return withoutDirectionControls(decoded).substringAfterLast('/').substringAfterLast('\\').ifBlank { "model" }
 }
 
+/** [name] without what can't be seen: text-direction and other control characters. */
+internal fun visibleName(name: String) = name.filterNot { it in DIRECTION_CONTROLS || it.isISOControl() }
+
+/** [visibleName] without the spaces, line ends and invisible signs around it, which would hide its ending. */
+internal fun trimmedName(name: String) = visibleName(name).trim { it.isWhitespace() || it.category == CharCategory.FORMAT }
+
 /** Whether [name] ends like a 3D model or an archive of them, so that it can be trusted over a server's missing file type. */
 fun isModelOrArchive(name: String) = '.' in name && name.substringAfterLast('.').lowercase() in
     setOf("stl", "3mf", "obj", "step", "stp", "iges", "igs", "ply", "amf", "zip", "7z", "rar")
 
 /** Files Pandy can slice: STL and 3MF. [name] may carry a query string. */
-fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in setOf("stl", "3mf") }
+fun isPrintableModel(name: String) = name.substringBefore('?').let { '.' in it && it.substringAfterLast('.').lowercase() in MODEL_ENDINGS }
+
+/** Endings of files Pandy can slice. */
+internal val MODEL_ENDINGS = setOf("stl", "3mf")
 
 /**
  * Thingiverse and Printables pages. Thingiverse makes its downloads in the page and saves them as an anonymous blob, so this
