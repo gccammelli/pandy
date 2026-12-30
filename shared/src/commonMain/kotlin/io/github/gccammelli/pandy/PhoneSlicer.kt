@@ -38,9 +38,11 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
 /** Refuses a file just sliced whose [plate] isn't in it or could harm the printer. False when the plate is too large to check. */
 internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
     var tooLarge = false
-    val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }) { offset, length ->
-        file.copyOfRange(offset.toInt(), offset.toInt() + length)
-    }
+    val part: suspend (Long, Int) -> ByteArray = { offset, length -> file.copyOfRange(offset.toInt(), offset.toInt() + length) }
+    // A list that can't be unpacked tells nothing, like one that isn't there.
+    val objects = try { zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), part) } catch (_: Exception) { null }
+    io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects?.second)?.let { throw ApiException("The sliced file failed its printer safety check. $it") }
+    val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }, part)
     if (tooLarge) return false
     if (gcode == null) throw ApiException("The slicer returned a file without the selected sliced plate.")
     val problems = try {
