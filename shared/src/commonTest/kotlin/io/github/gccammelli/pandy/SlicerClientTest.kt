@@ -152,6 +152,14 @@ class SlicerClientTest {
             f[start + name.length] = 7
         }
         assertTrue("list of objects can't be read" in upload(listed(1).damaged("Metadata/plate_1.json")).first.exceptionOrNull()?.message.orEmpty())
+        // What else is in the file doesn't matter, however large: here a picture that says it unpacks to 2 GB.
+        val picture = "Metadata/plate_1.png" to byteArrayOf(1, 2, 3)
+        assertTrue(checkSliced(tooLarge(io.github.gccammelli.pandy.studio.io.Zip.write(listOf(picture) + io.github.gccammelli.pandy.studio.io.Zip.read(project).toList())), 1))
+        assertTrue(checkSliced(tooLarge(io.github.gccammelli.pandy.studio.io.Zip.write(listOf(picture) + io.github.gccammelli.pandy.studio.io.Zip.read(slicedFile()).toList())), 1), "a file without a list")
+        // Nor is a list or are settings unpacked that are far larger than any slicer writes: they could fill the memory.
+        fun padded(name: String, text: String) = io.github.gccammelli.pandy.studio.io.Zip.write(io.github.gccammelli.pandy.studio.io.Zip.read(project).filterKeys { it != name }.toList() + (name to (text + " ".repeat(9_000_000)).encodeToByteArray()))
+        assertTrue("list of objects can't be read" in assertFailsWith<ApiException> { checkSliced(padded("Metadata/plate_1.json", """{"bbox_objects":[]}"""), 1) }.message.orEmpty())
+        assertTrue(checkSliced(padded("Metadata/project_settings.config", """{"printable_area":["0x0","9x0","9x9","0x9"]}"""), 1))
         // The plate the file was sliced for ends before the tower does. Settings that can't be unpacked don't say.
         val narrow = io.github.gccammelli.pandy.studio.io.Zip.write(io.github.gccammelli.pandy.studio.io.Zip.read(project).toList() + ("Metadata/project_settings.config" to """{"printable_area":["0x0","256x0","256x240","0x240"]}""".encodeToByteArray()))
         assertTrue("past the edge of the plate" in assertFailsWith<ApiException> { checkSliced(narrow, 1) }.message.orEmpty())

@@ -42,12 +42,14 @@ internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
     val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }, part)
     if (tooLarge) return false
     if (gcode == null) throw ApiException("The slicer returned a file without the selected sliced plate.")
-    // Without a list there is nothing to compare. One that can't be unpacked is left empty, and refused as one that can't be read.
-    fun entry(name: String): ByteArray? = try { io.github.gccammelli.pandy.studio.io.Zip.open(file).read(name) } catch (_: Exception) { byteArrayOf() }
+    // Without a list there is nothing to compare. One that is there but can't be read is left empty, and refused.
+    var listed = false
+    val objects = zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), MAX_ZIP_ENTRY_BYTES, {}, { listed = true }, part)?.second ?: if (listed) byteArrayOf() else null
+    val settings = zipEntry(file.size.toLong(), listOf(Regex("Metadata/project_settings\\.config")), part)?.second
     val problems = try {
         io.github.gccammelli.pandy.studio.slicer.Safety.problems(io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode))
     } catch (e: Exception) { throw e } catch (e: Throwable) { return false } // out of memory
-    (problems.firstOrNull() ?: io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(entry("Metadata/plate_$plate.json"), io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode), entry("Metadata/project_settings.config")))?.let {
+    (problems.firstOrNull() ?: io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects, io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode), settings))?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
     return true

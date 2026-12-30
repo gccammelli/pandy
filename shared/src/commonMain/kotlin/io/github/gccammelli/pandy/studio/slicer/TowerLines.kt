@@ -62,9 +62,11 @@ internal class TowerLines(private val gcode: CharSequence, left: Double, front: 
                         0, 1, 2, 3 -> {
                             val toX = (if (relative) x + words.x else words.x).or(x); val toY = (if (relative) y + words.y else words.y).or(y)
                             val pushed = if (relativeE) words.e else words.e - e
-                            if (!relativeE) e = words.e.or(e)
+                            e = if (relativeE) e + words.e.or(0.0) else words.e.or(e)
                             val own = inTower || feature == TOWER
-                            if (pushed > 0 && !(words.x.isNaN() && words.y.isNaN()) && words.command > 0 && (own || feature !in NOT_OBJECTS)) {
+                            // A full circle names no place to go to.
+                            val moves = toX != x || toY != y || words.command > 1 && (words.i.or(0.0) != 0.0 || words.j.or(0.0) != 0.0)
+                            if (pushed > 0 && moves && words.command > 0 && (own || feature !in NOT_OBJECTS)) {
                                 if (words.command < 2 || words.i.isNaN() && words.j.isNaN()) line(x, y, toX, toY, own) else arc(x, y, toX, toY, words.i.or(0.0), words.j.or(0.0), words.command == 2, own)
                                 if (shared > MOST) return true
                             }
@@ -150,7 +152,7 @@ internal class TowerLines(private val gcode: CharSequence, left: Double, front: 
     private companion object {
         const val CELL = 0.4
         const val LOW = -50.0
-        /** Half a square, so that a line leaves none out. */
+        /** Half a square. A line can still leave out one whose corner it only clips: lines side by side may touch. */
         const val STEP = 0.2
         /** Squares round the tower's box, for what its other layers reach further. */
         const val MARGIN = 5

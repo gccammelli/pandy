@@ -138,6 +138,10 @@ class PlateLayoutTest {
         assertTrue(inside((layer(towerLines) + "; FEATURE: Outer wall\nG1 X30 Y230\nG1 X36 E1")) != null)
         assertNull(after("G1 X30 Y230\nG0 X36 E1\nG29.1 X30 E1\nG380 X36 E1\nG-1 X30 E1\nG1 X. E1\nG1 X/ E1\nG1 X: E1"))
         assertTrue(after("G1 X30.0.5 Y230\nG1 X36 E1") != null)
+        assertTrue(after("G1 X30 Y230\nG2 I4 E1") != null, "a full circle without a place"); assertTrue(after("G1 X30 Y230\nG3 J4 E1") != null)
+        assertNull(after("G1 X30 Y230\nG1 X30 E1\nG2 I0 J0 E1\nG1 I4 E1"), "nothing but filament")
+        // E is followed while it is relative, too: after M82 it goes on from there, up as much as down.
+        assertNull(after("G92 E0\nG1 X100 Y100\nG1 X120 E30\nM82\nG1 X30 Y230\nG1 X36 E20")); assertTrue(after("G92 E30\nG1 X100 Y100\nG1 E-20\nM82\nG1 X30 Y230\nG1 X36 E20") != null)
         val marked = "; CHANGE_LAYER\n; WIPE_TOWER_START\nG1 X20 Y230\nG1 X40 Y230 E1\n; WIPE_TOWER_END\n"
         assertNull(inside(marked)); assertTrue(inside(marked + "; FEATURE: Outer wall\nG1 X30 Y230\nG1 X36 Y230 E1\n") != null)
     }
