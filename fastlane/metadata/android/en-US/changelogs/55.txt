@@ -1,6 +1,6 @@
-Studio: pick from the filaments loaded on your printer, find more print settings, open big 3MF projects in the background. Negative parts, modifiers and support blockers are no longer printed as solid plastic.
+Studio: use the filaments loaded on your printer, more print settings, big 3MF projects open in the background. Negative parts, modifiers and support blockers no longer print as solid plastic. An object hidden inside the prime tower (smooth timelapse) is refused. The black row above the plate on older Android is fixed.
 
-Printing a stored file again checks it for collisions first. The check is faster and refuses fewer good plates.
+Files are checked for collisions before you print them again.
 
 Models: browse Cults3D and print its downloads, also from a ZIP.
 
