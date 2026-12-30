@@ -147,12 +147,12 @@ finished, so Studio checks the plate first, as Bambu Studio does, and refuses to
 Every sliced file is then checked again, without trusting the slicer; the preview names any problem and **Print**
 stays off: Pandy follows each move in the G-code and refuses the file if the nozzle, the toolhead, the gantry rod or a
 command the printer carries out on its own (a tool change, homing, a scan) would reach anything already printed. The
-same check runs for model prints from MakerWorld, Thingiverse and Printables sliced on the phone. Files that Pandy
+same check runs for model prints from MakerWorld, Thingiverse, Printables and Cults3D sliced on the phone. Files that Pandy
 Slicer slices on a server go from the server to the printer and do not have this check yet; the engine's own by-object
 check still applies there. Bambu Studio's own check leaves brims out; Pandy's does not, so a plate Bambu Studio
 accepts with brims nearly touching the toolhead's reach can be refused here.
 
-## MakerWorld, Thingiverse and Printables
+## MakerWorld, Thingiverse, Printables and Cults3D
 
 Models from the **Models** tab use the phone plugin by default on supported Android phones when it is installed.
 **Me › Settings › Slicer for model prints › Slicer plugin on this phone** is on by default; turn it off to use

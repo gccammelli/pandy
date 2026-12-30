@@ -89,7 +89,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
             val session = io.github.gccammelli.pandy.studio.ui.StudioSession
             // Reading and unpacking happen off the main thread; OutOfMemoryError included: the file comes from another app.
             runCatching { withContext(Dispatchers.IO) { readModel(uri).let { (name, bytes) -> Triple(name, bytes, session.isProject(name, bytes)) } } }
-                .onSuccess { (name, bytes, project) -> if (!session.open(name, bytes, project)) toast("Pandy opens STL and 3MF files.") }
+                .onSuccess { (name, bytes, project) -> if (!session.open(name, bytes, project, refused = ::toast)) toast("Pandy opens STL and 3MF files.") }
                 .onFailure { toast(sharedFailure(it)) }
         }
     }
@@ -110,6 +110,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
         val uri = result.data?.data
         if (done == null) return@registerForActivityResult
         if (result.resultCode != RESULT_OK || bytes == null || uri == null) {
+            done(kotlinx.coroutines.CancellationException("Not saved"))
             return@registerForActivityResult
         }
         Thread {
@@ -242,11 +243,17 @@ open class MainActivity : ComponentActivity(), PlatformUi {
             if (pendingFileDone != null) { done(IllegalStateException("Another download is being saved")); return }
             pendingFileBytes = bytes
             pendingFileDone = done
-            saveFilePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = mime
-                putExtra(Intent.EXTRA_TITLE, safe)
-            })
+            try {
+                saveFilePicker.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = mime
+                    putExtra(Intent.EXTRA_TITLE, safe)
+                })
+            } catch (e: android.content.ActivityNotFoundException) { // or no later file could be saved either
+                pendingFileBytes = null
+                pendingFileDone = null
+                done(e)
+            }
             return
         }
         Thread {

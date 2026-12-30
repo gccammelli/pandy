@@ -5,6 +5,7 @@ package io.github.gccammelli.pandy.studio.io
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.studio.ModelFile
+import io.github.gccammelli.pandy.studio.studio.PlateHelpers
 import io.github.gccammelli.pandy.studio.studio.projectPlates
 import kotlin.test.*
 import kotlin.time.Duration.Companion.seconds
@@ -209,6 +210,66 @@ class HelperPartsTest {
         assertFalse(of(PartKind.Modifier, PartKind.Seam).workInPrint); assertFalse(of(PartKind.Unknown).workInPrint)
         assertEquals("negative parts", of(PartKind.Negative).toString())
         assertEquals("negative parts, modifiers and support blockers", of(PartKind.SupportBlocker, PartKind.Modifier, PartKind.Negative).toString())
+    }
+
+    /** What the print sheet goes by, for the plate that is to be printed. */
+    @Test fun aPlateHasTheHelperPartsOfItsOwnObjects() {
+        fun plate(id: Int, vararg objects: Int) = """<plate><metadata key="plater_id" value="$id"/>""" +
+            objects.joinToString("") { """<model_instance><metadata key="object_id" value="$it"/><metadata key="instance_id" value="0"/></model_instance>""" } + "</plate>"
+        fun helpers(vararg files: Pair<String, String>, model: String = modelXml("", """<item objectid="1"/><item objectid="2"/>""")) = PlateHelpers.read(Zip.write((files.toList() + ("3D/3dmodel.model" to model)).map { it.first to it.second.encodeToByteArray() }))
+        val objects = """<object id="1"><part id="1" subtype="normal_part"/></object><object id="2"><part id="1" subtype="precise_seam_center"/><part id="2" subtype="negative_part"/></object>"""
+        fun project(plates: String) = helpers("Metadata/model_settings.config" to "<config>$objects$plates</config>")
+        val seam = HelperParts(setOf(PartKind.Seam, PartKind.Negative))
+        project(plate(1, 1) + plate(2, 2)).let { assertEquals(HelperParts.NONE, it.on(1)); assertEquals(seam, it.on(2)); assertEquals(seam, it.on(3)); assertEquals(seam, it.all) }
+        assertEquals(seam, project("").on(1)) // no plates: every object
+        // However a plate is written, and one that can't be read for sure could hold any object.
+        fun holds(plates: String) = project(plates + plate(2, 1)).on(1)
+        assertEquals(seam, holds(plate(1, 2).replace('"', '\'')))
+        assertEquals(seam, holds(plate(1, 2).replace("""key="object_id" value="2"""", """value="2" key="object_id"""")))
+        for (bad in listOf(plate(1).replace("</plate>", """<model_instance><metadata key="object_id" value=" 2"/></model_instance></plate>"""),
+            plate(1).replace("</plate>", "<model_instance/></plate>"), plate(1, 1).replace("""value="1"/><model""", """value=" 1"/><model"""), plate(1, 1) + plate(1, 2),
+            plate(1, 1).replace("value=\"1\"/><metadata key=\"instance", "value=\"4294967297\"/><metadata key=\"instance"),
+            plate(1, 1).replace("value=\"1\"/><metadata key=\"instance", "value=\"0000000000001\"/><metadata key=\"instance")))
+            assertEquals(seam, holds(bad), bad)
+        assertEquals(seam, project(plate(0, 1) + plate(1, 1) + plate(2, 2)).on(0))
+        project(plate(1, 1) + plate(2)).let { assertEquals(seam, it.on(1)); assertEquals(seam, it.on(2)) } // an object on no plate can stand on any
+        assertEquals("seam parts", seam.solidInPrint.toString()) // the negative parts would work
+        val prusa = helpers("Metadata/Slic3r_PE_model.config" to """<config><object id="1"><volume firstid="0" lastid="11"/><volume firstid="12" lastid="23"><metadata key="volume_type" value="NegativeVolume"/></volume></object></config>""").on(1)
+        assertEquals(HelperParts(setOf(PartKind.Negative), lostInPrint = setOf(PartKind.Negative)), prusa); assertEquals("negative parts", prusa.solidInPrint.toString())
+        assertEquals(HelperParts.NONE, helpers().on(1))
+        // Copies that Bambu Studio would take for solid, on the plate that has the object.
+        val copies = helpers("Metadata/model_settings.config" to "<config>${objects.replace("precise_seam_center", "modifier_part")}${plate(1, 1)}${plate(2, 2)}</config>", model = modelXml("", """<item objectid="2"/><item objectid="2"/>"""))
+        assertTrue(copies.on(1).workInPrint); assertEquals("negative parts and modifiers", copies.on(2).solidInPrint.toString())
+        // Only those that would print as solid are named.
+        val mixed = helpers(settings("""<part id="1" subtype="ParameterModifier"/><part id="2" subtype="support_blocker"/>"""), model = modelXml("", item)).on(1)
+        assertEquals("modifiers and support blockers", mixed.toString()); assertEquals("modifiers", mixed.solidInPrint.toString())
+        // Nothing of an object that isn't in the file is printed.
+        assertTrue(helpers(settings("""<part id="1" subtype="precise_seam_center"/>""")).on(1).workInPrint)
+        // Ids that the slicers read as 0: the types get lost, on whichever plate that is.
+        val modifier = settings(modifier + plate(1, 9)); val model = modelXml("", item)
+        assertTrue(helpers(modifier, model = model).on(1).workInPrint)
+        for ((from, to) in listOf("object id=\"9\"" to "object id=\" 9\"", "object id=\"9\"" to "object", "part id=\"2\"" to "part id=\" 2\"", "part id=\"2\"" to "part"))
+            assertEquals("modifiers", helpers(modifier.first to modifier.second.replace(from, to), model = model).on(1).solidInPrint.toString(), to)
+        assertEquals("modifiers", helpers(modifier, model = modelXml("", """<item objectid=" 9"/>""")).on(2).solidInPrint.toString())
+        // Files made to hide that the object is printed, and one that names another root model.
+        val seamed = settings("""<part id="1" subtype="precise_seam_center"/>""")
+        for (odd in listOf("$model<!--<build><item objectid=\"8\"/>-->", modelXml("", "<item objectid=\"&#57;\"/>"), modelXml("""<object id="10"><components><component objectid="9"/></components></object>""", """<item objectid="10"/>"""),
+            modelXml("""<object id="9"/>""", """<item objectid="10"/>"""), "<!DOCTYPE model [<!ENTITY nine \"9\">]>" + modelXml("", "<item objectid=\"&nine;\"/>"), modelXml("", "<item objectid=\"4294967305\"/>"), "\u0000<" + model.map { "\u0000$it" }.joinToString("")))
+            assertEquals("seam parts", helpers(seamed, model = odd).on(1).solidInPrint.toString(), odd)
+        fun rels(target: String) = "_rels/.rels" to """<Relationships><Relationship Target="/a.png" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/><Other Target="/3D/3dmodel.model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/3D/3dmodel.model" Type="3dmodel"/><Relationship Target="$target" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"""
+        assertFalse(helpers(seamed, rels("/3D/3dmodel.model"), model = model).on(1).workInPrint)
+        assertFalse(helpers(seamed, rels("/3d/3DModel.model"), model = model).on(1).workInPrint) // the slicers find that one
+        assertTrue(helpers(seamed, rels("/3D/3dmodel.model")).on(1).workInPrint)
+        assertFailsWith<IllegalArgumentException> { helpers(seamed, rels("/3D/other.model"), "3D/other.model" to model) }
+        for (other in listOf("3d/3DModel.model", "3D\\3dmodel.model")) assertContains(assertFailsWith<IllegalArgumentException>(other) { helpers(seamed, other to model) }.message!!, "which model")
+        assertContains(assertFailsWith<IllegalArgumentException> { helpers(seamed, "_rels/.rels" to "<Relationships>", model = model) }.message!!, "_rels/.rels can't be read")
+        // Without its usual name the root model is only known for sure when it is named.
+        fun elsewhere(model: String, vararg files: Pair<String, String>) = PlateHelpers.read(Zip.write((files.toList() + listOf(seamed, "3D/other.model" to model)).map { it.first to it.second.encodeToByteArray() })).on(1).workInPrint
+        val others = modelXml("", """<item objectid="1"/>""")
+        assertFalse(elsewhere(model)); assertFalse(elsewhere(others)); assertTrue(elsewhere(others, rels("/3D/other.model").let { (f, r) -> f to r.replace("/3D/3dmodel.model", "/3D/other.model") }))
+        // A mark for UTF-8 at the start changes nothing; and all kinds count when the ids of several objects aren't clear.
+        assertTrue(helpers(modifier, model = "\uFEFF$model").on(1).workInPrint)
+        assertEquals("negative parts and seam parts", helpers("Metadata/model_settings.config" to "<config>${objects.replace("object id=\"1\"", "object id=\"3\"").replace("normal_part", "negative_part")}</config>", model = modelXml("", """<item objectid=" 9"/>""")).on(1).solidInPrint.toString())
     }
 
     @Test fun aMeshLosesManyRangesOfTrianglesInAnyOrder() {

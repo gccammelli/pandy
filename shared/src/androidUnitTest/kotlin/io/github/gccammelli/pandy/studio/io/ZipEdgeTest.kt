@@ -106,6 +106,23 @@ class ZipEdgeTest {
         }
     }
 
+    @Test fun entriesBeyondTheEndRecordsCountAreFoundAndCounted() {
+        val five = Zip.write(List(5) { "$it.txt" to "$it".encodeToByteArray() })
+        val one = five.copyOf().also { it[it.size - 14] = 1; it[it.size - 12] = 1 }
+        assertEquals(List(5) { "$it.txt" }, Zip.open(one).names.toList()); assertEquals("4", Zip.open(one).read("4.txt")!!.decodeToString())
+        assertEquals(TOO_MANY, msg { Zip.open(one, maxEntries = 4) })
+        // Bytes after the file, and a signature between directory and end record, still don't matter.
+        assertEquals(5, Zip.open(five + ByteArray(100)).names.size)
+    }
+
+    @Test fun aFalseCountOfEntriesDoesntMakeThemTooMany() {
+        val two = Zip.write(listOf("a.txt" to "one".encodeToByteArray(), "b.txt" to "two".encodeToByteArray()))
+        for (count in listOf(0xffff, 6000)) {
+            val file = two.copyOf().also { for (at in listOf(8, 10)) { it[it.size - 22 + at] = count.toByte(); it[it.size - 22 + at + 1] = (count shr 8).toByte() } }
+            assertEquals(listOf("a.txt", "b.txt"), Zip.open(file, maxEntries = 5000).names.toList())
+        }
+    }
+
     /** Without a usable directory the entries are found one after the other; what is refused with one is refused then too. */
     @Test fun anArchiveWithoutADirectoryKeepsTheRules() {
         fun cut(file: ByteArray) = file.copyOf(file.size - 22)
@@ -121,6 +138,7 @@ class ZipEdgeTest {
         assertEquals(0, Zip.read(byteArrayOf(0x50, 0x4b, 0x03, 0x04)).size)
         assertEquals(setOf("folder/", "folder/a.txt"), Zip.names(cut(Zip.write(listOf("folder/" to ByteArray(0), "folder/a.txt" to byteArrayOf(1))))))
         val many = Zip.write((0..0xffff).map { "$it" to byteArrayOf(it.toByte()) })
+        for (file in listOf(many, cut(many))) assertEquals(TOO_MANY, msg { Zip.open(file, maxEntries = 5000) })
         for (file in listOf(many, cut(many))) { val open = Zip.open(file); assertEquals(0x10000, open.names.size); assertContentEquals(byteArrayOf(-1), open.read("65535")); assertEquals(null, open.read("65536")) }
     }
 
