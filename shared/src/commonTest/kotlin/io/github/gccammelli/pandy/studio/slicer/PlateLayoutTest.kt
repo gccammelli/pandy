@@ -105,6 +105,27 @@ class PlateLayoutTest {
         assertNull(inside(box("wipe_tower", 15, 220, 50, 246), box("a", 29, 223, 35, 229)), "an object the person named so is no tower")
     }
 
+    private operator fun Mesh.plus(o: Mesh) = Mesh(positions + o.positions, indices + IntArray(o.indices.size) { o.indices[it] + vertexCount })
+    private fun Mesh.at(x: Float, y: Float, z: Float = 0f) = transformed(Mat4.translation(x, y, z))
+
+    /** The engine lists one box round all pieces of an object, so its list alone can't show one inside the tower. */
+    @Test fun aPieceOfAnObjectInsideThePrimeTowerIsRefused() {
+        val cube = corner(Shapes.box(6f, 6f, 6f)); val tower = tower(15, 220, 50, 246); val far = cube.at(100f, 0f)
+        fun said(mesh: Mesh, x: Float = 25f, y: Float = 230f, place: Mat4 = Mat4.translation(x, y, 0f)) =
+            PlateLayout.insideTower(sliced(box("a", 25, 20, 131, 236), tower).values.single(), listOf(bar("b", 100f, 100f), SceneObject("a", mesh, place)))
+        assertEquals("An object stands where the prime tower prints: X 15 to 50 mm, Y 220 to 246 mm. Move it away from there and slice again.", said(cube + far))
+        assertTrue(said(far + cube) != null, "in any order"); assertTrue(said(far + cube.at(0f, 0f, 30f)) != null, "at any height")
+        assertTrue(said(cube + cube.at(0f, 200f), place = Mat4(floatArrayOf(0f, 1f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 231f, 230f, 0f, 1f))) != null, "turned on the plate")
+        for ((x, y) in listOf(12f to 230f, 47f to 230f, 25f to 217f, 25f to 243f)) assertNull(said(cube + far, x, y), "it only reaches in, at $x, $y")
+        assertNull(said(cube + far, x = 60f), "beside the tower")
+        // A leg inside the tower under a bridge that leaves it is one piece, also when every triangle has corners of its own.
+        val bridge = corner(Shapes.box(6f, 6f, 6f)).let { b -> Mesh(FloatArray(b.positions.size) { i -> if (i % 3 == 0 && b.positions[i] > 0f) 100f else b.positions[i] }, b.indices) }.at(0f, 0f, 6f)
+        fun Mesh.loose() = Mesh(FloatArray(indices.size * 3) { positions[indices[it / 3] * 3 + it % 3] }, IntArray(indices.size) { it })
+        assertNull(said(cube + bridge)); assertNull(said((cube + bridge).loose()))
+        assertTrue(said((cube + far).loose()) != null)
+        assertNull(PlateLayout.insideTower(sliced(box("a", 25, 20, 131, 236)).values.single(), listOf(SceneObject("a", cube, Mat4.translation(25f, 230f, 0f)))), "no tower")
+    }
+
     @Test fun aListThatDoesNotTellRefusesNothing() {
         assertNull(PlateLayout.insideTower(null))
         for (json in listOf("", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]}]}"""))

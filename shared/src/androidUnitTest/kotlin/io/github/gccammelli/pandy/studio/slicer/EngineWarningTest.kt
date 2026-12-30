@@ -142,6 +142,9 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
             .single { it.getValue("name").jsonPrimitive.content == "wipe_tower" }.getValue("bbox").jsonArray.map { it.jsonPrimitive.double.toFloat() }
         val done = sliced("pin" to pin, settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2; it.y = (front + back) / 2 }; scene.touch(); invalidate() }
         assertTrue(done.warnings.single().startsWith("\"pin\" stands where the prime tower prints"), "${done.warnings}")
+        // Two loose pieces, 100 mm apart: the engine lists one box round both.
+        val two = sliced("pins" to pin + pin.moved(100f, -100f, 0f), settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2 + 50; it.y = (front + back) / 2 - 50 }; scene.touch(); invalidate() }
+        assertTrue(two.warnings.single().startsWith("An object stands where the prime tower prints"), "${two.warnings}")
     }
 
     @Test fun layersWithNothingToPrintAreRefused() {
