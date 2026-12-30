@@ -99,6 +99,8 @@ class PlateLayoutTest {
         assertNull(inside(box("a", 50, 220, 70, 240), tower(15, 220, 50, 246)), "side by side")
         assertNull(inside(box("a", 213, 27, 249, 63), tower(6, 6, 234, 234)), "between the ribs of a tall tower")
         assertNull(inside(box("a", 10, 210, 60, 250), tower(15, 220, 50, 246)), "around the tower")
+        for (over in listOf(box("a", 14, 223, 35, 229), box("a", 29, 219, 35, 229), box("a", 29, 223, 51, 229), box("a", 29, 223, 35, 247)))
+            assertNull(inside(over, tower(15, 220, 50, 246)), "over one edge: $over")
         assertNull(inside(box("a", 29, 223, 35, 229)), "no tower")
         assertNull(inside(box("wipe_tower", 15, 220, 50, 246), box("a", 29, 223, 35, 229)), "an object the person named so is no tower")
     }
