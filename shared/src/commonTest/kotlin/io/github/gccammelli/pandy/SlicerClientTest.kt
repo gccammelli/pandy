@@ -140,6 +140,12 @@ class SlicerClientTest {
         val (hidden, went) = upload(listed(1))
         assertTrue("printer safety check. \"a\" stands where the prime tower prints" in hidden.exceptionOrNull()?.message.orEmpty(), "$hidden"); assertFalse(went)
         assertEquals(Result.success(emptyList<String>()) to true, upload(listed(2)))
+        // Of a project's plates, each is compared with its own list and tower: here plate 2 prints into its tower, plate 1 beside its own.
+        val project = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(1 to 100, 2 to 29).flatMap { (n, x) -> listOf(
+            "Metadata/plate_$n.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + "G28\nG90\nM83\n; CHANGE_LAYER\nG1 Z0.2\n; FEATURE: Prime tower\nG1 X18 Y${220 + n}\nG1 X48 E1\n; FEATURE: Outer wall\nG1 X$x\nG1 X${x + 6} E1\n").encodeToByteArray(),
+            "Metadata/plate_$n.json" to """{"bbox_objects":[{"id":1000,"name":"wipe_tower","bbox":[15,${219 + n},50,246]}]}""".encodeToByteArray()) })
+        assertTrue(checkSliced(project, 1))
+        assertTrue("prime tower prints: X 15 to 50 mm, Y 221 to 246 mm" in assertFailsWith<ApiException> { checkSliced(project, 2) }.message.orEmpty())
         // A list that can't be unpacked tells nothing: here its first block is of a kind that doesn't exist.
         val damaged = listed(1).also { f ->
             val name = "Metadata/plate_1.json"
