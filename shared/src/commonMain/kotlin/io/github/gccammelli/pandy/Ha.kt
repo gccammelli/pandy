@@ -80,6 +80,15 @@ interface HaBackend {
      * asked; Home Assistant has nothing to ask, as every new [stream] starts with its current states.
      */
     suspend fun freshStatus() {}
+    /**
+     * The G-code of [plate] in a print file, or null when it can't be had: the file has none, or is too large. Home Assistant
+     * hands out whole files only.
+     */
+    suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? {
+        if (f.size !in 1..MAX_WHOLE_FILE) return null
+        val file = bytes(f.url)
+        return plateGcode(file.size.toLong(), plate) { o, l -> file.copyOfRange(o.toInt(), o.toInt() + l) }
+    }
 }
 
 class HaHttp(url: String, private val token: String) : HaBackend {
@@ -196,6 +205,7 @@ internal class PreferPrimaryBackend(
     override suspend fun get(path: String) = read { get(path) }
     override suspend fun bytes(path: String) = read { bytes(path) }
     override suspend fun freshStatus() = read { freshStatus() }
+    override suspend fun plateGcode(f: CachedFile, plate: Int) = read { plateGcode(f, plate) }
     override suspend fun ws(commands: List<JsonObject>): List<JsonElement?> {
         // Reading the entity registry starts a new session (Repo then streams and acts with these IDs): the one place
         // the primary gets its next try. The switch happens only once the primary has answered, so commands sent while
@@ -391,6 +401,9 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
     }
 }
 
+/** The values of "sensor.print_status" during which there is a print. */
+internal val PRINTING = setOf("running", "printing", "pause", "prepare", "slicing")
+
 /** A printer with its live entity states. */
 class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
     val serial get() = info.serial
@@ -419,7 +432,7 @@ class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
         get("binary_sensor.hybrid_mode_blocks_control")?.on == true
     /** "printing", "idle", "finish", "failed", "pause", "prepare", "offline"… (the integration's print_status). */
     val status get() = state("sensor.print_status") ?: if (online) "idle" else "offline"
-    val printing get() = status in setOf("running", "printing", "pause", "prepare", "slicing")
+    val printing get() = status in PRINTING
     val paused get() = status == "pause"
     val progress get() = num("sensor.print_progress")?.toInt() ?: 0
     /** Minutes left. */

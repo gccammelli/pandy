@@ -190,7 +190,7 @@ fun Connect() {
         Gap(8.dp)
         ConnectModeButton("Pandy Only", "Control the printer directly over your LAN. Needs LAN Only and Developer Mode.", mode == ConnectMode.Direct) { mode = ConnectMode.Direct }
         ConnectModeButton("HA Only", "Use Home Assistant as the printer connection. Works remotely when Home Assistant is reachable.", mode == ConnectMode.HomeAssistant) { mode = ConnectMode.HomeAssistant }
-        ConnectModeButton("Pandy + HA", "Use direct control, plus Home Assistant history, cached files, timelapses and printing models from MakerWorld, Thingiverse and Printables.", mode == ConnectMode.DirectPlusHomeAssistant) { mode = ConnectMode.DirectPlusHomeAssistant }
+        ConnectModeButton("Pandy + HA", "Use direct control, plus Home Assistant history, cached files, timelapses and printing models from MakerWorld, Thingiverse, Printables and Cults3D.", mode == ConnectMode.DirectPlusHomeAssistant) { mode = ConnectMode.DirectPlusHomeAssistant }
         Gap(16.dp)
         when (mode) {
             ConnectMode.Direct -> {
@@ -390,11 +390,11 @@ fun HaForm(asPrinter: Boolean, done: () -> Unit = {}) {
     T("Needs the Bambu Lab integration in Home Assistant (from HACS) ›", 13.sp, C.Blue, lh = 18.sp, modifier = Modifier.clickable { p.openUrl(INTEGRATION_URL) })
 }
 
-/** Me › Settings › Home Assistant: add it to direct mode for history, files, timelapses and printing models from MakerWorld, Thingiverse and Printables. */
+/** Me › Settings › Home Assistant: add it to direct mode for history, files, timelapses and printing models from MakerWorld, Thingiverse, Printables and Cults3D. */
 @Composable
 fun AddHaScreen() = Page("Home Assistant", { Nav.back() }) {
     Column(Modifier.verticalScroll(rememberScrollState()).imePadding().padding(20.dp)) {
-        T("Pandy controls your printer directly. Home Assistant (with the Bambu Lab integration) adds what the printer can't give a phone on its own: print history and reprinting, cached files, timelapses, and slicing models from MakerWorld, Thingiverse and Printables.", 14.sp, C.Sub, lh = 20.sp)
+        T("Pandy controls your printer directly. Home Assistant (with the Bambu Lab integration) adds what the printer can't give a phone on its own: print history and reprinting, cached files, timelapses, and slicing models from MakerWorld, Thingiverse, Printables and Cults3D.", 14.sp, C.Sub, lh = 20.sp)
         Gap(20.dp)
         HaForm(asPrinter = false) { Nav.back() }
     }

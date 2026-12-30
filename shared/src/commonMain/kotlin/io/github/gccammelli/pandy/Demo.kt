@@ -368,6 +368,9 @@ class FakeHomeAssistant(val model: String = "X1C", val isDualNozzle: Boolean = f
         if (files[dir]?.remove(path.substringAfterLast('/')) == null) throw PrinterStorageException(550, "No such file")
     }
 
+    /** The demo's print files are only pictures; there is nothing in them to warn of. */
+    override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? = "G28\n".encodeToByteArray()
+
     override suspend fun bytes(path: String): ByteArray = when {
         "cover_image" in path -> Res.readBytes("files/demo_cover.png")
         "pick_image" in path -> Res.readBytes("files/demo_pick.png")

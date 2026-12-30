@@ -22,6 +22,7 @@ import io.github.gccammelli.pandy.PlatformUi
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.io.Stl
+import io.github.gccammelli.pandy.studio.io.helperProject
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.slicer.EngineChoice
 import io.github.gccammelli.pandy.studio.slicer.EngineInfo
@@ -510,6 +511,62 @@ class StudioScreensTest {
         text("It has 1 model on 1 plate. Replacing removes it: projects can't be saved yet.").assertExists()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Close sheet")).performClick()
         compose.runOnIdle { assertEquals(listOf("cube"), studio.scene.allObjects.map { it.name }); assertEquals(null, StudioSession.asking); assertEquals(StudioScreen.Home, n.current) }
+    }
+
+    /** Saves the sheet on the screen when PANDY_SHOTS names a folder (pictures for a pull request). */
+    private fun shot(name: String) {
+        val dir = System.getenv("PANDY_SHOTS") ?: return
+        compose.mainClock.advanceTimeBy(1000); compose.waitForIdle() // until it has slid in
+        // A sheet has a window of its own, which captureToImage doesn't see here.
+        val image = compose.runOnIdle {
+            val view = org.robolectric.shadows.ShadowDialog.getLatestDialog().window!!.decorView
+            android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }
+        }
+        java.io.File(dir, "$name.png").outputStream().use { image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun aProjectWithHelperPartsSaysWhatStudioCantUse() {
+        val n = StudioNav()
+        show { Home(studio, n); HelperPartsSheet() }
+        fun offer(name: String, vararg types: String) = compose.runOnIdle { StudioSession.offer(studio, n, listOf(Triple(name, helperProject(*types), 1))) }
+        fun waitForSheet() = compose.waitForMain { StudioSession.askingHelpers.isNotEmpty() }
+        val print = "Print the whole project"; val open = "Open without them"
+
+        offer("bracket.3mf", "modifier_part", "support_blocker"); waitForSheet()
+        text("Studio can't use all of this project").assertExists()
+        text("bracket.3mf has modifiers and support blockers. Studio can't use them yet. Print slices the project as it was made, with them.").assertExists()
+        text(print).assertExists(); shot("modifiers")
+        text(open).performClick()
+        compose.waitForMain { n.current == StudioScreen.Plate }
+        compose.runOnIdle { assertEquals(listOf("bracket"), studio.scene.allObjects.map { it.name }); studio.scene.replacePlates(listOf(io.github.gccammelli.pandy.studio.studio.ScenePlate("")), 0); n.back() }
+        text("Studio can't use all of this project").assertDoesNotExist()
+
+        // Negative parts: only Print, and closing the sheet leaves all as it was.
+        offer("holder.3mf", "negative_part"); waitForSheet()
+        text("holder.3mf has negative parts. Studio can't use them yet. Print slices the project as it was made, with them.").assertExists()
+        text("It can't be opened in Studio without them: negative parts cut into the model, and their holes would be filled.").assertExists()
+        text(open).assertDoesNotExist(); text(print).assertExists(); shot("negative")
+        // It waits while another file opens, whose Cancel it would cover.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        compose.runOnIdle { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { StudioSession.opening("cube.stl") { gate.await() } } }
+        text(print).assertDoesNotExist()
+        compose.runOnIdle { gate.complete(Unit) }
+        text(print).assertExists()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Close sheet")).performClick()
+        compose.runOnIdle { assertTrue(StudioSession.askingHelpers.isEmpty()); assertTrue(studio.scene.allObjects.isEmpty()) }
+
+        // Parts Bambu Studio would print as solid: Print isn't offered.
+        offer("vase.3mf", "precise_seam_center"); waitForSheet()
+        text(open).assertExists(); text(print).assertDoesNotExist(); shot("seam")
+        compose.runOnIdle { StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel) }
+        offer("vase.3mf", "something_new"); waitForSheet()
+        text(open).assertDoesNotExist(); text(print).assertDoesNotExist()
+        text("It can't be opened in Studio without them: the shape could change.").assertExists()
+        compose.runOnIdle { StudioSession.answerHelpers(StudioSession.HelperAnswer.Cancel) }
+
+        offer("holder.3mf", "negative_part"); waitForSheet()
+        text(print).performClick()
+        compose.runOnIdle { assertEquals("holder.3mf", io.github.gccammelli.pandy.ui.debugDownload.value?.name); io.github.gccammelli.pandy.ui.debugDownload.value = null }
     }
 
     @Test fun homeLetsYouChangePrinterWithAProjectOpen() {

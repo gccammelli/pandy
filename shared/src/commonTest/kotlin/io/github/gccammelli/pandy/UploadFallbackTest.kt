@@ -339,14 +339,14 @@ class UploadFallbackTest {
         val storage = FakeStorage(mutableSetOf("/"))
         HttpClient(MockEngine {
             respond(
-                byteArrayOf(1, 2, 3),
+                slicedFile(),
                 headers = headersOf("Content-Disposition" to listOf("attachment; filename=\"result.gcode.3mf\""))
             )
         }).use { http ->
             val client = SlicerClient("slicer.local", null, http = http, storageFactory = { storage })
             val (path, _) = client.sliceAndUpload(byteArrayOf(9), 1, "model.3mf", p2s("P2S-SLICER"))
             assertEquals("ftp:///result.gcode.3mf", path)
-            assertContentEquals(byteArrayOf(1, 2, 3), storage.files["/result.gcode.3mf"])
+            assertContentEquals(slicedFile(), storage.files["/result.gcode.3mf"])
         }
     }
 

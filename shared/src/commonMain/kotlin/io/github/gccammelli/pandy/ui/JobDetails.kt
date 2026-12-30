@@ -108,6 +108,13 @@ fun formatFinishTime(remainingMinutes: Double?): String? {
     return "$hh:$mm"
 }
 
+/** A past moment on the user's clock, as day and time (e.g. "29 Dec 13:41"). */
+fun formatPastTime(epochMs: Long): String {
+    val t = Instant.fromEpochMilliseconds(epochMs).toLocalDateTime(TimeZone.currentSystemDefault())
+    val month = t.month.name.take(3).lowercase().replaceFirstChar { it.uppercase() }
+    return "${t.day} $month ${t.hour.toString().padStart(2, '0')}:${t.minute.toString().padStart(2, '0')}"
+}
+
 private fun normalizeJobStem(raw: String): String =
     raw.trim()
         .substringAfterLast('/')
