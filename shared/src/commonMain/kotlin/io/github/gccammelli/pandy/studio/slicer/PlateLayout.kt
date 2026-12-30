@@ -43,21 +43,26 @@ object PlateLayout {
     }
 
     /**
-     * What is wrong when a sliced plate ([json]: its Metadata/plate_N.json, [gcode]: what it prints) prints something where
-     * the prime tower stands, or null. Both engines refuse an object that crosses the tower's outline, but not one that is
+     * What is wrong when a sliced plate ([json]: its Metadata/plate_N.json, [gcode]: what it prints, [settings]: the file's
+     * project_settings.config) prints something where the prime tower stands, or null. Both engines refuse an object that crosses the tower's outline, but not one that is
      * wholly within it: with several filaments the two print in the same place. Their list has one box for an object,
      * whatever its shape, so the printed lines decide ([TowerLines]). A plate with a tower that can't be checked, also for
-     * want of memory, is refused.
+     * want of memory, is refused, and so is one whose list can't be read or whose tower reaches past the plate's edge. The
+     * same verdicts as the slicer plugin's.
      */
-    fun insideTower(json: ByteArray?, gcode: CharSequence): String? {
-        val all = json?.let(::listed).orEmpty()
-        val tower = all.firstOrNull { it.isTower }?.edges ?: return null
+    fun insideTower(json: ByteArray?, gcode: CharSequence, settings: ByteArray? = null): String? {
+        if (json == null) return null // no list, nothing to compare
+        val tower = try { towerIn(json) } catch (_: Exception) {
+            return "Pandy couldn't check whether something prints in the prime tower's place: the plate's list of objects can't be read. Slice again."
+        } ?: return null
         val place = "X ${tower.minX.roundToInt()} to ${tower.maxX.roundToInt()} mm, Y ${tower.minY.roundToInt()} to ${tower.maxY.roundToInt()} mm"
+        // The tower's place is chosen before slicing: one that came out larger must not be printed off the plate.
+        if (settings?.let(::printableArea)?.let { tower.within(it) } == false) return "The prime tower reaches past the edge of the plate: $place. Use fewer filaments or a lower plate and slice again."
         val overlap = try { TowerLines(gcode, tower.minX, tower.minY, tower.maxX, tower.maxY).overlap() } catch (_: Throwable) {
             return "Pandy couldn't check whether something prints in the prime tower's place: $place. Keep that place free and slice again."
         }
         if (!overlap) return null
-        val name = all.firstOrNull { !it.isTower && it.edges.within(tower) }?.name.orEmpty()
+        val name = listed(json).firstOrNull { !it.isTower && it.edges.within(tower) }?.name.orEmpty()
         return "${if (name.isBlank()) "An object" else "\"$name\""} stands where the prime tower prints: $place. Move it away from there and slice again."
     }
 
@@ -66,6 +71,18 @@ object PlateLayout {
     private const val TOWER_ID = 1000
 
     private class Listed(val name: String, val id: Int, val edges: Edges) { val isTower get() = name == TOWER_NAME && id >= TOWER_ID }
+
+    /** The tower's box in a plate's list of objects, null when it lists none. Fails when the list can't be read. */
+    private fun towerIn(json: ByteArray): Edges? = Json.parseToJsonElement(json.decodeToString()).jsonObject.getValue("bbox_objects").jsonArray.map { it.jsonObject }
+        .firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == TOWER_NAME && (it["id"]?.jsonPrimitive?.intOrNull ?: 0) >= TOWER_ID }
+        ?.getValue("bbox")?.jsonArray?.map { it.jsonPrimitive.double }?.let { b -> require(b.size == 4); Edges(b[0], b[1], b[2], b[3]) }
+
+    /** The plate the file was sliced for, a hair wider, or null when its settings don't say. */
+    private fun printableArea(settings: ByteArray): Edges? = runCatching {
+        val corners = Json.parseToJsonElement(settings.decodeToString()).jsonObject.getValue("printable_area").jsonArray.map { c -> c.jsonPrimitive.content.split('x').map { it.toDouble() } }
+        Edges(corners.minOf { it[0] } - EDGE, corners.minOf { it[1] } - EDGE, corners.maxOf { it[0] } + EDGE, corners.maxOf { it[1] } + EDGE)
+    }.getOrNull()
+    private const val EDGE = 0.05
 
     private fun boxes(json: ByteArray): List<Pair<String, Edges>> = listed(json).map { it.name to it.edges }
 

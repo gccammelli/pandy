@@ -721,7 +721,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 val text = files["Metadata/plate_1.gcode"]?.decodeToString() ?: ""
                 val parsed = GcodeParser.parse(text)
                 moved = io.github.gccammelli.pandy.studio.slicer.PlateLayout.moved(placed, files, firstLayer)
-                Triple(parsed, Safety.problems(text) + listOfNotNull(io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(files["Metadata/plate_1.json"], text)) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
+                Triple(parsed, Safety.problems(text) + listOfNotNull(io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(files["Metadata/plate_1.json"], text, files["Metadata/project_settings.config"])) + (layers?.let { LayerPlanner.verify(parsed.layers.map { it.z.toDouble() }, it, raft) }.orEmpty()),
                     io.github.gccammelli.pandy.studio.slicer.slicedNozzleVolumeTypes(files))
             } } catch (e: Exception) {
                 ensureActive() // a cancelled slice must not touch the state: another one may be running

@@ -146,13 +146,16 @@ class SlicerClientTest {
             "Metadata/plate_$n.json" to """{"bbox_objects":[{"id":1000,"name":"wipe_tower","bbox":[15,${219 + n},50,246]}]}""".encodeToByteArray()) })
         assertTrue(checkSliced(project, 1))
         assertTrue("prime tower prints: X 15 to 50 mm, Y 221 to 246 mm" in assertFailsWith<ApiException> { checkSliced(project, 2) }.message.orEmpty())
-        // A list that can't be unpacked tells nothing: here its first block is of a kind that doesn't exist.
-        val damaged = listed(1).also { f ->
-            val name = "Metadata/plate_1.json"
+        // A list that can't be unpacked is refused: here its first block is of a kind that doesn't exist.
+        fun ByteArray.damaged(name: String) = copyOf().also { f ->
             val start = f.indices.first { it + name.length <= f.size && f.decodeToString(it, it + name.length) == name }
             f[start + name.length] = 7
         }
-        assertEquals(Result.success(emptyList<String>()) to true, upload(damaged))
+        assertTrue("list of objects can't be read" in upload(listed(1).damaged("Metadata/plate_1.json")).first.exceptionOrNull()?.message.orEmpty())
+        // The plate the file was sliced for ends before the tower does. Settings that can't be unpacked don't say.
+        val narrow = io.github.gccammelli.pandy.studio.io.Zip.write(io.github.gccammelli.pandy.studio.io.Zip.read(project).toList() + ("Metadata/project_settings.config" to """{"printable_area":["0x0","256x0","256x240","0x240"]}""".encodeToByteArray()))
+        assertTrue("past the edge of the plate" in assertFailsWith<ApiException> { checkSliced(narrow, 1) }.message.orEmpty())
+        assertTrue(checkSliced(narrow.damaged("Metadata/project_settings.config"), 1))
         // Too large to check: sent, and the person is asked before it prints. Only the directory says how large it is.
         val large = tooLarge(slicedFile())
         assertEquals(Result.success(listOf(SLICED_UNCHECKED)) to true, upload(large))

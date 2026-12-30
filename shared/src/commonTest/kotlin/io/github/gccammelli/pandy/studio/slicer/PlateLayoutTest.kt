@@ -151,11 +151,22 @@ class PlateLayoutTest {
         assertNull(PlateLayout.insideTower(sliced(box("a", 1, 2, 3, 4)).values.single(), broken), "without a tower nothing is read")
     }
 
-    @Test fun aListThatDoesNotTellRefusesNothing() {
+    @Test fun aListThatCannotBeReadIsRefusedAndOneWithoutATowerIsNot() {
         val gcode = layer(towerLines, "Outer wall" to "29 223 35 223")
-        for (json in listOf("", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]}]}"""))
+        for (json in listOf("", "not JSON", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[null]}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000,"bbox":[15,220]}]}"""))
+            assertEquals("Pandy couldn't check whether something prints in the prime tower's place: the plate's list of objects can't be read. Slice again.", PlateLayout.insideTower(json.encodeToByteArray(), gcode), json)
+        for (json in listOf("""{"bbox_objects":[]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]},{"id":1000}]}"""))
             assertNull(PlateLayout.insideTower(json.encodeToByteArray(), gcode), json)
-        assertTrue(inside(gcode, "null", """{"name":"a"}""", box("a", 29, 223, 35, 229), tower) != null, "one unreadable entry hides nothing")
+        assertTrue(inside(gcode, """{"name":"a"}""", box("a", 29, 223, 35, 229), tower) != null, "an odd object hides nothing")
+    }
+
+    @Test fun aTowerPastThePlatesEdgeIsRefused() {
+        fun said(area: String) = PlateLayout.insideTower(sliced(tower).values.single(), "M83\n" + layer(towerLines), area.encodeToByteArray())
+        fun plate(left: Int, front: Int, right: Int, back: Int) = """{"printable_area":["${left}x$front","${right}x$front","${right}x$back","${left}x$back"]}"""
+        assertNull(said(plate(0, 0, 256, 256))); assertNull(said(plate(15, 219, 51, 246)), "up to the edge")
+        for (small in listOf(plate(16, 0, 256, 256), plate(0, 220, 256, 256), plate(0, 0, 50, 256), plate(0, 0, 256, 245)))
+            assertEquals("The prime tower reaches past the edge of the plate: $here. Use fewer filaments or a lower plate and slice again.", said(small), small)
+        for (unknown in listOf("", "{}", """{"printable_area":[]}""", """{"printable_area":["0"]}""", """{"printable_area":["axb"]}""")) assertNull(said(unknown), unknown)
     }
 
     @Test fun anObjectAboveThePlateHasNoPlaceToCompare() =

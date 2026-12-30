@@ -39,15 +39,15 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
 internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
     var tooLarge = false
     val part: suspend (Long, Int) -> ByteArray = { offset, length -> file.copyOfRange(offset.toInt(), offset.toInt() + length) }
-    // A list that can't be unpacked tells nothing, like one that isn't there.
-    val objects = try { zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), part) } catch (_: Exception) { null }
     val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }, part)
     if (tooLarge) return false
     if (gcode == null) throw ApiException("The slicer returned a file without the selected sliced plate.")
+    // Without a list there is nothing to compare. One that can't be unpacked is left empty, and refused as one that can't be read.
+    fun entry(name: String): ByteArray? = try { io.github.gccammelli.pandy.studio.io.Zip.open(file).read(name) } catch (_: Exception) { byteArrayOf() }
     val problems = try {
         io.github.gccammelli.pandy.studio.slicer.Safety.problems(io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode))
     } catch (e: Exception) { throw e } catch (e: Throwable) { return false } // out of memory
-    (problems.firstOrNull() ?: io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects?.second, io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode)))?.let {
+    (problems.firstOrNull() ?: io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(entry("Metadata/plate_$plate.json"), io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode), entry("Metadata/project_settings.config")))?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
     return true
