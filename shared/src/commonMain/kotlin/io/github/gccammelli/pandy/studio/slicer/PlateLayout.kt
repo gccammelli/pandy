@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.slicer
 
 import io.github.gccammelli.pandy.studio.io.SceneObject
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.intOrNull
@@ -55,9 +56,13 @@ object PlateLayout {
         val tower = try { towerIn(json) } catch (_: Exception) {
             return "Pandy couldn't check whether something prints in the prime tower's place: the plate's list of objects can't be read. Slice again."
         } ?: return null
+        val chosen = settings?.let { s -> runCatching { Json.parseToJsonElement(s.decodeToString()).jsonObject }.getOrNull() }
+        // The tower is then printed below the layer it belongs to, and the nozzle goes down beside the print to do it.
+        if (runCatching { chosen?.get("wipe_tower_no_sparse_layers")?.jsonPrimitive?.content }.getOrNull() == "1")
+            return "Pandy can't check for collisions with \"No sparse layers\" on the prime tower. Turn it off and slice again."
         val place = "X ${tower.minX.roundToInt()} to ${tower.maxX.roundToInt()} mm, Y ${tower.minY.roundToInt()} to ${tower.maxY.roundToInt()} mm"
         // The tower's place is chosen before slicing: one that came out larger must not be printed off the plate.
-        if (settings?.let(::printableArea)?.let { tower.within(it) } == false) return "The prime tower reaches past the edge of the plate: $place. Use fewer filaments or a lower plate and slice again."
+        if (chosen?.let(::printableArea)?.let { tower.within(it) } == false) return "The prime tower reaches past the edge of the plate: $place. Use fewer filaments or a lower plate and slice again."
         val overlap = try { TowerLines(gcode, tower.minX, tower.minY, tower.maxX, tower.maxY).overlap() } catch (_: Throwable) {
             return "Pandy couldn't check whether something prints in the prime tower's place: $place. Keep that place free and slice again."
         }
@@ -78,8 +83,8 @@ object PlateLayout {
         ?.getValue("bbox")?.jsonArray?.map { it.jsonPrimitive.double }?.let { b -> require(b.size == 4); Edges(b[0], b[1], b[2], b[3]) }
 
     /** The plate the file was sliced for, a hair wider, or null when its settings don't say. */
-    private fun printableArea(settings: ByteArray): Edges? = runCatching {
-        val corners = Json.parseToJsonElement(settings.decodeToString()).jsonObject.getValue("printable_area").jsonArray.map { c -> c.jsonPrimitive.content.split('x').map { it.toDouble() } }
+    private fun printableArea(settings: JsonObject): Edges? = runCatching {
+        val corners = settings.getValue("printable_area").jsonArray.map { c -> c.jsonPrimitive.content.split('x').map { it.toDouble() } }
         Edges(corners.minOf { it[0] } - EDGE, corners.minOf { it[1] } - EDGE, corners.maxOf { it[0] } + EDGE, corners.maxOf { it[1] } + EDGE)
     }.getOrNull()
     private const val EDGE = 0.05
