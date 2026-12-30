@@ -70,8 +70,8 @@ slicer** again.
 * **Several filaments**: **+ Filament** adds another one, up to 16. Tap an object, then the numbered colour it should
   print with; tap a filament's chip to change or remove it. Changing a colour drops the slice, because the slicer works
   out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It
-  gets wider with more filaments and thinner layers and isn't shown on the plate; if an object stands in its way, or
-  it doesn't fit, the slice stops and says so.
+  gets wider with more filaments and thinner layers and isn't shown on the plate. If an object stands in its way, or it
+  doesn't fit, the plate can't be printed: the slice fails, or its preview says so instead of offering to print.
   * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto. With Auto, a filament
     goes to the nozzle its spool's AMS feeds, one without that goes with the first filament whose nozzle is known, and
     when none is known the slicer decides.
