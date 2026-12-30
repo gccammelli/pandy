@@ -1,5 +1,11 @@
 package io.github.gccammelli.pandy
 
+import kotlin.time.Clock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -54,6 +60,13 @@ object Repo {
     private val liveJob = MutableStateFlow<Job?>(null)
     /** Shows print alerts; null where the platform can't (iOS). */
     var notifier: Notifier? = null
+    private val alerts = PrintAlerts()
+    /** Counts additions to [pastAlerts], so that a screen showing the list redraws. */
+    private var alertsAdded by mutableIntStateOf(0)
+    /** Held while [alerts] takes a reading: a stream that was just replaced can still be busy with one. */
+    private val alerting = MutableStateFlow(false)
+    /** The published printers [alerts] has taken. */
+    private var taken: List<Printer>? = null
     /** Pandy is on screen: the user can see changes, so no alert is needed. */
     var visible = false
 
@@ -201,6 +214,23 @@ object Repo {
     /** The slicer plugin on the phone is used unless it was turned off (see [usesPhoneSlicer]). */
     val phoneSlicerPreferred get() = store.settings.getString("slicer_backend") != "server"
     fun preferPhoneSlicer(phone: Boolean) = store.settings.putString("slicer_backend", if (phone) null else "server")
+
+    /** Checks what the printer [serial] would print for [f]: see [checkWhatPrints]. */
+    suspend fun checkPrint(serial: String, f: CachedFile, plate: Int): PrintFileCheck {
+        val x = extras ?: return PrintFileCheck.Unknown
+        // While the printer doesn't answer directly, looking for its copy would only cost time.
+        val direct = directBackend?.takeIf { it !== x && it.config.serial == serial && (ha as? PreferPrimaryBackend)?.usingPrimary == true }
+        return checkWhatPrints(x, direct, f, plate)
+    }
+
+    /** Whether the person already chose to print [plate] of [f] on the printer [serial] in spite of [reasons]. Anything else asks again. */
+    fun acceptedPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons) in acceptedPrints()
+    fun acceptPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons).let {
+        store.settings.putString("accepted_prints", (acceptedPrints() - it + it).takeLast(50).joinToString("\n"))
+    }
+    private fun acceptedPrints() = store.settings.getString("accepted_prints").orEmpty().split('\n').filter { it.isNotEmpty() }
+    private fun printKey(serial: String, f: CachedFile, plate: Int, reasons: List<String>) =
+        "$serial/$plate/${f.size}/${f.modified}/${reasons.hashCode()}/${f.path}".replace('\n', ' ')
 
     fun setSlicer(url: String?, token: String?) {
         store.settings.putString("slicer_url", url?.trim()?.ifEmpty { null })
@@ -367,15 +397,13 @@ object Repo {
                 }) { ev ->
                     applyEntityEvent(states, ev)
                     val snapshot = states.toMap()
-                    val before = state.value.printers
+                    alert() // first what was published and not taken yet, so that no reading is passed over
                     // The Pandy name is read inside the update, so a rename racing this event can't be overwritten
                     // by the name read before it (a rename changes the state, so this update retries and rereads it).
-                    var now: List<Printer> = emptyList()
                     update {
-                        now = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }
-                        it.copy(printers = now, live = true, error = null)
+                        it.copy(printers = infos.map { i -> Printer(i.copy(customName = printerName(i.serial)), snapshot) }, live = true, error = null)
                     }
-                    alert(before, now)
+                    alert()
                     wait = 1_000L
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -394,10 +422,39 @@ object Repo {
         }
     }
 
-    private fun alert(before: List<Printer>?, now: List<Printer>) {
-        val n = notifier ?: return
-        if (visible || !notify || demo) return
-        for (p in now) printEvent(before?.firstOrNull { it.serial == p.serial }, p)?.let { n.showEvent(it) }
+    /**
+     * Tells what changed up to the published state. It follows what was published, not what a stream read, so a stream
+     * that was replaced, or is late, can't take readings out of order.
+     */
+    private fun alert() {
+        while (!alerting.compareAndSet(false, true)) Unit // held for moments, and hardly ever by two
+        try {
+            val now = state.value.printers
+            val before = taken
+            taken = now // null after a new connection: its first reading is the baseline
+            if (now != null && now !== before) tell(before, now)
+        } finally { alerting.value = false }
+    }
+
+    private fun tell(before: List<Printer>?, now: List<Printer>) {
+        for (p in now) {
+            // Followed also while nothing is shown: what was on the screen is not news afterwards.
+            val event = alerts.next(before?.firstOrNull { it.serial == p.serial }, p) ?: continue
+            if (demo || !notify) continue
+            remember(PastAlert(Clock.System.now().toEpochMilliseconds(), p.serial, event.title, event.text))
+            if (!visible) notifier?.showEvent(event)
+        }
+    }
+
+    /** Newest first; see [PAST_ALERTS]. */
+    val pastAlerts: List<PastAlert> get() {
+        alertsAdded // read, so that Compose watches it
+        return readSetting("past_alerts")?.let { runCatching { json.decodeFromString<List<PastAlert>>(it) }.getOrNull() }.orEmpty()
+    }
+
+    private fun remember(alert: PastAlert) {
+        writeSetting("past_alerts", json.encodeToString((listOf(alert) + pastAlerts).take(PAST_ALERTS)))
+        alertsAdded++
     }
 
     /** Dispatches a printer control action (pause, resume, stop) by serial, e.g. from a push notification action. */

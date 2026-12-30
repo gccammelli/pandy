@@ -66,7 +66,7 @@ class SequenceEdgeTest {
     @Test fun commandWords() {
         val at = column + "G1 Z21\nG1 X200 Y200\nG1 Z10\n" // far from the column, below its top
         // "T" alone and "Tx" are no tool changes; "M620.1 E" moves nothing; "G0" and "G00" are the same.
-        assertTrue(problems(at + "T\n").one().contains("T may move")) // unknown word
+        problems(at + "T\n").let { p -> assertEquals(2, p.size); assertTrue("not written as slicers write it" in p[0] && "T may move" in p[1]) } // unknown word
         assertTrue(problems(at + "M620.1 E F300\n").isEmpty())
         assertTrue(problems(at + "M620.1 Y100\n").one().contains("M620.1"))
         assertEquals(problems(column + "G1 Z25\nG0 X60 Y20 Z1\n"), problems(column + "G1 Z25\nG00 X60 Y20 Z1\n"))
@@ -250,9 +250,10 @@ class SequenceEdgeTest {
         // No trailing newline; bare letters; words that only look like line numbers or tool changes.
         assertEquals(emptyList(), problems(high + "G1 Z22"))
         for (g in listOf("G1 X", "G1 E", "G1 Z22 E")) assertTrue(problems(high + g + "\n").one().contains("\"$g\" is not written as slicers write it"), g)
-        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").one().contains("N may move"))
+        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nN\n").let { p -> p.size == 2 && "not written as slicers write it" in p[0] && "N may move" in p[1] })
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nNOPE\n").one().contains("NOPE may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nTX\n").one().contains("TX may move"))
+        assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nX10 Y20\n").one().contains("X10 may move"))
         assertTrue(problems(column + "G1 Z21\nG1 X200 Y200\nG1 Z10\nG00.5\n").one().contains("G0.5 may move"))
         // G92 naming Y alone, once printed; G19 arcs; an XZ arc before anything is printed above the nozzle.
         assertTrue(problems(high + "G92 Y0\n").one().contains("G92"))

@@ -1,6 +1,6 @@
-# Printing models from MakerWorld, Thingiverse and Printables
+# Printing models from MakerWorld, Thingiverse, Printables and Cults3D
 
-Pandy slices models from MakerWorld, Thingiverse and Printables before printing them. On Android, the preferred slicer
+Pandy slices models from MakerWorld, Thingiverse, Printables and Cults3D before printing them. On Android, the preferred slicer
 is the phone plugin: when installed, Pandy uses it for model prints. It supports 64-bit ARM phones with Android 8 or
 newer. If the plugin is not installed and a server is set up, Pandy uses **[Pandy Slicer](https://github.com/gccammelli/pandy-slicer)**:
 Bambu Studio's slicer in a container, as a Home Assistant add-on or on an x86-64 computer. Use the server on iOS, on
@@ -51,8 +51,8 @@ one. **Save** checks it answers. An address entered here is used instead of the 
 
 ## Print a model
 
-1. **Models** tab (tap it again, or press and hold it, to switch between MakerWorld, Thingiverse, Printables and Cults3D; Cults3D has no **Print**, see
-   [When Print doesn't show](#when-print-doesnt-show)): open a model and tap the magenta **Print** (where MakerWorld shows "Open in Bambu Handy"; on models
+1. **Models** tab (tap it again, or press and hold it, to switch between MakerWorld, Thingiverse, Printables and Cults3D; on Cults3D use its own Download, see
+   [Models from Cults3D](#models-from-cults3d)): open a model and tap the magenta **Print** (where MakerWorld shows "Open in Bambu Handy"; on models
    without it, Pandy's Print sits above "Download 3MF", which stays a plain download). Sign in to MakerWorld once.
 2. Pandy picks the profile made for your printer when the model has one, and shows its plates with their pictures,
    the filaments and which AMS slot each uses, and Handy's options (bed leveling, flow calibration, timelapse).
@@ -70,6 +70,13 @@ starts by itself. This needs the slicer plugin 0.1.10 or later, or Pandy Slicer 
 warnings on, so the print starts without them. It also starts without asking when the plugin couldn't read the slicer's log
 to its end and found no warning in the part it read.
 
+Pandy doesn't print a plate that has **seam parts** from OrcaSlicer, or **negative parts, modifiers, support blockers or
+support enforcers** from PrusaSlicer: Bambu Studio, which slices these prints, would print them as solid plastic. So it
+would for such parts of an object with several copies, in a file that neither Bambu Studio nor OrcaSlicer wrote. The sheet
+names them. If no plate of the project has negative parts, **Open in Pandy Studio** opens it without them; to keep them,
+slice the project on a computer with the program it was made in. The parts of Bambu Studio's and OrcaSlicer's own projects
+print as they should, seam parts aside.
+
 ### Advanced slicer settings
 
 On **Prepare to Print**, open **Advanced slicer settings** to change quality, walls and infill, support, adhesion, or
@@ -84,13 +91,33 @@ cannot check and require the advanced settings to be reset or the model edited i
 limited by the filament's maximum flow. Filament temperatures, custom G-code and the rest of Bambu Studio's full
 editor are not available here.
 
+### Models from Cults3D
+
+Cults3D's pages have no Pandy button. Use the site's own **Download** (you need a Cults3D account); when the file arrives,
+Pandy asks whether to **Print** or **Save** it. **Print** opens the same print sheet as for the other sites:
+
+- An STL or 3MF goes straight to it.
+- Pandy opens a ZIP by itself. With several models inside, you pick the one to print: one model per print.
+- RAR, 7z and password-protected files can only be saved: unpack them with another app. On Android you can then
+  open the model in the Studio tab; on iPhone, which has no Studio tab, use another slicer.
+- In a ZIP where only some files have a password, the others can still be printed.
+- If a model turns out to be damaged on the print sheet, **Save** there keeps the file you downloaded.
+- A download and a model in a ZIP can each be up to 64 MB, if the phone has enough memory for them.
+
+**Save** on Android keeps the file on the phone. On iPhone it opens the share sheet: choose there where the file goes, for example
+**Save to Files** or another slicer app. Closing the share sheet keeps nothing.
+
 ## When Print doesn't show
 
-On Cults3D there is no **Print**: Pandy saves the files you download there to the phone (you need a Cults3D
-account). If you got a ZIP, unpack it first. On Android, open the STL or 3MF in the Studio tab. Pandy has no Studio tab on
-iPhone: there the file is only saved, for use in another slicer.
+On Cults3D, Pandy asks **Print** or **Save** after you use the site's own Download (see above), if a printer is set up in Pandy.
+Without a printer, and for files that can't be models, there is no question: Android saves the
+download, and iPhone opens the share sheet for it.
 
 On Thingiverse and Printables, **Print** appears when a printer is set up in Pandy. On MakerWorld, the printer must
 take commands from Pandy: **LAN Only mode** and **Developer Mode** on (printer: Settings › Network, or WLAN on P1/A1).
 Otherwise Pandy shows "Watching only", leaves MakerWorld as it is, and its "Open in Bambu Handy" opens Handy. If the
 phone plugin is not installed and no server is set up, **Print** still opens a sheet with **Get the slicer**.
+
+If Thingiverse asks you to log in after **Print**, choose "Download as a guest". The print sheet opens if the download starts
+within ten minutes of pressing **Print**; after that the file is only saved.
+If you close that question instead and press the site's own **Download**, the file is only saved.

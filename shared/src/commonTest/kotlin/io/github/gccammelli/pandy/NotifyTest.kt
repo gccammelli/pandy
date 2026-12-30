@@ -4,6 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 
 class NotifyTest {
@@ -166,5 +168,126 @@ class NotifyTest {
         val att = Printer(PrinterInfo("p", "SN", "X1C", "X1C", null, withCamIds, emptyList(), emptyList()),
             states + ("s" to Entity("s", "pause", JsonObject(emptyMap()))) + ("h" to Entity("h", "on", hmsAttrs)))
         assertEquals("/api/image_proxy/cov?v=v1", printEvent(p("running"), att)!!.imagePath)
+    }
+
+    // ---------- What has been told is not told again ----------
+
+    private val exposure: (Int) -> String = { "HMS_0C00_0200_0002_000$it" }
+
+    /** Feeds readings to one [PrintAlerts] as the live stream does; returns the printer messages it announced. */
+    private fun told(vararg readings: Printer): List<String> {
+        val alerts = PrintAlerts()
+        var before: Printer? = null
+        return readings.mapNotNull { now -> alerts.next(before, now).also { before = now } }.filter { it.type == PrintEventType.ATTENTION }.map { it.text }
+    }
+
+    private fun running(hms: Int = 0, job: String? = "Benchy") = printer("running", hms, code = exposure, job = job)
+    private fun paused(hms: Int = 0) = printer("pause", hms, code = exposure)
+
+    @Test fun aMessageThatGoesAndComesBackIsToldOnce() {
+        assertEquals(listOf("Problem 1"), told(running(), running(1), running(), running(1), running(), running(1)))
+        // The connection dropped, or Home Assistant restarted: nothing is known for a while, then the same again.
+        for (gap in listOf("unavailable", "unknown", "offline")) {
+            assertEquals(listOf("Problem 1"), told(running(), running(1), printer(gap), running(1), printer(gap), running(), running(1)), gap)
+        }
+        assertEquals(listOf("Problem 1"), told(paused(), paused(1), paused(), paused(1), printer("unavailable"), paused(1)))
+    }
+
+    @Test fun theSameCodeWithOtherWordsIsTheSameMessage() {
+        val alerts = PrintAlerts()
+        fun p(text: String) = Printer(PrinterInfo("p", "SN", "X1C", "X1C", null, ids, emptyList(), emptyList()), mapOf(
+            "s" to Entity("s", "running", JsonObject(emptyMap())),
+            "h" to Entity("h", "on", json.parseToJsonElement("""{"Count":"1","1-Code":"HMS_0C00_0200_0002_0001","1-Error":"$text"}""") as JsonObject)))
+        assertEquals("From Home Assistant", alerts.next(running(), p("From Home Assistant"))!!.text)
+        assertNull(alerts.next(p("From Home Assistant"), p("Printer message 0C00-0200-0002-0001"))) // over to the direct connection
+        assertNull(alerts.next(p("Printer message 0C00-0200-0002-0001"), p("From Home Assistant")))
+    }
+
+    @Test fun aNewMessageIsStillTold() {
+        assertEquals(listOf("Problem 1", "Problem 2"), told(running(), running(1), running(), running(2)))
+    }
+
+    @Test fun whatIsThereAtTheFirstReadingIsNotAnnouncedLaterEither() {
+        assertEquals(emptyList(), told(running(1), running(), running(1)))
+    }
+
+    @Test fun aMessageThatPausesThePrintIsToldEvenIfSeenWhilePrinting() {
+        assertEquals(listOf("Problem 1", "Problem 1"), told(running(), running(1), running(), paused(1), paused(), paused(1)))
+    }
+
+    @Test fun afterTheUserResumesTheSameFaultIsNewsAgain() {
+        // A filament that runs out twice in one print.
+        assertEquals(listOf("Problem 1", "Problem 1"), told(running(), paused(1), running(), paused(1)))
+        // Still on the printer after resuming: quiet until it has gone.
+        assertEquals(listOf("Problem 1"), told(running(), paused(1), running(1), running(1)))
+        assertEquals(listOf("Problem 1", "Problem 1"), told(running(), paused(1), running(1), running(), running(1)))
+    }
+
+    @Test fun theSameMessageInALaterPrintIsTold() {
+        val twice = listOf("Problem 1", "Problem 1")
+        for (end in listOf("finish", "failed", "idle")) {
+            assertEquals(twice, told(running(), running(1), printer(end), running(), running(1)), end)
+            // The message stayed on the screen between the prints.
+            assertEquals(twice, told(running(), running(1), printer(end, 1, code = exposure), running(1), running(), running(1)), end)
+        }
+        // The end was missed: another job, or the same one started again.
+        assertEquals(twice, told(running(), running(1), running(job = "Lid"), running(1, job = "Lid")))
+        fun at(percent: Int, hms: Int = 0) = Printer(PrinterInfo("p", "SN", "X1C", "X1C", null, ids + ("sensor.print_progress" to "p"), emptyList(), emptyList()), mapOf(
+            "s" to Entity("s", "running", JsonObject(emptyMap())), "p" to Entity("p", "$percent", JsonObject(emptyMap())),
+            "h" to Entity("h", if (hms == 0) "off" else "on", if (hms == 0) JsonObject(emptyMap()) else json.parseToJsonElement("""{"Count":"1","1-Code":"${exposure(1)}","1-Error":"Problem 1"}""") as JsonObject)))
+        assertEquals(twice, told(at(2), at(3, 1), at(80), at(1), at(2, 1)))
+        assertEquals(listOf("Problem 1"), told(at(2), at(50, 1), at(49), at(50, 1))) // two sources can differ a little
+        assertEquals(listOf("Problem 1"), told(at(2), at(50, 1), at(0), at(50, 1))) // a zero is a reading that is missing
+    }
+
+    @Test fun aMessageWithoutACodeIsKnownByItsWords() {
+        fun without(hms: Int) = printer("running", hms, code = { "" })
+        assertEquals(listOf("Problem 1"), told(running(), without(1), running(), without(1)))
+    }
+
+    @Test fun aFaultThatHadGoneIsToldAgainFromTheFirstReadingOfWhatFollows() {
+        val twice = listOf("Problem 1", "Problem 1")
+        // A new print that shows it at once.
+        assertEquals(twice, told(running(), running(1), running(), printer("finish"), running(1)))
+        // On the reading where the print resumes, or after it had cleared during the pause.
+        assertEquals(twice, told(running(), running(1), running(), paused(), running(1)))
+        assertEquals(twice, told(running(), paused(1), paused(), running(1)))
+    }
+
+    @Test fun aPauseFurtherOnAfterALostConnectionIsToldAgain() {
+        fun at(percent: Int, status: String = "pause", hms: Boolean = true) = Printer(PrinterInfo("p", "SN", "X1C", "X1C", null, ids + ("sensor.print_progress" to "p"), emptyList(), emptyList()), mapOf(
+            "s" to Entity("s", status, JsonObject(emptyMap())), "p" to Entity("p", "$percent", JsonObject(emptyMap())),
+            "h" to Entity("h", if (hms) "on" else "off", if (!hms) JsonObject(emptyMap()) else json.parseToJsonElement("""{"Count":"1","1-Code":"${exposure(1)}","1-Error":"Problem 1"}""") as JsonObject)))
+        val twice = listOf("Problem 1", "Problem 1")
+        assertEquals(twice, told(at(29, "running", hms = false), at(30), printer("unavailable"), at(70)))
+        assertEquals(twice, told(at(29, "running", hms = false), at(30), at(70))) // the stream restarted without a reading in between
+        assertEquals(listOf("Problem 1"), told(at(29, "running", hms = false), at(30), printer("unavailable"), at(31))) // two sources can differ a little
+    }
+
+    @Test fun withNothingPrintingAFaultIsToldAgainAfterAWhile() {
+        var time = 0L
+        val alerts = PrintAlerts { time }
+        var before: Printer? = null
+        fun read(minute: Int, hms: Int): PrintEvent? {
+            time = minute * 60_000L
+            val now = printer("idle", hms, code = exposure)
+            return alerts.next(before, now).also { before = now }
+        }
+        read(0, 0)
+        assertEquals("Problem 1", read(1, 1)!!.text)
+        read(2, 0)
+        assertNull(read(3, 1)) // blinked
+        assertNull(read(60, 1)) // it has been there all along
+        read(61, 0)
+        assertEquals("Problem 1", read(72, 1)!!.text)
+    }
+
+    @Test fun aPastTimeIsShownAsDayAndClock() {
+        assertTrue(Regex("""\d{1,2} Dec \d\d:\d\d""").matches(io.github.gccammelli.pandy.ui.formatPastTime(1_797_854_400_000)))
+    }
+
+    @Test fun oldNotificationsSurviveSaving() {
+        val alert = PastAlert(1L, "SN", "X1C needs attention", "Problem 1")
+        assertEquals(listOf(alert), json.decodeFromString<List<PastAlert>>(json.encodeToString(listOf(alert))))
     }
 }

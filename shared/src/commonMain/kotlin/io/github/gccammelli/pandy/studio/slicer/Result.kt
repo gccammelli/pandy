@@ -32,25 +32,39 @@ object Safety {
     const val MAX_BED = 120
     const val MAX_CHAMBER = 65
     private val command = Regex("^([A-Za-z][0-9]+)\\b")
-    private val temperature = Regex("\\bS(-?[0-9]+(?:\\.[0-9]+)?)", RegexOption.IGNORE_CASE)
+    /** A command as the move check reads it, without its line number and leading zeros, and its words. */
+    private val heating = Regex("^(?:[Nn][0-9]+\\s*)?[Mm]0*([0-9]+)(?:\\.0*([0-9]+))?([^*]*)")
+    private val space = Regex("\\s+")
+    /** A letter with a plain number or none, as slicers write them. */
+    private val word = Regex("[A-Za-z](?:[+-]?[0-9]+(?:\\.[0-9]*)?)?")
 
-    fun problems(gcode: String): List<String> {
-        val out = mutableListOf<String>()
-        val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
-        val head = gcode.substring(0, firstLayer)
-        val commands = head.lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toList()
-        val homes = "G28" in commands
-        val levels = "G29" in commands || "M1002" in commands
-        if (!homes || !levels) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
+    /** [ownSlice]: a plate sliced here has the printer maker's start sequence. A file from elsewhere may have a start code of its own. */
+    fun problems(gcode: CharSequence, ownSlice: Boolean = true): List<String> {
+        val out = LinkedHashSet<String>() // a file may say the same thing a million times
+        if (ownSlice) {
+            val firstLayer = gcode.indexOf("; CHANGE_LAYER").let { if (it < 0) gcode.length else it }
+            val commands = gcode.substring(0, firstLayer).lineSequence().mapNotNull { command.find(it.substringBefore(';').trim())?.groupValues?.get(1)?.uppercase() }.toSet()
+            val homes = "G28" in commands
+            val levels = "G29" in commands || "M1002" in commands
+            if (!homes || !levels) out += "The sliced file lacks the printer's start sequence (homing, bed levelling, purge line)."
+        }
         for (line in gcode.lineSequence()) {
-            val code = line.substringBefore(';').trim()
-            val cmd = command.find(code)?.groupValues?.get(1)?.uppercase() ?: continue
-            val limit = when (cmd) { "M104", "M109" -> MAX_NOZZLE; "M140", "M190" -> MAX_BED; "M141", "M191" -> MAX_CHAMBER; else -> continue }
-            val s = temperature.find(code)?.groupValues?.get(1)?.toDoubleOrNull() ?: continue
-            if (s > limit) out += "The sliced file sets $cmd S$s, beyond the printer's limit of $limit °C."
+            // Only these set a temperature. Patterns are slow on a phone, and a file has a million lines.
+            val first = line.indexOfFirst { !it.isWhitespace() }
+            if (first < 0 || line[first] !in "MmNn" || line[first] in "Mm" && line.getOrNull(first + 1)?.let { it !in "016" } != false) continue
+            val (number, part, rest) = heating.find(line.substringBefore(';').trim())?.destructured ?: continue
+            val cmd = if (part.isEmpty()) "M$number" else "M$number.$part"
+            val limit = when (number) { "104", "109" -> MAX_NOZZLE; "140", "190" -> MAX_BED; "141", "191" -> MAX_CHAMBER; "620" -> if (part == "1" || part == "10") MAX_NOZZLE else continue; else -> continue }
+            // M620.1 and M620.10 flush at T. R is the S that also waits for cooling.
+            val letters = if (number == "620") "T" else "SR"
+            // "M104S400", "T0S400", "S 400" or "S4e2": who knows what a printer reads. Without such a word, or with a bare one, it sets none.
+            val words = rest.split(space).filter { it.isNotEmpty() }
+            if (rest.isNotEmpty() && !rest[0].isWhitespace() || words.any { !word.matches(it) }) { out += "The sliced file sets $cmd to a temperature Pandy can't read."; continue }
+            // Of several a printer may take any.
+            for (w in words) { val v = w.drop(1).toDoubleOrNull() ?: continue; if (w[0].uppercaseChar() in letters && v > limit) out += "The sliced file sets $cmd ${w[0].uppercaseChar()}$v, beyond the printer's limit of $limit °C." }
         }
         out += SequenceGcode.problems(gcode)
-        return out.distinct()
+        return out.toList()
     }
 }
 

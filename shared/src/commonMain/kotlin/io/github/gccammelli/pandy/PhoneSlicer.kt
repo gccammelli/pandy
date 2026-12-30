@@ -38,14 +38,27 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
         mapOf("id" to id.toString(), "type" to type, "color" to color)
     } ?: throw ApiException("The slicer plugin returned no filament information.")
     if (filaments.isEmpty() || filaments.map { it["id"] }.distinct().size != filaments.size) throw ApiException("The slicer plugin returned invalid filament information.")
-    val gcode = zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_${plate}\\.gcode")), 100_000_000) { offset, length ->
-        file.copyOfRange(offset.toInt(), offset.toInt() + length)
-    }?.second
-    if (gcode == null || gcode.isEmpty()) throw ApiException("The slicer plugin returned a file without the selected sliced plate.")
-    io.github.gccammelli.pandy.studio.slicer.Safety.problems(gcode.decodeToString()).firstOrNull()?.let {
+    if (!checkSliced(file, plate)) throw ApiException("The sliced plate is too large for Pandy to check.")
+    return Triple(file, SlicedPlate(plate, 0, 0.0, filaments), slicerWarnings(o))
+}
+
+/** Refuses a file just sliced whose [plate] isn't in it or could harm the printer. False when the plate is too large to check. */
+internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
+    var tooLarge = false
+    val part: suspend (Long, Int) -> ByteArray = { offset, length -> file.copyOfRange(offset.toInt(), offset.toInt() + length) }
+    // A list that can't be unpacked tells nothing, like one that isn't there.
+    val objects = try { zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), part) } catch (_: Exception) { null }
+    io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects?.second)?.let { throw ApiException("The sliced file failed its printer safety check. $it") }
+    val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }, part)
+    if (tooLarge) return false
+    if (gcode == null) throw ApiException("The slicer returned a file without the selected sliced plate.")
+    val problems = try {
+        io.github.gccammelli.pandy.studio.slicer.Safety.problems(io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode))
+    } catch (e: Exception) { throw e } catch (e: Throwable) { return false } // out of memory
+    problems.firstOrNull()?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
-    return Triple(file, SlicedPlate(plate, 0, 0.0, filaments), slicerWarnings(o))
+    return true
 }
 
 private fun phoneObject(text: String): JsonObject = runCatching { require(text.length <= 128_000); json.parseToJsonElement(text) as JsonObject }

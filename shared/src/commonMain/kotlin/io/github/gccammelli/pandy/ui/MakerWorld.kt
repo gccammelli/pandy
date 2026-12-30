@@ -109,6 +109,8 @@ import io.github.gccammelli.pandy.slicedAs
 import io.github.gccammelli.pandy.slotForTrayId
 import io.github.gccammelli.pandy.spoolProfiles
 import io.github.gccammelli.pandy.trayId
+import io.github.gccammelli.pandy.studio.io.HelperParts
+import io.github.gccammelli.pandy.studio.studio.PlateHelpers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -125,6 +127,9 @@ import kotlin.math.sin
 /** Fetches a model file; a variable only so tests can supply or fail the download without a network. */
 internal var downloadModel: suspend (String, String?) -> ByteArray = ::download
 
+/** Wraps an STL for the slicer; a variable only so tests can fail it. */
+internal var wrapStl: (ByteArray) -> ByteArray = { io.github.gccammelli.pandy.stlTo3mf(it) }
+
 /** Reads a model's 3D preview meshes; a variable only so tests can slow or fail it. */
 internal var loadPreviewMeshes: suspend (ByteArray) -> Map<Int, io.github.gccammelli.pandy.PreviewMesh> = { readPreviewMeshes(it) }
 
@@ -139,31 +144,48 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     val web = remember { WebState() }
     var printDownload by debugDownload
     var fileDownload by remember { mutableStateOf<WebDownload?>(null) }
+    var saving by remember { mutableStateOf<WebDownload?>(null) } // the print sheet's, given to the phone, which hasn't said yet that it is saved
+    var choice by remember { mutableStateOf<WebDownload?>(null) } // print or save?
     var sheetBack by remember { mutableStateOf<(() -> Unit)?>(null) }
     val platform = LocalPlatform.current
     val st by Repo.state.collectAsState()
     // Thingiverse and Printables always get Pandy's Print beside their downloads; the print sheet says what is still missing.
-    web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, st.printer()?.let { if (it.model != "H3C" && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None)
+    val printer = st.printer()?.let { if (it.model != "H3C" && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None
+    web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, printer)
     web.overlayBack = if (printDownload != null) (sheetBack ?: { printDownload = null }) else null
     Box(modifier) {
         WebPage(site.home, Modifier.fillMaxSize(), onDownload = { d ->
             if (d.printSheet) {
-                if (printDownload == null) printDownload = d else platform.toast("Finish or close the current print first")
-            } else {
-                if (fileDownload == null) fileDownload = d else platform.toast("A download is already in progress")
-            }
+                if (!openPrintSheet(d)) platform.toast(PRINT_SHEET_BUSY)
+            } else if (fileDownload != null || choice != null) platform.toast("A download is already in progress")
+            else if (io.github.gccammelli.pandy.asksToPrint(site, d.url, d.name, printer)) {
+                // An open print sheet keeps its model: this one would replace it, even while it is being sliced.
+                if (printDownload == null) choice = d else platform.toast(PRINT_SHEET_BUSY)
+            } else fileDownload = d
         }, state = web, printer = st.printer()?.model?.let(::makerWorldName), site = site)
-        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }) { sheetBack = it } }
+        printDownload?.let { d -> PrintModelSheet(d, { printDownload = null }, save = { if (fileDownload == null && saving !== it) fileDownload = it },
+            saving = fileDownload != null || saving != null && saving === d.original?.file) { sheetBack = it } }
     }
+    choice?.let { d -> DownloadChoice(d, { choice = null }, save = { choice = null; fileDownload = it }, print = {
+        // Closed in the moment the model got ready: nothing opens any more.
+        choice !== d || openPrintSheet(it).also { taken -> if (taken) choice = null else platform.toast(PRINT_SHEET_BUSY) }
+    }) }
     fileDownload?.let { d ->
         LaunchedEffect(d) {
             try {
                 val bytes = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
-                platform.saveFile(d.name, downloadMime(d.name), bytes) { e -> platform.toast(e?.message ?: "Saved ${d.name}") }
+                if (printDownload?.original?.file === d) saving = d
+                platform.saveFile(d.name, downloadMime(d.name), bytes) { e ->
+                    if (saving === d) saving = null
+                    // Asked for on the print sheet: that stays until the file is saved, to try again after a failure or a cancel.
+                    if (e == null && printDownload?.original?.file === d) printDownload = null
+                    if (e !is CancellationException) platform.toast(e?.message ?: "Saved ${d.name}")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                platform.toast(e.message ?: "Couldn't download ${d.name}")
+                if (saving === d) saving = null
+                platform.toast(if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) io.github.gccammelli.pandy.OUT_OF_MEMORY else e.message ?: "Couldn't download ${d.name}")
             } finally {
                 if (fileDownload === d) fileDownload = null
             }
@@ -190,6 +212,18 @@ private fun downloadMime(name: String) = when (name.substringBefore('?').substri
 /** The file handed to the print sheet (also set by debug builds' launcher, for testing without a MakerWorld sign-in). */
 val debugDownload = mutableStateOf<WebDownload?>(null)
 
+const val PRINT_SHEET_BUSY = "Finish or close the current print first"
+
+/**
+ * Opens the print sheet with [d]. False while one is open, which keeps its model: it may be slicing or starting that one, and would
+ * go on with it while showing the other.
+ */
+fun openPrintSheet(d: WebDownload): Boolean {
+    if (debugDownload.value != null) return false
+    debugDownload.value = d
+    return true
+}
+
 /** Steps of printing a model, shown on the sheet's button. */
 private enum class Step(val label: String) { Download("Downloading…"), Ready("Print"), Slicing("Slicing…"), Review("Waiting for you…"), Starting("Starting…") }
 
@@ -205,7 +239,7 @@ private enum class PreviewScheme { Model, Printer }
  */
 @Composable
 fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.gccammelli.pandy.SlicerClient? = Repo.slicer,
-                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, registerBack: (((() -> Unit)?) -> Unit) = {}) {
+                    storage: (LanConfig) -> io.github.gccammelli.pandy.PrinterStorage = ::printerStorage, save: ((WebDownload) -> Unit)? = null, saving: Boolean = false, registerBack: (((() -> Unit)?) -> Unit) = {}) {
     val st by Repo.state.collectAsState()
     val p = st.printer() ?: return close()
     val err = errorToast()
@@ -218,6 +252,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     var data by remember { mutableStateOf<ByteArray?>(null) }
     var stlSource by remember { mutableStateOf<ByteArray?>(null) } // an STL's own bytes: its 3D preview is built from them, not from the wrapped 3MF
     var project by remember { mutableStateOf<Project?>(null) }
+    var helpers by remember { mutableStateOf<PlateHelpers?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     var printFailure by remember { mutableStateOf<String?>(null) } // why the last Print failed, kept on screen: a toast cuts long reasons short
     var reading by remember { mutableStateOf(false) }
@@ -272,6 +307,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         stlSource = null
         studioModel = null
         project = null
+        helpers = null
         step = Step.Download
         view = PrepareView.Profile
         manualMapping = emptyMap()
@@ -279,29 +315,39 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         slicerSettings = emptyMap()
         slicerSettingInfo = emptyList()
         buildPlate = printerBed ?: "Textured PEI Plate"
-        runCatching {
+        suspend fun prepare() {
             val downloaded = d.bytes ?: withContext(Dispatchers.Default) { downloadModel(d.url!!, d.cookies) }
             // Thingiverse and Printables mostly offer STL: wrapped into a plain 3MF, sliced with the printer's own settings.
             val isStl = io.github.gccammelli.pandy.looksLikeStl(downloaded)
-            val bytes = if (isStl) withContext(Dispatchers.Default) { io.github.gccammelli.pandy.stlTo3mf(downloaded) } else downloaded
+            val bytes = if (isStl) withContext(Dispatchers.Default) { wrapStl(downloaded) } else downloaded
             stlSource = downloaded.takeIf { isStl }
             data = bytes
             if (platform.studio != null) studioModel = if (isStl) downloaded else bytes
             reading = true
-            val loaded = try {
+            val (loaded, parts) = try {
                 // shortcut: timeout checks happen between zip entries; revisit if a scanner proves slow
-                withContext(Dispatchers.Default) { withTimeout(60_000) { readProject(bytes, preview = false) } }
+                withContext(Dispatchers.Default) { withTimeout(60_000) { readProject(bytes, preview = false) to PlateHelpers.read(bytes) { ensureActive() } } }
             } catch (e: TimeoutCancellationException) {
                 throw ApiException("Reading the model took too long. Try another model or file.")
             }
             manualMapping = Repo.filamentPreset(p.serial)
             presets = false
+            helpers = parts
             project = loaded.also {
                 plate = it.plates.first().index
                 buildPlate = buildPlateLabel(it.plates.first().bedType) ?: printerBed ?: "Textured PEI Plate"
             }
             step = Step.Ready
-        }.onFailure { failed = it.message ?: it.toString() }
+        }
+        runCatching {
+            try { prepare() } catch (e: Throwable) {
+                // Short of memory: once more without the ZIP the model came from, which is only kept for Save.
+                if (!io.github.gccammelli.pandy.studio.io.isOutOfMemory(e) || d.original?.release(d.bytes) != true) throw e
+                data = null; stlSource = null; studioModel = null
+                prepare()
+            }
+            d.original?.release(d.bytes)
+        }.onFailure { ensureActive(); failed = if (io.github.gccammelli.pandy.studio.io.isOutOfMemory(it)) io.github.gccammelli.pandy.OUT_OF_MEMORY else it.message ?: it.toString() }
     }
 
     // The 3D meshes are slow to read on big models, so they load only once the preview is opened.
@@ -312,8 +358,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             withContext(Dispatchers.Default) { withTimeout(120_000) { stlSource?.let { mapOf(1 to io.github.gccammelli.pandy.stlPreviewMesh(it)) } ?: loadPreviewMeshes(bytes) } }
         } catch (e: CancellationException) {
             if (e is TimeoutCancellationException) emptyMap() else throw e // leaving the preview must not publish a half result
-        } catch (e: Exception) {
-            emptyMap()
+        } catch (e: Throwable) {
+            if (e !is Exception && !io.github.gccammelli.pandy.studio.io.isOutOfMemory(e)) throw e
+            emptyMap() // no preview, also when the model is too big for one: it can still be printed
         }
         previewLoaded = true
         if (data === bytes) project = project?.copy(meshes = meshes, mesh = meshes[plate] ?: meshes.values.firstOrNull())
@@ -352,6 +399,10 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         requireReady(Repo.state.value.printer())
     }
 
+    // Whether this phone or Pandy Slicer slices it, that is Bambu Studio.
+    val solidParts = remember(helpers, plate) { helpers?.on(plate)?.takeIf { !it.workInPrint } }
+    val partsBlock = solidParts?.let { solidPartsBlock(it, inStudio = helpers?.all.takeIf { studioModel != null }) }
+
     /**
      * [accepted]: the spools of another material the user agreed to print from; [replaced]: those the plate is sliced for instead.
      * [onSheet]: the tray shown for each of the project's filaments.
@@ -359,6 +410,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     fun beginPrint(accepted: List<MaterialMismatch>, onSheet: List<Int>, replaced: List<MaterialMismatch> = emptyList()) {
         if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
         if (p.model == "H3C") return err(H3C_PRINT_BLOCK)
+        partsBlock?.let { return err(it) }
         val bytes = data ?: return
         val projectNow = project ?: return err("The model is still loading")
         val to = lan ?: return err("Enter the printer's access code")
@@ -466,6 +518,11 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     if (failed != null) {
         PreparePage("Prepare to Print", close) {
             T(failed!!, 14.sp, C.Red, lh = 20.sp)
+            val original = d.original?.file
+            if (original != null && save != null) {
+                Gap(20.dp)
+                AccentButton(if (saving) (if (original.bytes == null) "Downloading…" else "Saving…") else if (original.bytes === d.bytes) "Save" else "Save the whole file", enabled = !saving) { save(original) }
+            }
         }
         return
     }
@@ -539,14 +596,14 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             slicerSettingsCount = slicerSettings.size, openSlicerSettings = { view = PrepareView.SlicerSettings },
             print = {
                 confirmPrint = true
-            }, step = step, needsAccessCode = p.model != "H3C" && !Repo.demo && savedLan == null, canPrint = Repo.demo || (p.model != "H3C" && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null)), code = code,
+            }, step = step, needsAccessCode = p.model != "H3C" && !Repo.demo && savedLan == null, canPrint = partsBlock == null && (Repo.demo || (p.model != "H3C" && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null))), code = code,
             setCode = { code = it }, modelNotice = shortModel(pr.printerModel)?.takeIf { it != p.model }?.let { "Prepared for ${p.model}; the designer's ${it} profile will be converted by Pandy Slicer." },
-            mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { p.model == "H3C" }, help = { help = it }, printFailure = printFailure,
+            partsBlock = partsBlock, mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { p.model == "H3C" }, help = { help = it }, printFailure = printFailure,
             // Studio's tab offers the plugin while it is missing.
             getSlicer = if (p.model != "H3C" && phone && !phoneAvailable && platform.studio != null) ({ close(); Nav.stack.clear(); Nav.tab = io.github.gccammelli.pandy.studio.ui.STUDIO_TAB }) else null,
             openInStudio = studioModel?.let { model -> { close(); io.github.gccammelli.pandy.studio.ui.StudioSession.open(name + if (stlSource != null) ".stl" else ".3mf", model, project = false, plate = plate); Unit } },
         )
-        PrepareView.Preview -> PreviewView(p, pr, plate, auto, manualMapping, presets, plainColor = pickedSpool?.second?.color, back = { view = PrepareView.Prepare })
+        PrepareView.Preview -> PreviewView(p, pr, plate, auto, manualMapping, presets, plainColor = pickedSpool?.second?.color, loading = !previewLoaded, back = { view = PrepareView.Prepare })
         PrepareView.SlicerSettings -> AdvancedSlicerSettingsForBackend(slicer.takeUnless { phone }, slicerSettings, back = { view = PrepareView.Prepare }, phoneSettings = if (phone) ({ io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")) }) else null) { values, info ->
             slicerSettings = values; slicerSettingInfo = info; view = PrepareView.Prepare
         }
@@ -611,6 +668,12 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
     }
 }
 
+/** Why a plate with [parts], some of which Bambu Studio would print as solid plastic, isn't printed; [inStudio]: those of all the file's plates, which Studio opens together, if there is a Studio. */
+internal fun solidPartsBlock(parts: HelperParts, inStudio: HelperParts?): String =
+    "This plate has ${parts.solidInPrint}, which would be printed as solid plastic here, so Pandy doesn't print it. " +
+        if (inStudio?.canBeLeftOut == true) "Open it in Pandy Studio to print it without them, or slice it on a computer with the program it was made in."
+        else "Slice it on a computer with the program it was made in."
+
 /** A plain model is sliced as PLA when the slicer has no profile for the picked spool's material: what to ask then, before it prints. */
 private fun plainMaterialWarning(spool: String?, sliced: io.github.gccammelli.pandy.SlicedPlate?): List<String> {
     if (spool == null || spool.trim() == "?") return emptyList() // the start dialog has said so
@@ -641,7 +704,7 @@ internal fun PrepareHeader(title: String, back: (() -> Unit)?) = Box(Modifier.fi
 private fun ProfileView(project: Project, name: String, close: () -> Unit, next: () -> Unit) = Column(Modifier.fillMaxSize().background(C.Bg)) {
     PrepareHeader("Select a Print Profile", close)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp)) {
-        T(name, 22.sp, weight = FontWeight.Bold, modifier = Modifier.padding(4.dp, 12.dp, 4.dp, 12.dp))
+        T(name, 22.sp, weight = FontWeight.Bold, modifier = Modifier.padding(4.dp, 12.dp, 4.dp, 12.dp), maxLines = 3)
         Card(Modifier.padding(vertical = 6.dp), radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(18.dp), onClick = next) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(24.dp).clip(CircleShape).background(C.Accent)) { T("✓", 16.sp, C.OnAccent, FontWeight.Bold, align = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxSize()) }
@@ -670,7 +733,7 @@ private fun PrepareView(
     setTimelapse: (Boolean) -> Unit, back: () -> Unit, print: () -> Unit, step: Step,
     slicerSettingsCount: Int, openSlicerSettings: () -> Unit,
     canPrint: Boolean, needsAccessCode: Boolean, code: String, setCode: (String) -> Unit, modelNotice: String?,
-    mismatchNote: String?, replacedNote: String?, setupNote: String?, setupGuide: String?, help: (String) -> Unit, printFailure: String?,
+    partsBlock: String?, mismatchNote: String?, replacedNote: String?, setupNote: String?, setupGuide: String?, help: (String) -> Unit, printFailure: String?,
     getSlicer: (() -> Unit)? = null, openInStudio: (() -> Unit)? = null,
 ) = Column(Modifier.fillMaxSize().background(C.Bg)) {
     val editable = step == Step.Ready
@@ -697,6 +760,7 @@ private fun PrepareView(
                 project.plates.forEach { PlateTile(it, selected = it.index == plate, enabled = editable, onClick = { setPlate(it.index) }) }
             }
         }
+        partsBlock?.let { T(it, 14.sp, C.Red, lh = 20.sp, modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)) }
         modelNotice?.let { T(it, 13.sp, C.Sub, lh = 18.sp, modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)) }
         Card(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
             SectionTitle("Match my filament") { help("Filament matching") }
@@ -897,7 +961,7 @@ private fun HelpSheet(topic: String, close: () -> Unit) = Sheet(close, topic, ce
 }
 
 @Composable
-private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int>?, manualMapping: Map<String, Int>, presets: Boolean, plainColor: Long?, back: () -> Unit) {
+private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int>?, manualMapping: Map<String, Int>, presets: Boolean, plainColor: Long?, loading: Boolean, back: () -> Unit) {
     var showPlate by remember { mutableStateOf(true) }
     var scheme by remember { mutableStateOf(PreviewScheme.Model) }
     var custom by remember { mutableStateOf<Map<Int, Long>>(emptyMap()) }
@@ -933,7 +997,7 @@ private fun PreviewView(p: Printer, project: Project, plate: Int, auto: List<Int
         Card(radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(12.dp)) {
             Box(Modifier.fillMaxWidth().height(280.dp).clip(RoundedCornerShape(12.dp)).background(C.Fill), contentAlignment = Alignment.Center) {
                 mesh?.let { PreviewMeshCanvas(it, displayColors, showPlate, onInteracting = { interacting3d = it }) } ?: if (showPlate && image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                else T("3D preview unavailable", 24.sp, C.Faint, FontWeight.Bold)
+                else T(if (loading) "Loading…" else "3D preview unavailable", 24.sp, C.Faint, FontWeight.Bold)
             }
             if (project.filaments.isEmpty()) {
                 // A plain model has no colours of its own: it is shown in the spool picked for it, so there is nothing to customise.
@@ -1136,7 +1200,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
             Gap(24.dp)
         }
         if (ha != null) {
-            T("Pandy prints models from MakerWorld, Thingiverse and Printables by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Install the Pandy Slicer add-on in Home Assistant: Pandy reaches it through Home Assistant, so there's nothing to enter here.", 14.sp, C.Sub, lh = 20.sp)
+            T("Pandy prints models from MakerWorld, Thingiverse, Printables and Cults3D by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Install the Pandy Slicer add-on in Home Assistant: Pandy reaches it through Home Assistant, so there's nothing to enter here.", 14.sp, C.Sub, lh = 20.sp)
             Gap(16.dp)
             AccentButton(if (busy && checkedAddOn) "Checking…" else "Check the add-on", enabled = !busy) { check(io.github.gccammelli.pandy.SlicerClient(null, null, ha)) }
             if (status != null && checkedAddOn) { Gap(12.dp); T(status!!, 14.sp, if (status!!.startsWith("Connected")) C.Ok else C.Red) }
@@ -1144,7 +1208,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
             T("Slicer elsewhere (Docker)", 13.sp, C.Sub)
             Gap(4.dp)
             T("Only if it doesn't run in Home Assistant. An address here is used instead of the add-on.", 12.sp, C.Sub, lh = 17.sp)
-        } else T("Pandy prints models from MakerWorld, Thingiverse and Printables by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Run it as a Home Assistant add-on or with Docker on any x86-64 computer, then enter its address.", 14.sp, C.Sub, lh = 20.sp)
+        } else T("Pandy prints models from MakerWorld, Thingiverse, Printables and Cults3D by having Pandy Slicer (Bambu Studio's slicer in a container) slice them and put them on the printer. Run it as a Home Assistant add-on or with Docker on any x86-64 computer, then enter its address.", 14.sp, C.Sub, lh = 20.sp)
         Gap(16.dp)
         OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true, label = { T("Slicer address (e.g. slicer.local:8737)", 14.sp, C.Sub) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
