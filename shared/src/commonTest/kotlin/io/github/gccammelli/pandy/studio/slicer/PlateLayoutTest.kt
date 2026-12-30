@@ -7,7 +7,9 @@ import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
 import io.github.gccammelli.pandy.studio.model.Shapes
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Noticing that a sliced file prints the objects somewhere else than drawn. */
@@ -77,6 +79,35 @@ class PlateLayoutTest {
             "null", "3", """{"name":"a","bbox":null}""", """{"name":"a","bbox":{}}""", """{"name":{},"bbox":[1,2,3,4]}""")
         assertFalse(moved(placed, sliced(*broken, box("a", 50, 60, 90, 80))))
         assertTrue(moved(placed, sliced(*broken, box("a", 70, 60, 110, 80))))
+    }
+
+    private fun tower(vararg b: Number) = """{"id":1000,"name":"wipe_tower","bbox":[${b.joinToString()}]}"""
+    private fun inside(vararg boxes: String) = PlateLayout.insideTower(sliced(*boxes).values.single())
+
+    @Test fun anObjectInsideThePrimeTowerIsRefused() {
+        val said = "\"a\" stands where the prime tower prints: X 15 to 50 mm, Y 220 to 246 mm. Move it away from there and slice again."
+        assertEquals(said, inside(box("a", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246)))
+        assertEquals(said, inside(tower(15, 219.6, 50.4, 246), box("b", 100, 100, 120, 120), box("a", 29, 223, 35, 229)), "in any order, beside others")
+        assertEquals(said, inside(box("a", 15, 219.6, 50.4, 246), tower(15, 219.6, 50.4, 246)), "as large as the tower")
+        assertTrue(inside(box("", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246))!!.startsWith("An object stands"))
+        assertTrue(inside(box("wipe_tower", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246)) != null, "an object the person named so")
+    }
+
+    /** The engines refuse what crosses the tower's outline themselves; the boxes of a tower with ribs reach far past it. */
+    @Test fun anObjectThatIsNotWhollyInsideTheTowersBoxIsFine() {
+        assertNull(inside(box("a", 100, 100, 120, 120), tower(15, 220, 50, 246)), "elsewhere")
+        assertNull(inside(box("a", 50, 220, 70, 240), tower(15, 220, 50, 246)), "side by side")
+        assertNull(inside(box("a", 213, 27, 249, 63), tower(6, 6, 234, 234)), "between the ribs of a tall tower")
+        assertNull(inside(box("a", 10, 210, 60, 250), tower(15, 220, 50, 246)), "around the tower")
+        assertNull(inside(box("a", 29, 223, 35, 229)), "no tower")
+        assertNull(inside(box("wipe_tower", 15, 220, 50, 246), box("a", 29, 223, 35, 229)), "an object the person named so is no tower")
+    }
+
+    @Test fun aListThatDoesNotTellRefusesNothing() {
+        assertNull(PlateLayout.insideTower(null))
+        for (json in listOf("", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]}]}"""))
+            assertNull(PlateLayout.insideTower(json.encodeToByteArray()), json)
+        assertTrue(inside("null", """{"name":"a"}""", box("a", 29, 223, 35, 229), tower(15, 220, 50, 246)) != null, "one unreadable entry hides nothing")
     }
 
     @Test fun anObjectAboveThePlateHasNoPlaceToCompare() =
