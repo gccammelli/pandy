@@ -131,20 +131,20 @@ abstract class EngineWarningTest(private val engineId: String, private val env: 
 
     /**
      * The engine compares objects only with the prime tower's outline, so it slices one that stands wholly inside it. A
-     * smooth timelapse brings the tower here; the first slice tells where it stands.
+     * smooth timelapse brings the tower here, hollow: from its middle a pin is moved to its wall, until the engine refuses.
      */
-    @Test fun anObjectInsideThePrimeTowerCannotBePrinted() {
-        val smooth = mapOf("timelapse_type" to "1"); val pin = Shapes.box(6f, 6f, 10f)
+    @Test fun anObjectThatPrintsIntoThePrimeTowerFromInsideCannotBePrinted() {
+        val smooth = mapOf("timelapse_type" to "1"); val pin = Shapes.box(3f, 3f, 4f)
         val free = sliced("pin" to pin, settings = smooth)
         assertTrue(free.warnings.isEmpty(), "beside the tower: ${free.warnings}")
         val list = Zip.read(free.run.sliced!!).getValue("Metadata/plate_1.json").decodeToString()
         val (left, front, right, back) = Json.parseToJsonElement(list).jsonObject.getValue("bbox_objects").jsonArray.map { it.jsonObject }
             .single { it.getValue("name").jsonPrimitive.content == "wipe_tower" }.getValue("bbox").jsonArray.map { it.jsonPrimitive.double.toFloat() }
-        val done = sliced("pin" to pin, settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2; it.y = (front + back) / 2 }; scene.touch(); invalidate() }
-        assertTrue(done.warnings.single().startsWith("\"pin\" stands where the prime tower prints"), "${done.warnings}")
-        // Two loose pieces, 100 mm apart: the engine lists one box round both.
-        val two = sliced("pins" to pin + pin.moved(100f, -100f, 0f), settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2 + 50; it.y = (front + back) / 2 - 50 }; scene.touch(); invalidate() }
-        assertTrue(two.warnings.single().startsWith("An object stands where the prime tower prints"), "${two.warnings}")
+        val states = (0..12).asSequence().map { k -> slice("pin" to pin, settings = smooth) { scene.objects.single().let { it.x = (left + right) / 2 + k * 0.4f; it.y = (front + back) / 2 }; scene.touch(); invalidate() } }
+            .takeWhile { it is SliceState.Done }.map { (it as SliceState.Done).warnings }.toList()
+        println("TOWER $engineId $states")
+        assertEquals(emptyList(), states.first(), "in the middle of the hollow tower")
+        assertTrue(states.last().single().startsWith("\"pin\" stands where the prime tower prints"), "$states")
     }
 
     @Test fun layersWithNothingToPrintAreRefused() {

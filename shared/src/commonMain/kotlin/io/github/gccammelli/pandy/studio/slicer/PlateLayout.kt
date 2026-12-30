@@ -11,7 +11,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.roundToInt
-import kotlin.math.roundToLong
 
 /**
  * Compares where a sliced file prints the objects with where they stand on the plate. Slicer plugins up to 0.1.8 let the
@@ -44,58 +43,29 @@ object PlateLayout {
     }
 
     /**
-     * What is wrong when an object of a sliced plate ([json]: its Metadata/plate_N.json) stands inside the prime tower, or
-     * null. Both engines refuse one that crosses the tower's outline, but not one that is wholly within it: with several
-     * filaments the two print in the same place on every layer. Of an object made of separate pieces the engine lists one
-     * box round them all; with [placed], what stands on the plate, each piece counts by itself.
+     * What is wrong when a sliced plate ([json]: its Metadata/plate_N.json, [gcode]: what it prints) prints something where
+     * the prime tower stands, or null. Both engines refuse an object that crosses the tower's outline, but not one that is
+     * wholly within it: with several filaments the two print in the same place. Their list has one box for an object,
+     * whatever its shape, so the printed lines decide ([TowerLines]). A plate with a tower that can't be checked, also for
+     * want of memory, is refused.
      */
-    fun insideTower(json: ByteArray?, placed: List<SceneObject> = emptyList()): String? {
+    fun insideTower(json: ByteArray?, gcode: CharSequence): String? {
         val all = json?.let(::listed).orEmpty()
-        val tower = all.firstOrNull { it.name == TOWER_NAME && it.id >= TOWER_ID }?.edges ?: return null
-        val inside = all.firstOrNull { !(it.name == TOWER_NAME && it.id >= TOWER_ID) && it.edges.within(tower) }
-        if (inside == null && placed.none { pieceWithin(it, tower) }) return null
-        fun mm(v: Double) = v.roundToInt()
-        return "${if (inside?.name.isNullOrBlank()) "An object" else "\"${inside.name}\""} stands where the prime tower prints: X ${mm(tower.minX)} to ${mm(tower.maxX)} mm, " +
-            "Y ${mm(tower.minY)} to ${mm(tower.maxY)} mm. Move it away from there and slice again."
-    }
-
-    /**
-     * Whether a piece of [o], seen from above and at any height, lies wholly inside [box]. Triangles that share a corner, or
-     * have corners in the same spot, are one piece.
-     */
-    private fun pieceWithin(o: SceneObject, box: Edges): Boolean {
-        val p = o.mesh.positions; val m = o.transform.m; val corners = o.mesh.indices; val count = o.mesh.vertexCount
-        val inside = BooleanArray(count); var some = 0
-        for (v in 0 until count) {
-            val x = p[v * 3].toDouble(); val y = p[v * 3 + 1].toDouble(); val z = p[v * 3 + 2].toDouble()
-            val left = m[0] * x + m[4] * y + m[8] * z + m[12]; val front = m[1] * x + m[5] * y + m[9] * z + m[13]
-            if (left >= box.minX && left <= box.maxX && front >= box.minY && front <= box.maxY) { inside[v] = true; some++ }
+        val tower = all.firstOrNull { it.isTower }?.edges ?: return null
+        val place = "X ${tower.minX.roundToInt()} to ${tower.maxX.roundToInt()} mm, Y ${tower.minY.roundToInt()} to ${tower.maxY.roundToInt()} mm"
+        val overlap = try { TowerLines(gcode, tower.minX, tower.minY, tower.maxX, tower.maxY).overlap() } catch (_: Throwable) {
+            return "Pandy couldn't check whether something prints in the prime tower's place: $place. Keep that place free and slice again."
         }
-        if (some == 0) return false
-        // A tree of each corner's parent: corners with the same root are one piece.
-        val parent = IntArray(count) { it }
-        fun root(v: Int): Int { var at = v; while (parent[at] != at) { parent[at] = parent[parent[at]]; at = parent[at] }; return at }
-        fun join(a: Int, b: Int) { parent[root(a)] = root(b) }
-        for (t in 0 until o.mesh.triangleCount) { join(corners[t * 3], corners[t * 3 + 1]); join(corners[t * 3 + 1], corners[t * 3 + 2]) }
-        // Only corners inside the box need comparing: a piece that leaves it does so through a triangle with one of them.
-        // To a millionth of a mm, as the engine gets them.
-        fun spot(v: Int, axis: Int) = (p[v * 3 + axis] * 1e6).roundToLong()
-        val table = IntArray(some.takeHighestOneBit() * 4) { -1 }
-        for (v in 0 until count) if (inside[v]) {
-            var k = ((spot(v, 0) * 31 + spot(v, 1)) * 31 + spot(v, 2)).let { h -> (h * -0x61c8864680b583ebL ushr 33).toInt() } and table.size - 1
-            while (table[k] >= 0 && (0..2).any { spot(table[k], it) != spot(v, it) }) k = k + 1 and table.size - 1
-            if (table[k] < 0) table[k] = v else join(table[k], v)
-        }
-        val leaves = BooleanArray(count)
-        for (v in corners) if (!inside[v]) leaves[root(v)] = true
-        return corners.any { !leaves[root(it)] }
+        if (!overlap) return null
+        val name = all.firstOrNull { !it.isTower && it.edges.within(tower) }?.name.orEmpty()
+        return "${if (name.isBlank()) "An object" else "\"$name\""} stands where the prime tower prints: $place. Move it away from there and slice again."
     }
 
     /** What both engines call the prime tower in the list of objects, and the first number they give one. */
     private const val TOWER_NAME = "wipe_tower"
     private const val TOWER_ID = 1000
 
-    private class Listed(val name: String, val id: Int, val edges: Edges)
+    private class Listed(val name: String, val id: Int, val edges: Edges) { val isTower get() = name == TOWER_NAME && id >= TOWER_ID }
 
     private fun boxes(json: ByteArray): List<Pair<String, Edges>> = listed(json).map { it.name to it.edges }
 
