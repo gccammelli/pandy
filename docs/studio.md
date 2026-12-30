@@ -80,7 +80,7 @@ slicer** again.
   * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
     two nozzles from one that feeds the nozzle the plate was sliced for. If Pandy doesn't know which nozzle an AMS feeds,
     it doesn't print.
-  * This needs a slicer plugin newer than 0.1.12; Studio offers the update when it is missing.
+  * This needs a slicer plugin newer than 0.1.13; Studio offers the update when it is missing.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
