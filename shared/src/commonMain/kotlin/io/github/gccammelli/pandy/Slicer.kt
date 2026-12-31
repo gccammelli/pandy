@@ -53,7 +53,8 @@ fun engineName(id: String) = if (id == ORCA_ENGINE) "OrcaSlicer" else "Bambu Stu
 
 /** What GET /health says: the version, and the slicers on offer. A slicer with Bambu Studio alone lists none. */
 data class SlicerHealth(val version: String, val engines: List<EngineChoice>) {
-    val offersOrca get() = engines.any { it.id == ORCA_ENGINE }
+    val orca get() = engines.firstOrNull { it.id == ORCA_ENGINE }
+    val offersOrca get() = orca != null
 }
 
 private const val ENGINE_GONE = "OrcaSlicer is chosen, but this Pandy Slicer doesn't offer it. Update the add-on, or choose Bambu Studio in Me › Settings › Slicer for model prints."
@@ -205,8 +206,10 @@ internal const val SLICED_UNCHECKED = "Pandy couldn't check this file for collis
 fun failureText(e: Throwable) = e.message ?: e.toString()
 
 /** The success line of the slicer check: which route answered, since the add-on needs no address or token and a typed address overrides it. */
-fun slicerConnected(viaHa: Boolean, version: String) =
-    if (viaHa) "Connected through the Home Assistant add-on: Bambu Studio $version" else "Connected: Bambu Studio $version"
+fun slicerConnected(viaHa: Boolean, version: String, orcaVersion: String? = null): String {
+    val slicers = "Bambu Studio $version" + orcaVersion?.let { " and OrcaSlicer $it" }.orEmpty()
+    return if (viaHa) "Connected through the Home Assistant add-on: $slicers" else "Connected: $slicers"
+}
 
 /** What an error status without the slicer's own message means: a proxy (Home Assistant's ingress, a reverse proxy) found nothing answering. */
 internal fun slicerFailure(status: Int) = when (status) {

@@ -1188,20 +1188,21 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
     var phonePreferred by remember { mutableStateOf(Repo.phoneSlicerPreferred) }
     var engine by remember { mutableStateOf(Repo.slicerEngine) }
     var server by remember { mutableStateOf<io.github.gccammelli.pandy.SlicerHealth?>(null) } // what the slicer in use last said
+    var asked by remember { mutableStateOf(0) } // goes up when the slicer in use may be another one, or answers again
     val ha = Repo.haApi
     fun check(c: io.github.gccammelli.pandy.SlicerClient, saved: () -> Unit = {}) {
         busy = true; status = null; checkedAddOn = c.viaHa
         scope.launch {
             runCatching { withContext(Dispatchers.Default) { c.info() } }
                 .onSuccess { found ->
-                    saved(); status = io.github.gccammelli.pandy.slicerConnected(c.viaHa, found.version)
-                    if (!c.viaHa || Repo.slicerUrl == null) server = found // a typed address is used instead of the add-on
+                    saved(); status = io.github.gccammelli.pandy.slicerConnected(c.viaHa, found.version, found.orca?.version)
+                    asked++ // the check of the add-on says nothing about a typed address, which is used instead of it
                 }
                 .onFailure { status = it.message ?: it.toString() }
             busy = false
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(asked) {
         val client = Repo.slicer ?: return@LaunchedEffect
         // No answer, no choice to offer: "Check the add-on" and Save say what is wrong.
         server = try { withContext(Dispatchers.Default) { client.info() } } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
@@ -1256,7 +1257,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
         AccentButton(if (busy && !checkedAddOn) "Checking…" else "Save", enabled = !busy && url.isNotBlank()) {
             check(io.github.gccammelli.pandy.SlicerClient(url, token.ifBlank { null })) { Repo.setSlicer(url, token.ifBlank { null }) }
         }
-        if (Repo.slicerUrl != null) { Gap(12.dp); OutlineButton("Remove", C.Red) { Repo.setSlicer(null, null); url = ""; token = ""; status = null } }
+        if (Repo.slicerUrl != null) { Gap(12.dp); OutlineButton("Remove", C.Red) { Repo.setSlicer(null, null); url = ""; token = ""; status = null; server = null; asked++ } }
         Gap(16.dp)
         T("Setup guide ›", 14.sp, C.Blue, modifier = Modifier.clickable { pl.openUrl(guide("docs/slicer.md")) })
     }

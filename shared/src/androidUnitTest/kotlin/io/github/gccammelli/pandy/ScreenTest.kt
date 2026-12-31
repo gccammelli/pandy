@@ -3436,6 +3436,32 @@ class ScreenTest {
         } finally { Repo.setSlicer(null, null); Repo.setSlicerEngine("bambu"); server.stop(0) }
     }
 
+    @Test fun savingAServerShowsItsSlicersAndRemovingItTakesThemAway() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer(null, null)
+            show("Slicer") { SlicerScreen() }
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+            compose.onNode(hasSetTextAction() and hasText("Slicer address", substring = true)).performTextInput("http://127.0.0.1:${server.address.port}")
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("OrcaSlicer").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Connected: Bambu Studio 2.9 and OrcaSlicer 2.5.5").assertExists()
+            compose.onNodeWithText("Remove").performScrollTo().performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+        } finally { Repo.setSlicer(null, null); server.stop(0) }
+    }
+
+    @Test fun aPhoneWithItsOwnSlicerIsToldThatThePluginStaysWithBambuStudio() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            val ui = phoneSlicerUi()
+            compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme { SlicerScreen() } } }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("The plugin on this phone prints models with Bambu Studio.").fetchSemanticsNodes().isNotEmpty() }
+        } finally { Repo.setSlicer(null, null); server.stop(0) }
+    }
+
     @Test fun thePrintSheetNamesTheSlicer() {
         Repo.setSlicerEngine("orca")
         try {

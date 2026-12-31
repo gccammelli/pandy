@@ -51,6 +51,29 @@ class SlicerClientTest {
         }
     }
 
+    @Test fun anEngineListedWithoutItsNameOrVersionIsStillOffered() = runTest {
+        HttpClient(MockEngine { respond("""{"version":"9","engines":[{"id":"orca"}]}""") }).use { http ->
+            val orca = SlicerClient("slicer.local", null, http = http).info().orca!!
+            assertEquals("OrcaSlicer" to "?", orca.name to orca.version)
+        }
+    }
+
+    @Test fun anOrcaFileWithoutAnyResultNeverReachesThePrinter() = runTest {
+        val storage = Storage()
+        HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/health") respond(withOrca) else respond(slicedFile())
+        }).use { http ->
+            val client = SlicerClient("slicer.local", null, http = http, storageFactory = { storage })
+            assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer, engine = "orca") }
+            assertNull(storage.written)
+        }
+    }
+
+    @Test fun theSlicerCheckNamesBothSlicers() {
+        assertEquals("Connected: Bambu Studio 2.9 and OrcaSlicer 2.5.5", slicerConnected(false, "2.9", "2.5.5"))
+        assertEquals("Connected through the Home Assistant add-on: Bambu Studio 2.9 and OrcaSlicer 2.5.5", slicerConnected(true, "2.9", "2.5.5"))
+    }
+
     @Test fun bambuStudioSendsNoEngineAndAsksNothingFirst() = runTest {
         HttpClient(MockEngine { request ->
             assertEquals("/slice", request.url.encodedPath); assertNull(request.url.parameters["engine"])
