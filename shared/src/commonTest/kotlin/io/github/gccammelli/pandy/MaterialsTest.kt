@@ -29,6 +29,7 @@ class MaterialsTest {
         assertEquals(true, sameMaterial("Sup.PLA", "PLA-S")); assertEquals(false, sameMaterial("Sup.PLA", "PLA"))
         assertEquals(true, slicedAs("PLA", "PLA-S")); assertEquals(true, slicedAs("Sup.ABS", "ABS-S")); assertEquals(false, slicedAs("PETG", "PLA-S"))
         assertEquals(true, alikeMaterial("PLA", "Sup.PLA")); assertEquals(true, alikeMaterial("pa-S", "PA")); assertEquals(false, alikeMaterial("PLA", "PETG"))
+        assertEquals(true, alikeMaterial("PLA", "pla-s")); assertEquals(true, slicedAs("PLA", "pla-s")); assertEquals(false, sameMaterial("PLA", "pla-s"))
     }
 
     /** A printer without an AMS whose external holder has these attributes. */
@@ -55,6 +56,21 @@ class MaterialsTest {
         assertEquals("Pandy doesn't know what Ext holds. This print is prepared for PLA: check that it's loaded.", text(unset, "PLA"))
         assertEquals("The file doesn't say which material it's prepared for. Check that it's PETG, which Ext holds.", text(known, " "))
         assertEquals("Pandy knows neither which material this print is prepared for nor what Ext holds. Check both.", text(unset, ""))
+    }
+
+    @Test fun theSlicerIsAskedForTheVerySpoolsThatDiffer() {
+        val p = loaded("""{"type":"PETG","color":"#FFFFFF","filament_id":"GFG99"}""")
+        val found = materialMismatches(p, listOf("PETG", "PLA"), listOf(-1, 254))
+        assertEquals(listOf(null, SpoolProfile("PETG", "GFG99", "#FFFFFF")), spoolProfiles(p, 2, found))
+        assertEquals(null, spoolProfiles(p, 2, emptyList())); assertEquals(null, spoolProfiles(p, 1, found))
+        assertEquals(null, spoolProfiles(loaded("""{"type":"ABS","color":"#FFFFFF"}"""), 2, found)) // changed meanwhile
+        val support = loaded("""{"type":"Sup.PLA","color":"#FFFFFF","filament_id":"GFS02"}""")
+        assertEquals(listOf(SpoolProfile("PLA-S", "GFS02", "#FFFFFF")), spoolProfiles(support, 1, materialMismatches(support, listOf("PLA"), listOf(254)))) // as the slicers call it
+        val odd = loaded("""{"type":"PET(G)","color":"#FFFFFF"}""")
+        assertEquals(null, spoolProfiles(odd, 1, materialMismatches(odd, listOf("PLA"), listOf(254))))
+        val text = "Ext holds PETG; the model was prepared for PLA. Pandy slices it with Bambu Studio's PETG settings for this printer: temperatures, cooling and flow. The designer's PLA settings are not used."
+        assertEquals(text, replacementText(found, false) { "Ext" })
+        assertEquals("$text This plate prints several filaments: check that these materials hold together.", replacementText(found, true) { "Ext" })
     }
 
     @Test fun aProjectTellsItsTemperaturesPerFilamentAndPlate() {

@@ -872,7 +872,7 @@ class ScreenTest {
     /** Holds up slicing, and starting the print. */
     private var sliceGate: (suspend () -> Unit)? = null
     private var startGate: (suspend () -> Unit)? = null
-    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
+    private fun prepareRealPrint(filaments: String?, failSlice: Boolean = false, keepAms: Boolean = false, model: ByteArray? = null, requests: MutableList<io.ktor.http.Url>? = null, beforePrint: () -> Unit = {}, question: String = "Start print?", noSpools: Boolean = false, forSpools: String? = null, settingsHeaders: MutableList<String>? = null, warnings: List<String>? = null, ui: PlatformUi = platform, storage: (LanConfig) -> PrinterStorage = ::printerStorage, swapped: Entity? = null, answer: kotlinx.coroutines.CompletableDeferred<Unit>? = null): Pair<java.util.concurrent.ConcurrentLinkedQueue<String>, java.util.concurrent.atomic.AtomicBoolean> {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
         val keys = listOf("demo","mode","lan_serial","lan_ip","lan_model","lan_name","lan_printers") // a started print saves the printer
         val before = keys.associateWith { store.settings.getString(it) }
@@ -890,7 +890,9 @@ class ScreenTest {
             org.junit.Assert.assertNull(request.headers["X-Printer-Code"])
             requests?.add(request.url)
             if (request.url.encodedPath.endsWith("/slice")) sliceGate?.invoke()
-            if (request.url.encodedPath.endsWith("/settings") && settingsHeaders != null) respond(
+            if (request.url.encodedPath.endsWith("/settings")) answer?.await()
+            if (request.url.encodedPath.endsWith("/settings") && forSpools != null) respond("""{"version":1,"settings":[],"filaments":true}""")
+            else if (request.url.encodedPath.endsWith("/settings") && settingsHeaders != null) respond(
                 """{"version":1,"settings":[{"group":"Support","key":"enable_support","label":"Generate support","type":"choice","options":[{"value":"1","label":"On"},{"value":"0","label":"Off"}]}]}""")
             else if(failSlice) respond("""{"error":"Slicing failed in test"}""",io.ktor.http.HttpStatusCode.ServiceUnavailable)
             else {
@@ -898,7 +900,7 @@ class ScreenTest {
                 if (applied != null) settingsHeaders?.add(applied)
                 val said = warnings?.let { ",\"warnings\":" + JsonArray(it.map(::JsonPrimitive)) }.orEmpty()
                 val result = if(filaments==null) (if (warnings==null) "{}" else """{"plates":[]$said}""") else """{"plates":[{"index":1,"filaments":$filaments}]$said}"""
-                val metadata = if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
+                val metadata = if (forSpools != null) result.dropLast(1) + ",\"applied_filaments\":$forSpools}" else if (applied == null) result else result.dropLast(1) + (if (result == "{}") "" else ",") + "\"applied_settings\":" + applied + "}"
                 respond(slicedFile(),headers=io.ktor.http.headersOf(
                 "Content-Disposition" to listOf("attachment; filename=\"test.gcode.3mf\""),
                 "X-Pandy-Result" to listOf(metadata)))
@@ -925,6 +927,8 @@ class ScreenTest {
         compose.onNodeWithText("Next").performClick()
         compose.onNodeWithText("Printer access code").performScrollTo().performTextInput("12345678")
         beforePrint()
+        // Disabled while the slicer is asked whether it can slice for the picked spools.
+        compose.waitUntil(5000) { compose.waitForIdle(); runCatching { compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled() }.isSuccess }
         compose.onNodeWithText("Print current plate",substring=false).performClick()
         compose.onNodeWithText(question).assertExists()
         liveStatus("idle",loaded=!noSpools,ams=keepAms) // what the printer says when it is read again before the start
@@ -1867,6 +1871,101 @@ class ScreenTest {
     @Test fun aYesCountsForTheSupportFilamentsNameOfTheSameMaterial() = org.junit.Assert.assertTrue(printsAcceptedSpool("Other-S",refusal="was sliced for"))
 
     @Test fun anAcceptedSpoolThatIsUnsetWhileSlicingIsNotPrintedFrom() = org.junit.Assert.assertFalse(printsAcceptedSpool("Other",unset=true,refusal="filament has changed"))
+
+    /** Prints a two-filament project (PLA and PETG, only the PLA on the plate) from a spool of another material with a slicer that can slice for it. */
+    private fun printForTheSpool(confirmed: (Spool) -> String, slicedFor: (Spool) -> String = { it.type }, test: (Int, Spool, io.ktor.http.Url, () -> Boolean) -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial); val requests = java.util.Collections.synchronizedList(mutableListOf<io.ktor.http.Url>())
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            val (_,closed) = prepareRealPrint("""[{"id":"1","type":"${slicedFor(spool)}","color":"${colorHex(spool.color)}"}]""",keepAms=true,requests=requests,forSpools=confirmed(spool),beforePrint={
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick()
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings for this printer",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("can ruin the print",substring=true).assertDoesNotExist()
+            })
+            compose.onNodeWithText("Start",substring=false).performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); closed.get() || messages.isNotEmpty() }
+            test(slot,spool,requests.single { it.encodedPath.endsWith("/slice") }) { closed.get() }
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun aProjectIsSlicedForTheSpoolOfAnotherMaterialAndPrintsFromIt() =
+        printForTheSpool({ """[{"type":"${it.type}","id":"${it.filamentId.orEmpty()}","color":"","preset":"Generic ${it.type}"},null]""" }) { slot,spool,url,closed ->
+            org.junit.Assert.assertTrue(closed())
+            assertEquals("""[{"type":"${spool.type}","id":"${spool.filamentId.orEmpty()}","color":"${colorHex(spool.color)}"},null]""",url.parameters["filaments"])
+            assertEquals("$slot",json.parseToJsonElement(commands.single { it.first.endsWith("/print_project_file") }.second).jsonObject.s("ams_mapping"))
+        }
+
+    @Test fun printWaitsUntilTheSlicerSaysWhetherItCanSliceForTheSpool() {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial); val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            prepareRealPrint("[]",keepAms=true,forSpools="[null,null]",answer=answer,question="Start print?",beforePrint={
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle()
+                compose.onNodeWithText("Print current plate",substring=false).assertIsNotEnabled()
+                answer.complete(Unit)
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Print current plate",substring=false).assertIsEnabled()
+            })
+        } finally { Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    /** The phone's slicer plugin with the real gate; it says what it can do once [answer] is there, also to one who no longer listens. */
+    private fun busyPhoneSlicerUi(answer: kotlinx.coroutines.CompletableDeferred<Unit>): PlatformUi {
+        val gate = PhoneExchangeGate()
+        return object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = true
+            override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?) = gate.run(action) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { answer.await() }
+                PhoneSlicerResponse("""{"version":1,"filaments":true,"settings":[{"group":"Strength","key":"wall_loops","label":"Wall loops","type":"integer","min":1,"max":20}]}""")
+            }
+        }
+    }
+
+    /** Picks a spool of another material on the phone's slicer; [open] comes before and [then] after the slicer is asked about it. */
+    private fun asksTheBusyPhoneSlicer(open: () -> Unit = {}, then: () -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial); val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            prepareRealPrint("[]",keepAms=true,ui=busyPhoneSlicerUi(answer),beforePrint={
+                open()
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle()
+                compose.onNodeWithText("Print current plate",substring=false).assertIsNotEnabled()
+                then()
+                answer.complete(Unit)
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Wall loops").fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                if (compose.onAllNodesWithText("Wall loops").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithText("Done").performClick()
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings",substring=true).fetchSemanticsNodes().isNotEmpty() }
+            })
+        } finally { answer.complete(Unit); Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun theAdvancedSettingsOpenWhileThePhoneSlicerIsAskedAboutTheSpool() = asksTheBusyPhoneSlicer {
+        compose.onNodeWithText("Advanced slicer settings").performScrollTo().performClick(); compose.waitForIdle()
+        compose.onNodeWithText("already running",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Match my filament").assertDoesNotExist() // they are open
+    }
+
+    @Test fun thePhoneSlicerIsAskedAboutTheSpoolAfterTheAdvancedSettingsWereLeftUnanswered() = asksTheBusyPhoneSlicer(open={
+        compose.onNodeWithText("Advanced slicer settings").performScrollTo().performClick(); compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle()
+    }) {}
+
+    @Test fun aFileForAThirdMaterialIsNotPrintedAlthoughTheSlicerConfirmsTheSpool() =
+        printForTheSpool({ """[{"type":"${it.type}","id":"${it.filamentId.orEmpty()}","color":"","preset":"Generic ${it.type}"},null]""" },{ "Third" }) { _,_,_,closed ->
+            org.junit.Assert.assertTrue(messages.toString(),messages.any { it.contains("was sliced for Third") })
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed())
+        }
+
+    @Test fun aSlicerThatDoesNotConfirmTheSpoolsSettingsPrintsNothing() =
+        printForTheSpool({ "[null,null]" }) { _,_,_,closed ->
+            org.junit.Assert.assertTrue(messages.any { it.contains("did not confirm the loaded filament's settings") })
+            assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed())
+        }
 
     @Test fun onlyTheFilamentsOfTheChosenPlateAreAskedAbout() {
         // No AMS: every filament of the project would come from the one external spool, and only plate 1's list says it needs PLA alone.
