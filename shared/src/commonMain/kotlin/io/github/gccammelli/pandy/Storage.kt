@@ -195,7 +195,7 @@ expect suspend fun cacheFile(name: String, bytes: ByteArray): String
 
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 private val LIST_LINE = Regex("""^([d-])\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\w{3})\s+(\d+)\s+(\d{1,2}:\d{2}|\d{4})\s+(.+)$""")
-private const val MAX_ZIP_ENTRY_BYTES = 8L * 1024 * 1024
+internal const val MAX_ZIP_ENTRY_BYTES = 8L * 1024 * 1024
 private const val MAX_ZIP_DIRECTORY_BYTES = 8L * 1024 * 1024
 
 /** Parses `LIST` lines (Unix `ls -l` style). [year] and [month] (1–12) are today's, to place dates shown with a time. */
@@ -218,10 +218,13 @@ suspend fun zipEntry(total: Long, wanted: List<Regex>, fetch: suspend (offset: L
     zipEntry(total, wanted, MAX_ZIP_ENTRY_BYTES, fetch)
 
 suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? =
-    zipEntry(total, wanted, maxSize, {}, fetch)
+    zipEntry(total, wanted, maxSize, {}, fetch = fetch)
 
-/** As above. [tooLarge] is told of an entry that is there but over [maxSize], or more than the memory holds. */
-suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: () -> Unit, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
+/**
+ * As above. [tooLarge] is told of an entry that is there but over [maxSize], or more than the memory holds, [found] of any
+ * that is there: when null comes back, that one couldn't be read.
+ */
+suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: () -> Unit, found: () -> Unit = {}, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
     if (total < 22 || maxSize < 0) return null
     suspend fun exact(offset: Long, length: Int): ByteArray? {
         if (offset > total || length.toLong() > total - offset) return null // offsets and lengths come from unsigned zip fields: never negative
@@ -251,6 +254,7 @@ suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: 
         i += 46 + n + x + c
     }
     val hit = wanted.firstNotNullOfOrNull { r -> ents.firstOrNull { r.matches(it.name) } } ?: return null
+    found()
     if (hit.size > maxSize || hit.comp > Int.MAX_VALUE) { tooLarge(); return null }
     val head = exact(hit.local, 30) ?: return null
     val start = hit.local + 30 + head.u16(26) + head.u16(28)
