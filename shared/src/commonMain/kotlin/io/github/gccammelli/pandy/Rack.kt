@@ -4,7 +4,7 @@ package io.github.gccammelli.pandy
 
 /*
  * Starting a print on the H3C and P3C, as Bambu Studio 02.09.02.65 does (SelectMachine.cpp, DeviceCore/DevMapping.cpp).
- * Their one extruder takes a hotend from a rack, and slot k of the built-in AMS 3H (unit 32) or AMS 3P (unit 36), like
+ * Their one extruder takes a hotend from a rack, and slot k of the built-in AMS 3H (unit 32 on an H3C) or AMS 3P (unit 33 on a P3C), like
  * external input 255 - k, feeds hotend k: choosing the spool chooses the hotend. This file is the only place that turns
  * spools into the print command's mapping, and it refuses whatever it can't tell.
  */
@@ -26,15 +26,22 @@ private const val RACK_UNKNOWN = "Pandy doesn't know the hotend rack's state yet
 /** The sensor of a directly connected H3C or P3C whose attributes are what [rackPlan] reads. */
 internal const val RACK_SENSOR = "sensor.rack_state"
 
-private const val AMS_3H = 32
-private const val AMS_3P = 36
-
-/** The built-in AMS's unit number on [model]. */
-internal fun rackUnit(model: String) = if (model == "P3C") AMS_3P else AMS_3H
+/**
+ * "AMS 3H" or "AMS 3P" when [unit] of a report is a built-in AMS, else null. As Bambu Studio, by the type in the low four
+ * bits of its "info" (6 or 7); a report without it goes by the unit numbers 32 and 33.
+ */
+internal fun rackAmsModel(unit: JsonObject): String? {
+    val info = (unit["info"] as? JsonPrimitive)?.content?.toLongOrNull(16)
+    return when (info?.let { (it and 15).toInt() } ?: when (unit.text("id")) { "32" -> 6; "33" -> 7; else -> null }) {
+        6 -> "AMS 3H"
+        7 -> "AMS 3P"
+        else -> null
+    }
+}
 internal fun rackSlots(model: String) = if (model == "P3C") 7 else 9
 
-/** A slot of a built-in AMS as Pandy names a tray: the unit in the high byte. */
-internal fun isRackTray(tray: Int) = tray shr 8 == AMS_3H && tray and 255 < 9 || tray shr 8 == AMS_3P && tray and 255 < 7
+/** A slot of a built-in AMS as Pandy names a tray: the unit (from 32, below the AMS HTs) in the high byte. */
+internal fun isRackTray(tray: Int) = tray shr 8 in 32..127 && tray and 255 < 9
 
 /** One filament the plate uses: its number in the project (from 1) and what it was sliced for. */
 data class RackFilament(val id: Int, val type: String, val diameter: Double, val flow: String, val hardness: Int,
@@ -115,9 +122,8 @@ private class Hotend(val number: Int, val diameter: Double, val flow: String, va
                      val occupant: Int?, val bound: List<Int>)
 
 /** Where a filament comes from: [unit] and [slot] as the command names them, the tray it holds and the hotend it feeds. */
-private class Source(val unit: Int, val slot: Int, val projectTray: Int, val type: String, val hotend: Int) {
+private class Source(val unit: Int, val slot: Int, val projectTray: Int, val type: String, val hotend: Int, val builtIn: Boolean = false) {
     val external get() = unit in 247..255
-    val builtIn get() = unit == AMS_3H || unit == AMS_3P
 }
 
 private fun JsonObject.text(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it !== kotlinx.serialization.json.JsonNull }?.content
@@ -183,6 +189,8 @@ private fun plan(report: JsonObject, model: String, job: RackJob, trays: List<In
     val external = report.objects("vir_slot").orEmpty()
     val units = report.obj("ams")?.objects("ams").orEmpty()
     fun unit(id: Int) = units.singleOrNull { it.int("id") == id }
+    val builtInUnits = units.filter { rackAmsModel(it) != null }.mapNotNull { it.int("id") }.toSet()
+    val ownAms = if (model == "P3C") "AMS 3P" else "AMS 3H"
     fun loadedType(t: JsonObject?, label: String) = t?.text("tray_type")?.takeIf { it.isNotBlank() && it != "Empty" }
         ?: refuse("$label has no filament set. Load it, or choose another spool.")
 
@@ -199,8 +207,8 @@ private fun plan(report: JsonObject, model: String, job: RackJob, trays: List<In
         if (isRackTray(tray)) {
             val id = tray shr 8
             val slot = tray and 255
-            if (id != rackUnit(model) || slot >= count) refuse("That slot isn't one of this printer's.")
-            return Source(id, slot, (if (id == AMS_3H) 28 else 37) + slot, loadedType(trayOf(id, slot), "Slot ${slot + 1}"), slot)
+            if (unit(id)?.let(::rackAmsModel) != ownAms || slot >= count) refuse("That slot isn't one of this printer's.")
+            return Source(id, slot, (if (model == "P3C") 37 else 28) + slot, loadedType(trayOf(id, slot), "Slot ${slot + 1}"), slot, builtIn = true)
         }
         // Another AMS feeds the one hotend that lists it, and none that Pandy can't read.
         val (id, slot) = when (tray) {
@@ -224,7 +232,7 @@ private fun plan(report: JsonObject, model: String, job: RackJob, trays: List<In
         if (kotlin.math.abs(h.diameter - f.diameter) > 0.001) refuse("$name is ${h.diameter} mm, and filament ${f.id} was sliced for ${f.diameter} mm.")
         if (h.flow != f.flow) refuse("$name is a ${h.flow} hotend, and filament ${f.id} was sliced for ${f.flow}.")
         // Bambu Studio leaves the built-in slot out for a TPU285 hotend on the 3H.
-        if (s.unit == AMS_3H && h.flow == "TPU285") refuse("The built-in slot doesn't feed a TPU285 hotend. Use its external input.")
+        if (model == "H3C" && s.builtIn && h.flow == "TPU285") refuse("The built-in slot doesn't feed a TPU285 hotend. Use its external input.")
         if (h.hardness == null) warnings += "Pandy doesn't know how hard $name is. Check that it suits ${f.type}."
         else if (h.hardness < f.hardness) warnings += "${f.type} is harder on a nozzle than $name is made for. It may wear it out."
         if (h.stat and 1 == 1) warnings += "The printer hasn't confirmed what $name is. Check that it is ${h.diameter} mm ${h.flow}."
@@ -232,10 +240,10 @@ private fun plan(report: JsonObject, model: String, job: RackJob, trays: List<In
         val here = (s.unit shl 8) + s.slot
         if (h.occupant != here) {
             val unitThere = h.occupant?.let { it shr 8 }
-            if (unitThere != null && (unitThere in 247..255 || unitThere == AMS_3H || unitThere == AMS_3P))
+            if (unitThere != null && (unitThere in 247..255 || unitThere in builtInUnits))
                 warnings += "$name holds filament the printer can't take out by itself. Pull it out before printing."
             else if (h.occupant == -1) warnings += "$name holds filament Pandy can't identify. Check it before printing."
-            if (s.external || s.unit == AMS_3P) warnings += "Load the filament into ${name.lowercase()} by hand, or the print may pause for it."
+            if (s.external || model == "P3C" && s.builtIn) warnings += "Load the filament into ${name.lowercase()} by hand, or the print may pause for it."
         }
     }
     job.filaments.zip(sources).groupBy { it.second.hotend }.values.filter { it.size > 1 }.forEach { shared ->

@@ -818,7 +818,8 @@ val AmsInfo.maxDryingTemp: Int
 fun AmsInfo.isSingleSlot() = isHt || protocolId?.let { it >= 128 } == true
 /** The built-in AMS of an H3C (3H) or P3C (3P): slot k feeds hotend k. */
 val AmsInfo.isRack get() = model == "AMS 3H" || model == "AMS 3P"
-private val AmsInfo.rackUnitId get() = if (model == "AMS 3P") 36 else 32
+// Home Assistant doesn't give the unit's number: these are the ones the printers report.
+private val AmsInfo.rackUnitId get() = protocolId?.takeIf { it in 32..127 } ?: if (model == "AMS 3P") 33 else 32
 fun AmsInfo.slotCount() = when { model == "AMS 3H" -> 9; model == "AMS 3P" -> 7; isSingleSlot() -> 1; else -> 4 }
 fun AmsInfo.isAms2Pro() = !isRack && !isSingleSlot() && !model.contains("Lite", ignoreCase = true) && (
     model.contains("2 Pro", ignoreCase = true) || model.contains("N3F", ignoreCase = true) || model.contains("AMS 2", ignoreCase = true) ||

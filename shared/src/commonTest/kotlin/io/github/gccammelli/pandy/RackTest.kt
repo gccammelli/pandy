@@ -24,7 +24,8 @@ class RackTest {
     /** Nine hardened 0.4 hotends in a calibrated, idle rack; slot k holds [types]`[k]`; external inputs hold PLA. */
     private fun report(types: Map<Int, String> = mapOf(1 to "PLA", 2 to "PLA-CF"), unit: Int = 32, count: Int = 9,
                        info2: Int = 16355, stat: Int = 0, reading: Int = 0, exist: Int? = null, hc: Int = (1 shl count) - 1,
-                       nozzle: (Int) -> JsonObjectBuilder.() -> Unit = { {} }, skip: Set<Int> = emptySet()) = buildJsonObject {
+                       nozzle: (Int) -> JsonObjectBuilder.() -> Unit = { {} }, skip: Set<Int> = emptySet(),
+                       info: String? = if (count == 7) "240002007" else "240002006") = buildJsonObject {
         putJsonObject("holder") { put("info2", info2); put("stat", stat) }
         putJsonObject("nozzle") {
             put("state", reading shl 4); put("hc", hc)
@@ -43,6 +44,7 @@ class RackTest {
             putJsonArray("ams") {
                 addJsonObject {
                     put("id", "$unit")
+                    info?.let { put("info", it) }
                     putJsonArray("tray") { (0 until count).forEach { k -> addJsonObject { put("id", "$k"); types[k]?.let { put("tray_type", it) } } } }
                 }
                 addJsonObject { put("id", "0"); putJsonArray("tray") { (0..3).forEach { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA") } } } }
@@ -80,15 +82,43 @@ class RackTest {
 
     @Test fun theP3cUsesItsSevenSlotUnit() {
         val p3c = job.copy(model = "P3C")
-        val r = report(unit = 36, count = 7)
-        val plan = ready(rackPlan(r, "P3C", p3c, listOf(slot(1, 36), slot(2, 36))))
+        val r = report(unit = 33, count = 7)
+        val plan = ready(rackPlan(r, "P3C", p3c, listOf(slot(1, 33), slot(2, 33))))
         assertEquals(listOf(38, -1, 39), plan.mapping)
-        assertEquals(listOf(36 to 1, 255 to 255, 36 to 2), plan.mapping2)
+        assertEquals(listOf(33 to 1, 255 to 255, 33 to 2), plan.mapping2)
         // The 3P has no feeder.
         assertEquals(2, plan.warnings.count { "by hand" in it })
-        refused(rackPlan(r, "P3C", p3c, listOf(slot(1), slot(2, 36))), "isn't one of this printer's")
-        refused(rackPlan(r, "P3C", p3c, listOf(slot(7, 36), slot(2, 36))), "doesn't know")
-        refused(rackPlan(r, "P3C", p3c, listOf(248, slot(2, 36))), "no external input 8")
+        refused(rackPlan(r, "P3C", p3c, listOf(slot(1), slot(2, 33))), "isn't one of this printer's")
+        refused(rackPlan(r, "P3C", p3c, listOf(slot(7, 33), slot(2, 33))), "isn't one of this printer's")
+        refused(rackPlan(r, "P3C", p3c, listOf(248, slot(2, 33))), "no external input 8")
+    }
+
+    @Test fun theBuiltInAmsIsKnownByTheTypeItReports() {
+        val p3c = job.copy(model = "P3C")
+        // Without "info", the numbers the printers report.
+        val bare = report(unit = 33, count = 7, info = null)
+        assertEquals(listOf(33 to 1, 255 to 255, 33 to 2), ready(rackPlan(bare, "P3C", p3c, listOf(slot(1, 33), slot(2, 33)))).mapping2)
+        // Another number that says it is a 3P keeps that number in the command.
+        val other = report(unit = 40, count = 7)
+        val plan = ready(rackPlan(other, "P3C", p3c, listOf(slot(1, 40), slot(2, 40))))
+        assertEquals(listOf(38, -1, 39), plan.mapping)
+        assertEquals(listOf(40 to 1, 255 to 255, 40 to 2), plan.mapping2)
+        refused(rackPlan(report(unit = 40, count = 7, info = null), "P3C", p3c, listOf(slot(1, 40), slot(2, 40))), "isn't one of this printer's")
+        // The other rack's AMS is not this printer's, whatever its number.
+        refused(rackPlan(report(unit = 33, count = 7, info = "240002006"), "P3C", p3c, listOf(slot(1, 33), slot(2, 33))), "isn't one of this printer's")
+    }
+
+    @Test fun aP3cWithoutInfoStillShowsSevenSlots() = runBlocking<Unit> {
+        for (info in listOf("240002007", null)) {
+            val link = Link(message(report(unit = 33, count = 7, info = info)))
+            val direct = DirectPrinter(LanConfig("192.0.2.5", "331TEST00000000", "", "P3C"), true, { link })
+            try {
+                val (ams, spools) = direct.printer("P3C").ams.first { it.first.isRack }
+                assertEquals("AMS 3P", ams.model)
+                assertEquals(7, spools.size)
+                assertEquals(slot(6, 33), ams.trayId(6))
+            } finally { direct.stop() }
+        }
     }
 
     @Test fun externalInputsFeedTheirOwnHotend() {
@@ -176,7 +206,7 @@ class RackTest {
         assertEquals(2, soft.warnings.count { "hasn't confirmed" in it })
         val tpu = job.copy(filaments = job.filaments.map { it.copy(type = "TPU") })
         for ((model, at) in listOf("H3C" to 5, "P3C" to 3)) {
-            val unit = if (model == "H3C") 32 else 36
+            val unit = if (model == "H3C") 32 else 33
             val count = if (model == "H3C") 9 else 7
             val r = report(types = mapOf(at to "TPU", 1 to "TPU"), unit = unit, count = count)
             val p = ready(rackPlan(r, model, tpu.copy(model = model), listOf(slot(1, unit), slot(at, unit))))
@@ -228,7 +258,7 @@ class RackTest {
         "Metadata/slice_info.config" to sliceInfo().encodeToByteArray()))
 
     @Test fun theSentCommandIsStudios() = runBlocking<Unit> {
-        for ((model, serial, unit) in listOf(Triple("H3C", "32XTEST00000000", 32), Triple("P3C", "331TEST00000000", 36))) {
+        for ((model, serial, unit) in listOf(Triple("H3C", "32XTEST00000000", 32), Triple("P3C", "331TEST00000000", 33))) {
             val link = Link(message(report(unit = unit, count = if (model == "H3C") 9 else 7)))
             val direct = DirectPrinter(LanConfig("192.0.2.5", serial, "", model), true, { link })
             try {

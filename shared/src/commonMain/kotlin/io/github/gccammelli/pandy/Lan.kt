@@ -511,7 +511,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         }
         // The first name the module really gives: a blank one must not hide the others.
         val amsProduct = listOfNotNull(amsModule?.str("product_name"), amsModule?.str("project_name"), amsModule?.str("name")).firstOrNull { it.isNotBlank() }.orEmpty()
-        val deviceModel = if (h3c && ai == 32) "AMS 3H" else if (h3c && ai == 36) "AMS 3P" else amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
+        val deviceModel = (if (h3c) rackAmsModel(a) else null) ?: amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
         val isHt = deviceModel == "AMS HT"
         val htId = if (isHt) ai.takeIf { it >= 128 } ?: (128 + htFallback++) else ai
         (ams?.flag("power_on_flag") ?: a.flag("startup_read_option"))?.let { add("switch", "ams_read_on_startup", if (it) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_ams_read_on_startup", deviceModel = deviceModel) }
@@ -567,7 +567,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
                 }))
             }, dev, "AMS_${amsIndex + 1}_zones", deviceModel, ai)
         }
-        val count = when { rack -> if (ai == 36) 7 else 9; isHt -> 1; else -> 4 }
+        val count = when { rack -> if (deviceModel == "AMS 3P") 7 else 9; isHt -> 1; else -> 4 }
         (0 until count).forEach { ti ->
             val t = trays.firstOrNull { it.int("id") == ti } ?: JsonObject(emptyMap())
             val type = t.str("tray_type").orEmpty()
