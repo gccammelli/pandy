@@ -108,6 +108,18 @@ class RackTest {
         refused(rackPlan(report(unit = 33, count = 7, info = "240002006"), "P3C", p3c, listOf(slot(1, 33), slot(2, 33))), "isn't one of this printer's")
     }
 
+    @Test fun theAmsTypeIsReadWithOrWithoutAHexPrefix() {
+        for (info in listOf("240002007", "0x240002007", "0X240002007"))
+            assertEquals("AMS 3P", rackAmsModel(buildJsonObject { put("id", "40"); put("info", info) }), info)
+    }
+
+    @Test fun aPhoneSlicedPlateIsReadByItsNumberInTheSlicedFile() = runBlocking<Unit> {
+        // The model's plate 2, sliced into a file of its own where it is plate 1.
+        val output = file("H3C")
+        assertEquals(job, rackJob(output, SlicedPlate(1, 0, 0.0, emptyList())))
+        assertNull(rackJob(output, 2))
+    }
+
     @Test fun aP3cWithoutInfoStillShowsSevenSlots() = runBlocking<Unit> {
         for (info in listOf("240002007", null)) {
             val link = Link(message(report(unit = 33, count = 7, info = info)))

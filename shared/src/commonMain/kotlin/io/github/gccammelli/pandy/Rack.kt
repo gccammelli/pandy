@@ -32,7 +32,7 @@ internal const val RACK_SENSOR = "sensor.rack_state"
  * bits of its "info" (6 or 7); a report without it goes by the unit numbers 32 and 33.
  */
 internal fun rackAmsModel(unit: JsonObject): String? {
-    val info = (unit["info"] as? JsonPrimitive)?.content?.toLongOrNull(16)
+    val info = (unit["info"] as? JsonPrimitive)?.content?.removePrefix("0x")?.removePrefix("0X")?.toLongOrNull(16)
     return when (info?.let { (it and 15).toInt() } ?: when (unit.text("id")) { "32" -> 6; "33" -> 7; else -> null }) {
         6 -> "AMS 3H"
         7 -> "AMS 3P"
@@ -103,6 +103,9 @@ suspend fun rackJob(size: Long, plate: Int, fetch: suspend (offset: Long, length
     suspend fun text(name: String) = zipEntry(size, listOf(Regex("Metadata/$name")), fetch = fetch)?.second?.decodeToString()
     return rackJob(text("project_settings\\.config") ?: return null, text("slice_info\\.config") ?: return null, plate)
 }
+
+/** [rackJob] of a plate the phone's slicer made: by the number it has in that file, which needn't be the model's. */
+suspend fun rackJob(file: ByteArray, sliced: SlicedPlate): RackJob? = rackJob(file, sliced.index)
 
 suspend fun rackJob(file: ByteArray, plate: Int): RackJob? =
     rackJob(file.size.toLong(), plate) { offset, length -> file.copyOfRange(offset.toInt(), offset.toInt() + length) }

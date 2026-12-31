@@ -451,7 +451,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate), profiles) }
                     if (!acceptsWarnings(plainMaterialWarning(plainSpool?.second?.type, details) + phoneWarnings)) { step = Step.Ready; return@launch }
                     step = Step.Starting
-                    if (isToolRack(to.model)) job = withContext(Dispatchers.Default) { rackJob(output, selectedPlate) }
+                    if (isToolRack(to.model)) job = withContext(Dispatchers.Default) { rackJob(output, details) }
                     refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
                     val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbStorage = io.github.gccammelli.pandy.hasUsbStorage(to.model)) }
