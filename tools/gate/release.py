@@ -21,6 +21,14 @@ def version_of(commit: str) -> tuple:
     return int(code.group(1)), name.group(1)
 
 
+def numbers(name: str) -> list:
+    """1.10 is higher than 1.9, and 1.6 the same as 1.6.0."""
+    found = [int(n) for n in name.split(".")]
+    while found and not found[-1]:
+        found.pop()
+    return found
+
+
 def contains(commit: str, earlier: str) -> bool:
     return core.git("merge-base", earlier, commit) == core.git("rev-parse", f"{earlier}^{{commit}}")
 
@@ -34,8 +42,11 @@ def problems(tag: str) -> list:
         raise core.Refused(f"{tag} is released already")
     code, name = version_of(commit)
     found = [] if tag == f"v{name}" else [f"the app in {tag} calls itself {name}"]
-    if code <= version_of(f"refs/tags/{last}")[0]:
+    last_code, last_name = version_of(f"refs/tags/{last}")
+    if code <= last_code:
         found.append(f"versionCode {code} isn't higher than the one in {last}")
+    if numbers(name) <= numbers(last_name):
+        found.append(f"version {name} isn't higher than {last}")
     if not contains("origin/main", commit):
         found.append(f"{tag} isn't on main")
     if not contains(commit, f"refs/tags/{last}"):
@@ -46,7 +57,7 @@ def problems(tag: str) -> list:
 def main() -> int:
     try:
         found = problems(sys.argv[1])
-    except (core.Refused, KeyError, TypeError, AttributeError, ValueError, IndexError) as e:
+    except Exception as e:  # noqa: BLE001 - whatever it is, nothing is released
         found = [str(e) or type(e).__name__]
     print("\n".join(f"::error::{p}" for p in found) or f"Everything in {sys.argv[1]} went through the merge gate.")
     return 1 if found else 0
