@@ -1,0 +1,7 @@
+A project made for one filament can be sliced for the loaded spool, with Bambu Studio's settings for it.
+
+Studio: several filaments on one plate, filament settings and saved presets.
+
+Refuses more plates where something prints into the prime tower. Fixes uploads Pandy makes to the X2D and P2S. A printer message is no longer notified twice, and recent ones are listed.
+
+Needs slicer add-on 0.1.16.
