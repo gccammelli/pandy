@@ -67,6 +67,20 @@ slicer** again.
   with the generic profile of its material, and the sheet says so; without one it can't be picked. The print sheet
   then starts with that spool; if it is no longer loaded, or was swapped, it asks for another one before printing. The
   spools show only while Studio slices for the connected printer's model. All other filaments are listed below them.
+* **Several filaments**: **+ Filament** adds another one, up to 16. Tap an object, then the numbered colour it should
+  print with; tap a filament's chip to change or remove it. Changing a colour drops the slice, because the slicer works
+  out from the colours how much to flush. A plate that changes filaments needs a **prime tower** at the back left. It
+  gets wider with more filaments and thinner layers and isn't shown on the plate. If an object stands in its way, or it
+  doesn't fit, the plate can't be printed: the slice fails, or its preview says so instead of offering to print.
+  * On a printer with two nozzles the filament sheet also sets the **Nozzle**: Left, Right or Auto. With Auto, a filament
+    goes to the nozzle its spool's AMS feeds, one without that goes with the first filament whose nozzle is known, and
+    when none is known the slicer decides.
+  * Bambu Studio's command line doesn't refuse filaments whose temperatures don't go together, such as PLA with ABS, so
+    Studio does. OrcaSlicer refuses them itself, PLA with PETG HF too.
+  * The print sheet gives every filament a spool of its own and shows which. All of them must come from an AMS, and on
+    two nozzles from one that feeds the nozzle the plate was sliced for. If Pandy doesn't know which nozzle an AMS feeds,
+    it doesn't print.
+  * This needs a slicer plugin newer than 0.1.13; Studio offers the update when it is missing.
 * **Printer** and **Nozzle** are chosen separately. The printers are the ones the selected engine has profiles for; if
   the connected printer isn't among them, the printer sheet says so. The nozzle sheet sets the size (the profiles have
   one size for all of a printer's nozzles) and, where the profile has a choice, the flow type of each nozzle. A choice
@@ -164,7 +178,7 @@ Slicing is slower than on a computer: seconds for a small part, minutes for a fu
 
 ## Limits
 
-* One plate, whole objects: no painting, modifiers or cutting. The only per-object settings are layer heights.
+* One plate, whole objects: no painting, modifiers or cutting. The only per-object settings are the filament and layer heights.
 * A 3MF project opens in the editor as its plates of solid objects. Its own print settings, painting and filaments are
   not kept, and neither are **parts that aren't solid**: negative parts, modifiers, support blockers and support
   enforcers. Studio never prints those as plastic. It names them when the project is opened, and offers:

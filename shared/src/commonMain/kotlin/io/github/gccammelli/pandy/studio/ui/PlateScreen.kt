@@ -28,12 +28,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.gcode.Feature
 import io.github.gccammelli.pandy.studio.model.Vec3
 import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.studio.PlateObject
 import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
@@ -77,14 +82,13 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
             studio.filaments.forEachIndexed { i, (f, color) ->
                 Row(Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(C.Fill).clickable { filamentSlot = i; sheet = "filament" }.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(color)).border(1.dp, C.Line, CircleShape), contentAlignment = Alignment.Center) {
-                        T("${i + 1}", 10.sp, if (hexColor(color).luminance() > .6f) Color.Black else Color.White, FontWeight.Bold)
-                    }
+                    FilamentDot(i, color, 18.dp)
                     Spacer(Modifier.width(6.dp)); T(f.string("filament_type") ?: f.name.substringBefore(" @"), 13.sp)
                 }
             }
+            if (studio.filaments.isNotEmpty() && studio.filaments.size < SliceJob.MAX_FILAMENTS)
+                Chip(Icons.Default.Add, "Filament") { filamentSlot = studio.filaments.size; sheet = "filament" }
             Chip(Icons.Default.GridView, studio.plate.shortLabel) { sheet = "plate" }
-            // One filament per plate for now: per-object filaments are not covered by the equivalence tests yet.
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Viewport(scene, ThemeMode.dark, Modifier.fillMaxSize(), locked = slicing, onMoved = { studio.invalidate() })
@@ -133,6 +137,13 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
         "filament" -> FilamentSheet(studio, filamentSlot, p) { sheet = null }
     }
 }
+
+/** Filament [slot]'s number on its colour. */
+@Composable
+private fun FilamentDot(slot: Int, color: String, size: Dp, selected: Boolean = false) =
+    Box(Modifier.size(size).clip(CircleShape).background(hexColor(color)).border(if (selected) 3.dp else 1.dp, if (selected) C.Accent else C.Line, CircleShape), contentAlignment = Alignment.Center) {
+        T("${slot + 1}", if (size > 24.dp) 13.sp else 10.sp, if (hexColor(color).luminance() > .6f) Color.Black else Color.White, FontWeight.Bold)
+    }
 
 private fun Color.luminance() = .299f * red + .587f * green + .114f * blue
 
@@ -273,6 +284,19 @@ private fun ObjectPanel(studio: Studio, o: PlateObject) {
             Spacer(Modifier.width(10.dp))
             Icon(Icons.Default.Close, "Deselect", Modifier.size(22.dp).clickable { scene.selected = null; scene.touch() }, tint = C.Sub)
         }
+        if (studio.filaments.size > 1) {
+            Gap(8.dp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Filament", 13.sp, C.Sub, modifier = Modifier.width(60.dp))
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    studio.filaments.forEachIndexed { i, (f, color) ->
+                        Box(Modifier.clip(CircleShape).clickable { studio.chooseFilament(o.id, i) }.padding(4.dp).semantics {
+                            contentDescription = "Filament ${i + 1}, ${f.string("filament_type") ?: f.name.substringBefore(" @")}"; selected = o.filament == i
+                        }) { FilamentDot(i, color, 32.dp, o.filament == i) }
+                    }
+                }
+            }
+        }
         Gap(8.dp)
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("Scale", 13.sp, C.Sub, modifier = Modifier.width(48.dp))
@@ -354,7 +378,9 @@ private fun PreviewPanel(studio: Studio, done: SliceState.Done) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // What Print hands over; null while the plate can't be printed.
             val print = done.run.sliced?.takeIf { done.warnings.isEmpty() }?.let { file ->
-                studio.printer?.let { StudioPrint(file, name, it.name, studio.usedFilaments(), done.nozzleVolumeTypes, done.run.warnings, studio.usedSpools()) }
+                val numbers = done.filaments?.map { it.id }
+                studio.printer?.let { StudioPrint(file, name, it.name, studio.usedFilaments(numbers), done.nozzleVolumeTypes, done.run.warnings, studio.usedSpools(numbers),
+                    done.filaments?.map { f -> f.nozzle }.orEmpty()) }
             }
             val ready = print != null
             Box(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(24.dp)).background(if (ready) C.Accent else C.Track)

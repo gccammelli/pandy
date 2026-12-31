@@ -80,3 +80,18 @@ fun slicedNozzleVolumeTypes(files: Map<String, ByteArray>): List<String>? {
     val value = Regex("""key="nozzle_volume_type"\s+value="([^"]*)"""").find(xml)?.groupValues?.get(1)?.trim() ?: return null
     return value.split(' ', ',').filter { it.isNotEmpty() }.map { VOLUME_TYPE_NAMES[it] ?: it }.ifEmpty { null }
 }
+
+/** A filament a sliced plate prints with: its number (from 1) and, on a two-nozzle printer, the nozzle it is for ("left", "right"). */
+data class SlicedFilament(val id: Int, val nozzle: String?)
+
+/**
+ * The filaments a sliced file prints with (Metadata/slice_info.config), in number order, or null when it doesn't say. The
+ * engine decides both: it leaves out a filament nothing is printed with, and puts each on a nozzle unless the job did.
+ */
+fun slicedFilaments(files: Map<String, ByteArray>): List<SlicedFilament>? {
+    val xml = files["Metadata/slice_info.config"]?.decodeToString() ?: return null
+    fun list(key: String) = Regex("""key="$key"\s+value="([^"]*)"""").find(xml)?.groupValues?.get(1).orEmpty().split(' ', ',').filter { it.isNotEmpty() }
+    val nozzles = if (list("nozzle_diameters").size > 1) list("filament_maps") else null // one number per filament of the job, 1 is the left nozzle
+    return Regex("""<filament\s[^>]*?\bid="(\d+)"""").findAll(xml).map { it.groupValues[1].toInt() }.distinct().sorted()
+        .map { id -> SlicedFilament(id, when (nozzles?.getOrNull(id - 1)) { "1" -> "left"; "2" -> "right"; else -> null }) }.toList().ifEmpty { null }
+}

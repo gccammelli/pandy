@@ -494,6 +494,20 @@ class StudioIntegrationTest {
         } finally { Repo.state.value = before }
     }
 
+    @Test fun sendingRefusesATrayThatCantPrintItsFilamentBeforeUploading() = runBlocking {
+        val now = printer()
+        val ams = now.loadedSpools().first { it.first < 128 }; val ext = now.loadedSpools().first { it.first >= 254 }
+        val print = plate(filament(1, ams.second.type, hex(ams.second.color)), filament(2, ext.second.type, hex(ext.second.color)))
+        val before = Repo.state.value
+        Repo.state.value = before.copy(printers = listOf(now))
+        try {
+            val e = assertFailsWith<ApiException> {
+                sendStudioPrint(print, now.serial, LanConfig("172.20.0.5", now.serial, "code", "X1C"), false, false, false, mapOf(1 to PickedSpool(ext.first, ext.second))) { error("nothing may be uploaded") }
+            }
+            assertEquals("A plate with several filaments takes them all from an AMS, not from an external spool.", e.message)
+        } finally { Repo.state.value = before }
+    }
+
     @Test fun aHolderWithoutASetFilamentIsNotSwappedForASpoolThatAppears() = runBlocking {
         val print = plate(filament(1, "PLA", "#FF8000"))
         // Confirmed on the external holder, whose filament isn't set; then the AMS reports, with a PLA.

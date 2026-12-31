@@ -5195,7 +5195,8 @@ class ScreenTest {
             compose.runOnIdle { back!!.invoke() } // leaving cancels the unfinished load and does not mark it done
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()
             compose.waitUntil(5000) { compose.waitForIdle(); calls.get()>=2 }
-            compose.waitForIdle()
+            // The call is counted before its failure reaches the screen.
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("3D preview unavailable").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("3D preview unavailable").assertExists() // the unreadable second attempt leaves a plain placeholder
             compose.runOnIdle { back!!.invoke() }
             compose.onNodeWithText("3D Preview").performScrollTo().performClick()

@@ -31,6 +31,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.colorHex
 import io.github.gccammelli.pandy.nozzleFlowLabel
@@ -138,14 +141,24 @@ val SWATCHES = listOf("#FFFFFF", "#161616", "#898989", "#D3D3D3", "#C12E1F", "#F
 fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val current = studio.filaments.getOrNull(slot)
-    var color by remember { mutableStateOf(current?.second) }
+    // A new filament starts with a colour the others don't have, so the plate shows which object gets it.
+    var color by remember { mutableStateOf(current?.second ?: SWATCHES.firstOrNull { s -> studio.filaments.none { it.second.equals(s, ignoreCase = true) } }) }
+    var nozzle by remember { mutableStateOf(studio.chosenNozzle(slot)) }
     Sheet(onDismiss, "Filament ${slot + 1}", confirm = null) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SWATCHES.take(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) studio.setColor(slot, s) } }
+            SWATCHES.take(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) { studio.setColor(slot, s); nozzle = studio.chosenNozzle(slot) } } }
         }
         Gap(6.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SWATCHES.drop(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) studio.setColor(slot, s) } }
+            SWATCHES.drop(10).forEach { s -> Swatch(s, color == s) { color = s; if (current != null) { studio.setColor(slot, s); nozzle = studio.chosenNozzle(slot) } } }
+        }
+        if (studio.twoNozzles && (current == null || studio.filaments.size > 1)) {
+            Gap(14.dp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T("Nozzle", 14.sp, C.Sub, modifier = Modifier.weight(1f))
+                val sides = listOf(null, "left", "right")
+                Segmented(listOf("Auto", "Left", "Right"), sides.indexOf(nozzle)) { nozzle = sides[it]; if (current != null) studio.chooseNozzle(slot, nozzle) }
+            }
         }
         Gap(14.dp)
         SearchField(query, "Search filaments") { query = it }
@@ -158,7 +171,7 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -
             if (p != null && loaded.isNotEmpty()) {
                 item { T("Loaded on ${p.name}", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 4.dp, bottom = 2.dp)) }
                 items(loaded) { f ->
-                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); onDismiss() }
+                    LoadedRow(studio, f, f.source == from) { preset -> studio.setFilament(slot, preset, colorHex(f.spool.color), f.source); if (f.source.nozzle == null) studio.chooseNozzle(slot, nozzle); onDismiss() } // a spool brings its own nozzle
                 }
                 item { T("All filaments", 14.sp, C.Sub, FontWeight.Medium, Modifier.padding(top = 12.dp, bottom = 2.dp)) }
             } else if (p != null && query.isBlank()) spoolsHint(studio, p)?.let { hint ->
@@ -166,7 +179,7 @@ fun FilamentSheet(studio: Studio, slot: Int, p: Printer? = null, onDismiss: () -
             }
             items(list) { f ->
                 val sel = from == null && current?.first?.name == f.name
-                Row(Modifier.fillMaxWidth().clickable { studio.setFilament(slot, f, color ?: SWATCHES[6]); onDismiss() }.padding(vertical = 12.dp),
+                Row(Modifier.fillMaxWidth().clickable { studio.setFilament(slot, f, color ?: SWATCHES[6]); if (current == null) studio.chooseNozzle(slot, nozzle); onDismiss() }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         T(f.name.substringBefore(" @"), 15.sp, if (sel) C.Accent else C.Text)
@@ -210,7 +223,7 @@ private fun LoadedRow(studio: Studio, f: LoadedFilament, selected: Boolean, onPi
 @Composable
 private fun RowScope.Swatch(hex: String, selected: Boolean, onClick: () -> Unit) =
     Box(Modifier.weight(1f).aspectRatio(1f).clip(CircleShape).background(hexColor(hex)).border(if (selected) 3.dp else 1.dp, if (selected) C.Accent else C.Line, CircleShape)
-        .clickable(onClick = onClick))
+        .clickable(onClick = onClick).semantics { contentDescription = "Colour $hex"; this.selected = selected })
 
 @Composable
 fun SearchField(value: String, hint: String, onChange: (String) -> Unit) =
