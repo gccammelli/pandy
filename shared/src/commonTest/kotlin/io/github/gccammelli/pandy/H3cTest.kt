@@ -5,6 +5,15 @@ import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
 
 class H3cTest {
+    @Test fun theP3cIsFoundBySerialAndTreatedAsAToolRack() {
+        assertEquals("P3C", modelName(null, "331000000000000"))
+        assertEquals("P3C", savedModel("Bambu printer", "331000000000000"))
+        assertEquals("P3C", modelName("Bambu Lab H3C", "331000000000000"))
+        assertTrue(rtspCamera("P3C"))
+        assertTrue(isToolRack("P3C"))
+        assertFalse(isToolRack("P2S"))
+    }
+
     @Test fun rackKeepsTheNinePhysicalAddressesAndBothClimateZones() {
         val p = h3cPrinter()
         val (a, spools) = p.ams.single()

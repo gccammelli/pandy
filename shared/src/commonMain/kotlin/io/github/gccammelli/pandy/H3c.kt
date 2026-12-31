@@ -3,10 +3,13 @@ package io.github.gccammelli.pandy
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C."
+/** The H3C and P3C: a rack of PrintTools instead of fixed nozzles, which takes commands Pandy doesn't have. */
+fun isToolRack(model: String) = model == "H3C" || model == "P3C"
+
+internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C and P3C."
 
 /** The refusal of a command for the PrintTools or spools: the rack takes none of the four-slot AMS's. */
-internal const val H3C_TOOL_BLOCK = "Use Bambu Studio for H3C PrintTool and spool commands"
+internal const val H3C_TOOL_BLOCK = "Use Bambu Studio for PrintTool and spool commands on the H3C and P3C"
 
 internal fun toolKind(code: String?) = when (code) {
     "HS01" -> "Standard"
