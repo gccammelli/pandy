@@ -2,6 +2,7 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.ui
 
+import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.ui.*
 
 import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
@@ -63,7 +64,7 @@ import kotlinx.coroutines.withContext
 
 /** Why the plate can't be printed on [p] now, or null. G-code is made for one printer and nozzle: never sent to another. */
 fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
-    if (p.model == "H3C") return H3C_PRINT_BLOCK
+    if (isToolRack(p.model)) return H3C_PRINT_BLOCK
     val preset = printerPreset(p.model, p.state("sensor.nozzle_diameter"))
     return when {
         !p.online -> "${p.name} is offline."
@@ -226,7 +227,7 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
         studioTrays(print, live, picked).withIndex().firstNotNullOfOrNull { (i, tray) -> trayProblem(print, live, i, tray) }?.let { throw ApiException(it) }
         val found = studioMismatches(print, live, picked)
         found.firstOrNull { it !in accepted }?.let {
-            throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, live.model == "H3C")} holds ${it.loaded}. Review the print and try again.")
+            throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, isToolRack(live.model))} holds ${it.loaded}. Review the print and try again.")
         }
         if (!found.containsAll(accepted)) changed() // the spool the user agreed to is no longer the one reported
         return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
@@ -293,16 +294,16 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
                 if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
-                T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
+                T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, isToolRack(p.model)), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
                 if (canChoose) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
             }
-            if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, p.model == "H3C")}) isn't loaded now, or was changed.${if (canChoose) "" else " Load a filament, or set it on the printer, to print."}", 13.sp, C.Orange, lh = 18.sp)
+            if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, isToolRack(p.model))}) isn't loaded now, or was changed.${if (canChoose) "" else " Load a filament, or set it on the printer, to print."}", 13.sp, C.Orange, lh = 18.sp)
             problems.getOrNull(i)?.let { T(it, 13.sp, C.Red, lh = 18.sp) }
             val same = trays.withIndex().filter { (j, other) -> j != i && tray >= 0 && other == tray }.mapNotNull { (j, _) -> print.filaments[j]["id"] }
             if (same.isNotEmpty()) T("Filament ${same.joinToString(" and ")} prints from this spool too.", 13.sp, C.Orange, lh = 18.sp)
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
             if (spool != null && mismatches.any { it.filament == i }) {
-                T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
+                T("${trayLabel(tray, isToolRack(p.model))} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)
             }
         }
         if (!Repo.demo && trays.withIndex().any { (i, tray) -> tray < 0 && i !in lost }) {
@@ -310,7 +311,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
             T(if (spools.isEmpty()) "Load this filament type on the printer, or pick the loaded one in Studio and slice again."
                 else "Tap the filament to choose a loaded spool, or load this type on the printer.", 13.sp, C.Sub, lh = 18.sp)
         }
-        if (p.model != "H3C" && !Repo.demo && savedLan == null) {
+        if (!isToolRack(p.model) && !Repo.demo && savedLan == null) {
             Gap(10.dp)
             OutlinedTextField(code, { code = it.trim() }, Modifier.fillMaxWidth(), enabled = !sending, singleLine = true,
                 label = { T("Printer access code", 14.sp, C.Sub) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -326,9 +327,9 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         title = { T(if (mismatches.isNotEmpty()) mismatchTitle(mismatches) else if (Repo.demo) "Start demo print?" else "Start print?", weight = FontWeight.Bold) },
         text = {
             Column {
-                if (mismatches.isNotEmpty()) { T(mismatchText(mismatches, p) { trayLabel(it, p.model == "H3C") } + " Choose the loaded filament in Studio and slice again to print it properly.", 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
+                if (mismatches.isNotEmpty()) { T(mismatchText(mismatches, p) { trayLabel(it, isToolRack(p.model)) } + " Choose the loaded filament in Studio and slice again to print it properly.", 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
                 val unknown = if (Repo.demo) emptyList() else unknownMaterials(p, print.filaments.map { it["type"].orEmpty() }, trays)
-                if (unknown.isNotEmpty()) { T(unknownText(unknown) { trayLabel(it, p.model == "H3C") }, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
+                if (unknown.isNotEmpty()) { T(unknownText(unknown) { trayLabel(it, isToolRack(p.model)) }, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
                 T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub)
             }
         },

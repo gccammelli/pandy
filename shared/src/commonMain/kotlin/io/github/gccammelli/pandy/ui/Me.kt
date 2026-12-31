@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalSpool
 import io.github.gccammelli.pandy.externalBadge
@@ -217,13 +218,13 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val filaments = info?.filaments.orEmpty()
     val mapping = info?.let { autoMapping(p, it.filaments) }
     val missingMapping = filaments.isNotEmpty() && mapping == null
-    val canSend = p.model != "H3C" && infoLoaded && info != null && !busy && !p.printing && !missingMapping
+    val canSend = !isToolRack(p.model) && infoLoaded && info != null && !busy && !p.printing && !missingMapping
     // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it. Not while the printer
     // prints: nothing can be sent then, and it needs its file service itself.
     // All of it is about this printer and this file: with another one, nothing found, asked or waited for holds any more.
     var check by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) }
     LaunchedEffect(p.serial, f.path, info, p.printing) {
-        if (info != null && p.model != "H3C" && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
+        if (info != null && !isToolRack(p.model) && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
     }
     val drawn = check // what this drawing of the sheet says; a tap can come when the check has got further
     val problems = (drawn as? PrintFileCheck.Problems)?.reasons
@@ -303,11 +304,11 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
                 Icon(Icons.Outlined.Share, "Share", tint = C.Text, modifier = Modifier.size(20.dp))
             }
         }
-        if (p.model == "H3C") T(H3C_PRINT_BLOCK, 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
+        if (isToolRack(p.model)) T(H3C_PRINT_BLOCK, 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
         else if (!infoLoaded) T("Reading print settings…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
         else if (info == null) T("Print settings could not be read, so this print is disabled.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         else if (missingMapping) T("Load matching filament before sending this print.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
-        if (p.model != "H3C" && info != null) {
+        if (!isToolRack(p.model) && info != null) {
             if (check == null && !p.printing) T("Checking this file for collisions…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (check == PrintFileCheck.Unknown) T("Pandy couldn't check this file for collisions.", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (problems != null) T(if (accepted) "Pandy found a possible problem in this file. You chose to print it anyway before." else "Pandy found a possible problem in this file.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
