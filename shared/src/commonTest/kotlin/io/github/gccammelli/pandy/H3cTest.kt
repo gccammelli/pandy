@@ -123,22 +123,27 @@ class H3cTest {
         val ha = object : HaBackend by FakeHomeAssistant() {
             override suspend fun post(path: String, body: String): String = error("Unexpected print request")
         }
-        val error = assertFailsWith<ApiException> {
-            ha.startPrint(h3cPrinter(), "cache/model.3mf", 1, listOf(8195), false, true, false)
+        for (model in listOf("H3C", "P3C")) {
+            val printer = h3cPrinter().let { Printer(it.info.copy(model = model), emptyMap()) }
+            val error = assertFailsWith<ApiException> {
+                ha.startPrint(printer, "cache/model.3mf", 1, listOf(8195), false, true, false)
+            }
+            assertEquals(H3C_PRINT_BLOCK, error.message)
         }
-        assertEquals(H3C_PRINT_BLOCK, error.message)
     }
 
     @Test fun legacySpoolCommandsCannotAddressTheToolRack() = runBlocking {
-        val printer = DirectPrinter(LanConfig("192.0.2.5", "32XTEST00000000", "", "H3C"), true,
-            { error("No printer connection expected") })
-        try {
-            for (op in listOf("load_filament", "set_filament", "unload_filament", "print_project_file",
-                    "ams_user_setting", "start_filament_drying", "stop_filament_drying", "select_extruder", "extrude_retract")) {
-                val error = assertFailsWith<ApiException> { printer.post("/api/services/bambu_lab/$op", "{}") }
-                assertTrue(error.message.orEmpty().contains("PrintTool"))
-            }
-        } finally { printer.stop() }
+        for ((model, serial) in listOf("H3C" to "32XTEST00000000", "P3C" to "331TEST00000000")) {
+            val printer = DirectPrinter(LanConfig("192.0.2.5", serial, "", model), true,
+                { error("No printer connection expected") })
+            try {
+                for (op in listOf("load_filament", "set_filament", "unload_filament", "print_project_file",
+                        "ams_user_setting", "start_filament_drying", "stop_filament_drying", "select_extruder", "extrude_retract")) {
+                    val error = assertFailsWith<ApiException> { printer.post("/api/services/bambu_lab/$op", "{}") }
+                    assertTrue(error.message.orEmpty().contains("PrintTool"))
+                }
+            } finally { printer.stop() }
+        }
     }
 
     @Test fun theMountedToolDoesNotSetTheFlowTypeOfTheWholeRack() {
