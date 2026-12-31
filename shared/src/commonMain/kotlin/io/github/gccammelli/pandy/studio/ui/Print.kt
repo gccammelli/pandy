@@ -40,6 +40,8 @@ import io.github.gccammelli.pandy.Printer
 import io.github.gccammelli.pandy.Repo
 import io.github.gccammelli.pandy.Spool
 import io.github.gccammelli.pandy.colorDistance
+import io.github.gccammelli.pandy.isAmsTrayId
+import io.github.gccammelli.pandy.trayNozzles
 import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.hasUsbStorage
 import io.github.gccammelli.pandy.uploadPrint
@@ -99,18 +101,57 @@ data class PickedSpool(val tray: Int, val type: String, val color: Long, val fil
 }
 
 /**
+ * Why filament [i] can't be printed from [tray], or null. On a two-nozzle printer each filament is sliced for one nozzle,
+ * which an AMS may not feed. A plate with several filaments also changes them by itself, which only an AMS does, and is
+ * refused when the nozzle can't be checked. A plate with one filament may print from an external spool, and goes as before
+ * when the file or the printer doesn't say the nozzle.
+ */
+internal fun trayProblem(print: StudioPrint, p: Printer, i: Int, tray: Int): String? {
+    val several = print.filaments.size > 1
+    if (tray < 0) return null
+    if (!isAmsTrayId(tray)) return if (several) "A plate with several filaments takes them all from an AMS, not from an external spool." else null
+    if (!p.isDualNozzle) return null
+    val nozzle = print.nozzles.getOrNull(i)
+        ?: return if (several) "The sliced file doesn't say which nozzle this filament is for. Slice the plate again." else null
+    val fed = p.trayNozzles(tray)
+        ?: return if (several) "Pandy doesn't know which nozzle ${trayLabel(tray)} feeds, and this filament is for the $nozzle one." else null
+    return if (nozzle in fed) null else "This filament was sliced for the $nozzle nozzle, and ${trayLabel(tray)} feeds the ${fed.first()} one. " +
+        "Choose another spool, or set the filament's nozzle in Studio and slice again."
+}
+
+/** Why none of the loaded spools of filament [i]'s type can print it, or null when one can or none is loaded. */
+internal fun noSpoolReason(print: StudioPrint, p: Printer, i: Int): String? {
+    val reasons = p.loadedSpools().holding(print.filaments[i]["type"]).sortedBy { it.first in 247..255 }.map { trayProblem(print, p, i, it.first) }
+    return reasons.firstOrNull()?.takeIf { null !in reasons }
+}
+
+/**
  * The loaded spool for each filament the plate uses (in [StudioPrint.filaments] order): the one chosen in [picked]
  * (by filament index) while that same spool is still loaded, else same type, nearest colour, from an AMS before the external
- * spool (whose filament is only what was last set for it); -1 when none is loaded.
+ * spool (whose filament is only what was last set for it); -1 when none is loaded. With several filaments each matched one
+ * gets a spool of its own, closest colours first, that can print it ([trayProblem]); only a choice shares one, and the sheet says so.
  * A printer without an AMS prints a one-filament plate from its external spool.
  */
 fun studioTrays(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<Int> {
     val loaded = p.loadedSpools()
+    if (print.filaments.size > 1) {
+        val matched = IntArray(print.filaments.size) { -1 }
+        val eligible = print.filaments.flatMapIndexed { i, f ->
+            loaded.holding(f["type"]).filter { (tray, _) -> trayProblem(print, p, i, tray) == null }
+                .map { (tray, s) -> Triple(colorDistance(s.color, io.github.gccammelli.pandy.hexColor(f["color"])), i, tray) }
+        }.sortedWith(compareBy({ it.first }, { it.second }, { it.third }))
+        eligible.forEach { (_, i, tray) -> if (matched[i] < 0 && tray !in matched) matched[i] = tray }
+        val trays = matched.mapIndexed { i, tray -> picked[i]?.takeIf { c -> loaded.any { (t, s) -> PickedSpool(t, s) == c } }?.tray ?: tray }.toMutableList()
+        // A choice can free the spool a filament was matched to before: one left without takes it.
+        eligible.forEach { (_, i, tray) -> if (trays[i] < 0 && tray !in trays) trays[i] = tray }
+        return trays
+    }
     return print.filaments.mapIndexed { i, f ->
-        val sameType = loaded.holding(f["type"])
+        // A spool feeding the other nozzle is matched only when no other holds the type, so the sheet can say why.
+        val sameType = loaded.holding(f["type"]).let { all -> all.filter { trayProblem(print, p, i, it.first) == null }.ifEmpty { all } }
         picked[i]?.takeIf { c -> loaded.any { (tray, s) -> PickedSpool(tray, s) == c } }?.tray
             ?: (sameType.filter { it.first !in 247..255 }.ifEmpty { sameType }).minByOrNull { colorDistance(it.second.color, io.github.gccammelli.pandy.hexColor(f["color"])) }?.first
-            ?: if (print.filaments.size == 1) p.unmatchedFallbackTray() else -1
+            ?: p.unmatchedFallbackTray()
     }
 }
 
@@ -139,7 +180,7 @@ fun requireStudioPicks(print: StudioPrint, p: Printer, picked: Map<Int, PickedSp
 /** The printer's tray for each of the file's filament slots (-1 for slots the plate doesn't use), or null if a spool is missing. */
 fun studioMapping(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> = emptyMap()): List<Int>? {
     val trays = studioTrays(print, p, picked)
-    if (trays.isEmpty() || trays.any { it < 0 }) return null
+    if (trays.isEmpty() || trays.any { it < 0 } || trays.withIndex().any { (i, tray) -> trayProblem(print, p, i, tray) != null }) return null
     val ids = print.filaments.map { it["id"]?.toIntOrNull() ?: return null }
     return List(ids.max()) { slot -> ids.indexOf(slot + 1).let { if (it < 0) -1 else trays[it] } }
 }
@@ -182,6 +223,7 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
         // A chosen spool that is gone or replaced is never swapped for a matched one without the user seeing it.
         requireStudioPicks(print, live, picked)
         if (shown != null && studioSources(print, live, picked) != shown) changed()
+        studioTrays(print, live, picked).withIndex().firstNotNullOfOrNull { (i, tray) -> trayProblem(print, live, i, tray) }?.let { throw ApiException(it) }
         val found = studioMismatches(print, live, picked)
         found.firstOrNull { it !in accepted }?.let {
             throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, live.model == "H3C")} holds ${it.loaded}. Review the print and try again.")
@@ -228,13 +270,14 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val holder = p.unmatchedFallbackTray().takeIf { tray -> print.filaments.size == 1 && tray >= 0 && spools.none { it.first == tray } }
     val canChoose = spools.isNotEmpty() || (lost.isNotEmpty() && holder != null)
     val mismatches = studioMismatches(print, p, picked).filter { it.filament !in lost }
-    val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 })
+    val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> if (tray < 0 && i !in lost) noSpoolReason(print, p, i) else trayProblem(print, p, i, tray) }
+    val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 } && problems.all { it == null })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = {
             // Each filament goes to the spool shown now, matched ones included, or the send stops.
             val sources = studioSources(print, p, picked)
             confirm = (picked + sources.withIndex().mapNotNull { (i, source) -> source.second?.let { i to it } }) to sources
-        }, confirmEnabled = ready && !sending) {
+        }, confirmEnabled = ready && !sending, scrolls = true) { // a plate can have more filaments than a small screen holds
         T(print.name.removeSuffix(".gcode.3mf"), 16.sp, weight = FontWeight.Medium)
         Gap(2.dp)
         T("${p.name} · ${print.printer.removePrefix("Bambu Lab ")}" + (nozzleFlowLabel(print.nozzleVolumeTypes)?.let { " · $it" } ?: ""), 13.sp, C.Sub)
@@ -248,12 +291,15 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(f["color"].orEmpty())).border(1.dp, C.Line, CircleShape))
                 Spacer(Modifier.width(10.dp))
-                T("${f["id"]} · ${f["type"]}", 15.sp, modifier = Modifier.weight(1f))
+                T("${f["id"]} · ${f["type"]}" + (print.nozzles.getOrNull(i)?.let { " · $it nozzle" } ?: ""), 15.sp, modifier = Modifier.weight(1f))
                 if (spool != null) { SpoolDot(Color(spool.color)); Spacer(Modifier.width(8.dp)) }
                 T(if (i in lost) (if (canChoose) "Choose a spool" else "No spool") else if (Repo.demo && tray < 0) "Demo spool" else trayLabel(tray, p.model == "H3C"), 14.sp, if (tray < 0 && !Repo.demo) C.Red else C.Sub)
                 if (canChoose) { Spacer(Modifier.width(6.dp)); T("⌄", 18.sp, C.Sub) }
             }
             if (i in lost) T("The spool picked for this filament (${trayLabel(picked.getValue(i).tray, p.model == "H3C")}) isn't loaded now, or was changed.${if (canChoose) "" else " Load a filament, or set it on the printer, to print."}", 13.sp, C.Orange, lh = 18.sp)
+            problems.getOrNull(i)?.let { T(it, 13.sp, C.Red, lh = 18.sp) }
+            val same = trays.withIndex().filter { (j, other) -> j != i && tray >= 0 && other == tray }.mapNotNull { (j, _) -> print.filaments[j]["id"] }
+            if (same.isNotEmpty()) T("Filament ${same.joinToString(" and ")} prints from this spool too.", 13.sp, C.Orange, lh = 18.sp)
             // The plate's temperatures are for the sliced type: say so when the chosen spool is another one.
             if (spool != null && mismatches.any { it.filament == i }) {
                 T("${trayLabel(tray, p.model == "H3C")} holds ${spool.type}; this plate was sliced for ${f["type"]}. Slice it again in Studio with that filament.", 13.sp, C.Red, lh = 18.sp)

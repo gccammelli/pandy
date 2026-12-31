@@ -69,6 +69,16 @@ G1 X2 Y0 E1
         assertEquals(listOf(10f, 0.1f, 5f, -0.5f, 2f), xs)
     }
 
+    /** Bambu's filament change names trays, temperatures and nozzles with a T in the middle of other commands. */
+    @Test fun aToolIsOnlyChangedByALineOfItsOwn() {
+        val code = "M83\nT1\nG1 X1 E1\nM620.11 P1 I0 E-5 T5\nM620.10 A0 F299 L100 H0.4 T240 P220 S1\nG150.1 T0\nSYNC T8\nG1 X2 E1\n T0 H-1\nG1 X3 E1\n"
+        assertEquals(listOf(1, 1, 0), parse(code).layers.single().tools.map { it.toInt() })
+    }
+
+    @Test fun aLineNumberDoesNotHideAToolChange() {
+        assertEquals(listOf(1, 2), parse("M83\nT1\nG1 X1 E1\nN10 T2\nG1 X2 E1\n").layers.single().tools.map { it.toInt() })
+    }
+
     @Test fun toolSelectionIgnoresOutOfRangeAndFractionalValues() {
         val code = "M83\nT1\nG1 X1 E1\nT150\nG1 X2 E1\nT2.5\nG1 X3 E1\nT-1\nG1 X4 E1\nT7\nG1 X5 E1\n"
         assertEquals(listOf(1, 1, 1, 1, 7), parse(code).layers.single().tools.map { it.toInt() })

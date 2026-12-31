@@ -349,8 +349,17 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
     val printers = all.filter { it.s("via_device_id") == null }
     return printers.map { p ->
         val children = all.filter { it.s("via_device_id") == p.s("id") }
-        var nextHtId = 128
-        val ams = children.filter { c -> byDevice[c.s("id")].orEmpty().any { it.s("translation_key") == "tray" || it.s("entity_id")?.contains("tray") == true } }.mapIndexed { i, c ->
+        fun unitNumber(c: JsonObject) = c.a("identifiers")!!.mapNotNull { id -> // every device here was chosen for having identifiers
+            val value = id.jsonArray.getOrNull(1) as? JsonPrimitive
+            Regex("""(?i)(?:^|_)ams_?(\d+)$""").find(value?.contentOrNull.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+        }.firstOrNull()
+        val units = children.filter { c -> byDevice[c.s("id")].orEmpty().any { it.s("translation_key") == "tray" || it.s("entity_id")?.contains("tray") == true } }
+        val numbered = units.mapNotNull(::unitNumber).toSet()
+        // Units without a number count up in their order, each kind by itself: an AMS HT listed first doesn't move the AMS's trays.
+        val free = (0..127).asSequence().filter { it !in numbered }.iterator()
+        // An HT unit comes after those listed before it, and never takes a number that another unit has.
+        var nextHt = 128
+        val ams = units.mapIndexed { i, c ->
             val rows = byDevice.getValue(c.s("id")) // this device has tray entities (see the filter above)
             val trays = rows.filter { it.s("translation_key") == "tray" || it.s("entity_id")?.contains("tray") == true }.mapNotNull { r ->
                 val n = Regex("""tray_(\d+)$""").find(r.s("unique_id").orEmpty())?.groupValues?.get(1)?.toIntOrNull()
@@ -358,10 +367,7 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
                     ?: return@mapNotNull null
                 n to r.s("entity_id")!!
             }.toMap()
-            val protocolId = c.a("identifiers")!!.mapNotNull { id -> // every device here was chosen for having identifiers
-                val value = id.jsonArray.getOrNull(1) as? JsonPrimitive
-                Regex("""(?i)(?:^|_)ams_?(\d+)$""").find(value?.contentOrNull.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
-            }.firstOrNull()
+            val protocolId = unitNumber(c)
             val rawModel = c.s("model") ?: "AMS"
             val hw = c.s("hw_version") ?: c.s("hw_ver") ?: ""
             val name = c.s("name_by_user") ?: c.s("name") ?: ""
@@ -376,8 +382,9 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
                 else -> rawModel
             }
             val singleSlot = isHt
-            if (protocolId != null && protocolId >= 128) nextHtId = maxOf(nextHtId, protocolId + 1)
-            AmsInfo(c.s("id")!!, i + 1, model, keyed(c.s("id")), trays, protocolId ?: if (singleSlot) nextHtId++ else null)
+            if (protocolId != null && protocolId >= 128) nextHt = maxOf(nextHt, protocolId + 1)
+            AmsInfo(c.s("id")!!, i + 1, model, keyed(c.s("id")), trays,
+                protocolId ?: if (singleSlot) { while (nextHt in numbered) nextHt++; nextHt++ } else if (model == "AMS 3H") null else free.next())
         }
         val extChildren = children.filter { c -> byDevice[c.s("id")].orEmpty().any { it.s("translation_key") == "external_spool" } }
             .sortedBy { c ->
@@ -514,6 +521,8 @@ class Printer(val info: PrinterInfo, private val states: Map<String, Entity>) {
     fun amsTemp(a: AmsInfo) = a.ids["sensor.ams_temp"]?.let { states[it] }?.celsius
     /** The nozzle an AMS is connected to on a dual-nozzle printer ("left", "right", or "track_switch"). */
     fun amsConnectedNozzle(a: AmsInfo): String? = a.ids["sensor.connected_nozzle"]?.let { states[it]?.state }
+    /** Whether [amsConnectedNozzle] is only the usual side for that AMS's place, because the printer didn't report one. */
+    fun amsNozzleAssumed(a: AmsInfo): Boolean = a.ids["sensor.connected_nozzle"]?.let { states[it]?.attrs?.s("assumed") } == "true"
     /** A boolean setting exposed by an AMS; null means this firmware/integration did not report it. */
     fun amsFlag(a: AmsInfo, key: String): Boolean? = a.ids["switch.$key"]?.let { id -> states[id]?.flag }
     /** null when the printer reports no drying state (missing, unavailable or unknown): it must not be read as "not drying". */
@@ -786,12 +795,15 @@ fun AmsInfo.isAms2Pro() = model != "AMS 3H" && !isSingleSlot() && !model.contain
     ids.keys.any { it.contains("drying") }
 )
 fun AmsInfo.supportsDrying() = isAms2Pro() || isHt || isSingleSlot()
-fun AmsInfo.displayName() = if (model == "AMS 3H") model else if (isSingleSlot()) "AMS HT" else "AMS ${'A' + index - 1}"
+fun AmsInfo.displayName() = if (model == "AMS 3H") model else if (isSingleSlot()) "AMS HT" else "AMS ${letter()}"
 fun AmsInfo.modelBadge(): String? = when {
     isAms2Pro() -> "AMS 2 Pro"
     model.contains("Lite", ignoreCase = true) -> "AMS Lite"
     else -> null
 }
+
+/** The unit's letter, by its number as the printer counts it, not by the order Home Assistant lists the units in; HT units have their own. */
+fun AmsInfo.letter(): Char = 'A' + if (isSingleSlot()) amsId() - 128 else amsId()
 
 /** The protocol's AMS unit ID; unlike [index], HT units start at 128. */
 fun AmsInfo.amsId(): Int = protocolId?.takeIf { !isSingleSlot() || it >= 128 } ?: if (isSingleSlot()) 128 else index - 1
@@ -812,7 +824,7 @@ fun AmsInfo.slotForTrayId(id: Int): Int? {
 
 fun isAmsTrayId(id: Int) = id in 0..103 || id in 128..135
 
-fun AmsInfo.slotLabel(slot: Int) = if (model == "AMS 3H") "Tool ${slot + 1}" else "${'A' + index - 1}${slot + 1}"
+fun AmsInfo.slotLabel(slot: Int) = when { model == "AMS 3H" -> "Tool ${slot + 1}"; isSingleSlot() -> "HT ${letter()}"; else -> "${letter()}${slot + 1}" }
 
 /** The spool currently feeding the toolhead (from AMS or external holder). */
 fun Printer.activeSpool(): Pair<String, Spool>? {
@@ -894,6 +906,17 @@ fun Printer.nozzleHasAms(side: String): Boolean {
             "right" -> side.equals("right", ignoreCase = true)
             else -> false
         }
+    }
+}
+
+/** The nozzles the AMS with [tray] feeds on a two-nozzle printer ("left", "right"; both through a track switch), or null when the printer hasn't said. */
+fun Printer.trayNozzles(tray: Int): Set<String>? {
+    val (unit, _) = ams.firstOrNull { (a, _) -> a.slotForTrayId(tray) != null } ?: return null
+    if (amsNozzleAssumed(unit)) return null
+    return when (val side = amsConnectedNozzle(unit)?.lowercase()) {
+        "track_switch" -> setOf("left", "right")
+        "left", "right" -> setOf(side)
+        else -> null
     }
 }
 

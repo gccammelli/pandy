@@ -10,6 +10,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -37,9 +39,11 @@ import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.gcode.GcodeParser
 import io.github.gccammelli.pandy.studio.io.Stl
 import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceOutcome
 import io.github.gccammelli.pandy.studio.slicer.SliceRun
-import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.slicer.SlicedFilament
 import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.studio.studio.ViewMode
@@ -107,8 +111,10 @@ class PlateScreenTest {
     /** Saves the screen for the pull request, when PANDY_FLOW_EVIDENCE names a folder. */
     private fun evidence(name: String) {
         val dir = System.getenv("PANDY_FLOW_EVIDENCE") ?: return
+        compose.mainClock.advanceTimeBy(500) // a sheet slides in
         compose.runOnIdle {
-            val view = compose.activity.window.decorView
+            // The topmost window: a sheet is a dialog of its own.
+            val view = android.view.inspector.WindowInspector.getGlobalWindowViews().last()
             val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
             view.draw(android.graphics.Canvas(bmp))
             java.io.File(dir).apply { mkdirs() }.resolve("$name.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
@@ -161,15 +167,20 @@ class PlateScreenTest {
         text("Size").assertDoesNotExist()
     }
 
-    @Test fun theNozzleSheetSetsEachNozzleOfATwoNozzlePrinter() {
+    /** The profiles with an X2D, which has two nozzles, in two sizes. */
+    private fun withX2D(): Map<String, String> {
         val x2d = "Bambu Lab X2D 0.4 nozzle"; val x2d6 = "Bambu Lab X2D 0.6 nozzle"
         fun machine(name: String, d: String) = """{"type":"machine","name":"$name","instantiation":"true","printer_model":"Bambu Lab X2D","nozzle_diameter":["$d","$d"],
             "extruder_type":["Direct Drive","Bowden"],"extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow,Direct Drive E3D High Flow","Bowden Standard,Bowden High Flow"],
             "default_filament_profile":["Bambu PLA Basic @BBL X1C"],"printable_height":"260"}"""
-        val two = files.mapValues { (_, v) -> v.replace("\"Bambu Lab A1 mini 0.4 nozzle\"]", "\"Bambu Lab A1 mini 0.4 nozzle\",\"$x2d\",\"$x2d6\"]") } + mapOf(
+        return files.mapValues { (_, v) -> v.replace("\"Bambu Lab A1 mini 0.4 nozzle\"]", "\"Bambu Lab A1 mini 0.4 nozzle\",\"$x2d\",\"$x2d6\"]") } + mapOf(
             "profiles/BBL.json" to files.getValue("profiles/BBL.json").replace("\"machine_list\":[", "\"machine_list\":[{\"name\":\"$x2d\",\"sub_path\":\"machine/x2d.json\"},{\"name\":\"$x2d6\",\"sub_path\":\"machine/x2d6.json\"},"),
             "profiles/BBL/machine/x2d.json" to machine(x2d, "0.4"), "profiles/BBL/machine/x2d6.json" to machine(x2d6, "0.6"))
-        val studio = loadedStudio(StudioTestHost(two), x2d)
+    }
+
+    @Test fun theNozzleSheetSetsEachNozzleOfATwoNozzlePrinter() {
+        val x2d = "Bambu Lab X2D 0.4 nozzle"; val x2d6 = "Bambu Lab X2D 0.6 nozzle"
+        val studio = loadedStudio(StudioTestHost(withX2D()), x2d)
         studio.setConnectedNozzles(x2d, listOf("High Flow", "Standard"), "A")
         val screen = androidx.compose.runtime.mutableStateOf(true)
         compose.setContent {
@@ -192,6 +203,50 @@ class PlateScreenTest {
         compose.runOnIdle { assertEquals(x2d6, studio.printer!!.name); assertEquals(null, studio.nozzleVolumeTypes()) }
         text("Done").performClick()
         text("Nozzles").assertDoesNotExist(); text("0.6 mm").assertExists()
+    }
+
+    @Test fun aSecondFilamentIsAddedAndGivenToAnObject() {
+        cube(); studio.addSample("Robbie", Shapes.box(20f, 20f, 20f))
+        val (mochi, robbie) = scene.objects.toList()
+        show()
+        compose.onNodeWithContentDescription("Filament 1, PLA").assertDoesNotExist() // nothing to choose from yet
+        text("Filament").performScrollTo()
+        evidence("several-filaments-one")
+        text("Filament").performClick()
+        text("Filament 2").assertExists(); text("Nozzle").assertDoesNotExist() // the X1 Carbon has one
+        evidence("several-filaments-sheet")
+        text("Bambu PETG HF").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("Bambu PLA Basic @BBL X1C", "Bambu PETG HF @BBL X1C"), studio.filaments.map { it.first.name })
+            assertEquals(2, studio.filaments.map { it.second.uppercase() }.distinct().size, "a new filament gets a colour of its own")
+            assertEquals(listOf(0, 0), scene.objects.map { it.filament }, "and no object until one is given it")
+            assertEquals(robbie.id, scene.selected)
+        }
+        compose.onNodeWithContentDescription("Filament 1, PLA").assertIsSelected()
+        compose.onNodeWithContentDescription("Filament 2, PETG").assertIsNotSelected().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(0, mochi.filament); assertEquals(1, robbie.filament) }
+        evidence("several-filaments-object")
+        text("PETG").performClick(); text("Remove this filament").performClick()
+        compose.runOnIdle { assertEquals(1, studio.filaments.size); assertEquals(listOf(0, 0), scene.objects.map { it.filament }) }
+        compose.onNodeWithContentDescription("Filament 1, PLA").assertDoesNotExist()
+    }
+
+    @Test fun onTwoNozzlesAFilamentCanBeGivenItsNozzle() {
+        val two = loadedStudio(StudioTestHost(withX2D()), "Bambu Lab X2D 0.4 nozzle")
+        show(two)
+        text("PLA").performClick()
+        text("Nozzle").assertDoesNotExist() // one filament: the slicer's choice makes no difference
+        compose.onNodeWithContentDescription("Close").performClick()
+        text("Filament").performScrollTo().performClick()
+        text("Auto").assertExists(); text("Right").performClick()
+        evidence("several-filaments-nozzle")
+        text("Bambu PLA Basic").performClick()
+        compose.runOnIdle { assertEquals(listOf(null, "right"), listOf(two.chosenNozzle(0), two.chosenNozzle(1))) }
+        compose.onAllNodesWithText("PLA").onFirst().performClick()
+        text("Left").performClick()
+        compose.runOnIdle { assertEquals("left", two.chosenNozzle(0)) }
+        text("Auto").performClick()
+        compose.runOnIdle { assertNull(two.chosenNozzle(0)) }
     }
 
     @Test fun theBuildPlateChipOpensItsPickerAndChoosesCoolPlate() {
@@ -381,11 +436,12 @@ class PlateScreenTest {
 
     private val gcode = "; total estimated time: 1h 41m 21s\n; total filament length [mm] : 3716.44\n; total filament weight [g] : 11.17\nM83\n" +
         "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n; FEATURE: Outer wall\nG1 X1 Y0 Z0.2 E0.5\n; FEATURE: Sparse infill\nG1 X2 Y0 E0.5\n; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; FEATURE: Outer wall\nG1 X3 Y0 Z0.4 E0.5\n"
-    private fun sliced(warnings: List<String> = emptyList(), slicerWarnings: List<String> = emptyList(), file: ByteArray? = byteArrayOf(1, 2, 3)) {
+    private fun sliced(warnings: List<String> = emptyList(), slicerWarnings: List<String> = emptyList(), file: ByteArray? = byteArrayOf(1, 2, 3),
+                       studio: Studio = this.studio, filaments: List<SlicedFilament>? = null) {
         val model = GcodeParser.parse(gcode)
         val run = SliceRun(SliceOutcome(0, "Success."), 0, file, 10, emptyList(), null, slicerWarnings)
-        scene.preview = model; scene.layerLow = 1; scene.layerHigh = model.layers.size; scene.mode = ViewMode.PREVIEW
-        studio.state = SliceState.Done(run, model, warnings)
+        studio.scene.apply { preview = model; layerLow = 1; layerHigh = model.layers.size; mode = ViewMode.PREVIEW }
+        studio.state = SliceState.Done(run, model, warnings, filaments = filaments)
     }
 
     @Test fun whatTheSlicerWarnedAboutIsShownAndGoesToThePrintSheet() {
@@ -420,6 +476,31 @@ class PlateScreenTest {
         compose.onNodeWithContentDescription("Save").performClick()
         compose.runOnIdle { assertEquals(listOf("Mochi.gcode.3mf"), saved) }
         text("Saved to Downloads.").assertExists()
+    }
+
+    /** The print goes by what the sliced file lists: its filaments' numbers and the nozzle each was sliced for. */
+    @Test fun aPlateWithSeveralFilamentsIsHandedToPrintingWithTheirNumbersAndNozzles() {
+        val two = loadedStudio(StudioTestHost(withX2D()), "Bambu Lab X2D 0.4 nozzle")
+        val pla = two.filaments.single().first
+        two.setFilament(1, pla, "#112233"); two.setFilament(2, pla, "#FFFFFF")
+        two.addSample("Mochi", Shapes.box(20f, 20f, 20f))
+        sliced(studio = two, filaments = listOf(SlicedFilament(1, "right"), SlicedFilament(3, "left")))
+        show(two)
+        text("Print").performClick()
+        compose.runOnIdle {
+            val p = assertNotNull(StudioSession.print)
+            assertEquals(listOf("1" to "#00AE42", "3" to "#FFFFFF"), p.filaments.map { it["id"] to it["color"] })
+            assertEquals(listOf<String?>("right", "left"), p.nozzles)
+        }
+    }
+
+    @Test fun aFullPlateOffersNoMoreFilaments() {
+        val pla = studio.filaments.single().first
+        repeat(SliceJob.MAX_FILAMENTS - 2) { studio.setFilament(it + 1, pla, "#112233") }
+        show()
+        text("Filament").assertExists()
+        compose.runOnIdle { studio.setFilament(SliceJob.MAX_FILAMENTS - 1, pla, "#112233") }
+        text("Filament").assertDoesNotExist()
     }
 
     @Test fun warningsBlockPrintingAndTreeSupportsCarryANote() {

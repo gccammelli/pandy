@@ -31,8 +31,17 @@ data class SliceJob(
      * checks against the nozzles it has.
      */
     val nozzleVolumeTypes: List<String>? = null,
+    /**
+     * Each filament's colour ("#RRGGBB"), or null for a plate with one filament. The engines work out from them how much a
+     * change from one filament to the next has to flush: Bambu Studio slices no plate with several filaments without them.
+     */
+    val filamentColors: List<String>? = null,
+    /** The nozzle each filament is printed with on a two-nozzle printer (1 is the left one, 2 the right), or null to let the engine choose. */
+    val filamentMap: List<Int>? = null,
 ) {
     init {
+        require(filamentColors == null || filamentColors.size == filaments.size && filamentColors.all(COLOR::matches)) { "Invalid filament colors." }
+        require(filamentMap == null || filamentMap.size == filaments.size && filamentMap.all { it in 1..MAX_EXTRUDERS }) { "Invalid filament map." }
         nozzleVolumeTypes?.let { t ->
             require(t.size in 1..MAX_EXTRUDERS && t.all { it in NOZZLE_VOLUME_TYPES }) { "Invalid nozzle volume type." }
         }
@@ -95,18 +104,22 @@ data class SliceJob(
 
     /**
      * The slicer's arguments, relative to the job directory; the runner appends --outputdir. As the plugin's, which adds
-     * the prime tower's place: a plate with one filament has no tower. Without `--arrange 0` the engines rearrange the plate.
+     * the prime tower's place. Without `--arrange 0` the engines rearrange the plate. Colours and nozzles go on the command
+     * line because OrcaSlicer takes no colour from a filament preset, and neither engine a filament map from a process preset.
      */
     fun arguments(): List<String> = listOf(
         "--load-settings", "machine.json;process.json",
         "--load-filaments", filaments.indices.joinToString(";") { "filament${it + 1}.json" },
-    ) + nozzleVolumeTypes.orEmpty().let { if (it.isEmpty()) emptyList() else listOf("--nozzle-volume-type", it.joinToString(",")) } + listOf(
+    ) + nozzleVolumeTypes.orEmpty().let { if (it.isEmpty()) emptyList() else listOf("--nozzle-volume-type", it.joinToString(",")) } +
+        filamentColors.orEmpty().let { if (it.isEmpty()) emptyList() else listOf("--filament-colour", it.joinToString(";")) } +
+        filamentMap.orEmpty().let { if (it.isEmpty()) emptyList() else listOf("--filament-map-mode", "Manual", "--filament-map", it.joinToString(",")) } + listOf(
         "--arrange", "0", "--slice", "0", "--export-3mf", OUTPUT, "model.3mf",
     )
 
     override fun equals(other: Any?) = other is SliceJob && other.model3mf.contentEquals(model3mf) && other.printer == printer &&
         other.process == process && other.filaments == filaments && other.processOverrides == processOverrides &&
-        other.filamentOverrides == filamentOverrides && other.nozzleVolumeTypes == nozzleVolumeTypes
+        other.filamentOverrides == filamentOverrides && other.nozzleVolumeTypes == nozzleVolumeTypes &&
+        other.filamentColors == filamentColors && other.filamentMap == filamentMap
     override fun hashCode() = (model3mf.contentHashCode() * 31 + printer.hashCode()) * 31 + nozzleVolumeTypes.hashCode()
 
     companion object {
@@ -118,6 +131,9 @@ data class SliceJob(
          * "Hybrid" is the GUI's mix of several nozzles on one extruder, and Orca's "Extra High Flow" is unknown to Bambu.
          */
         val NOZZLE_VOLUME_TYPES = setOf("Standard", "High Flow", "TPU High Flow", "E3D High Flow")
+        /** Filaments a job has at most, as the plugin takes them. */
+        const val MAX_FILAMENTS = 16
+        private val COLOR = Regex("#[0-9A-Fa-f]{6}")
         private val pretty = Json { prettyPrint = true }
         private fun json(o: JsonObject) = pretty.encodeToString(JsonObject.serializer(), o).encodeToByteArray()
     }

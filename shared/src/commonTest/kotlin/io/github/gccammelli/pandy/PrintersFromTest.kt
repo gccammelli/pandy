@@ -50,11 +50,49 @@ class PrintersFromTest {
         assertFalse(first.ids.values.any { it == "sensor.unkeyed" || it == "sensor.disabled" || it == "sensor.foreign" })
         assertEquals(listOf("a0", "a1", "ht", "ht2", "ht3", "lite"), first.ams.map { it.haId })
         assertEquals(mapOf(1 to "sensor.tray1", 3 to "sensor.tray_n"), first.ams[0].trays) // a tray without a number is ignored
-        assertEquals(listOf(0, 1, 128, 129, 129, null), first.ams.map { it.protocolId }) // N3S without an id takes the next free high-temperature id
+        assertEquals(listOf(0, 1, 128, 130, 129, 2), first.ams.map { it.protocolId }) // units without an id take the next free one of their kind, never one another unit has
         assertEquals(listOf("sensor.external"), first.external); assertEquals("ext", first.externalDevice)
         val second = printers.last()
         assertEquals("SERIAL2", second.name); assertEquals("", second.model); assertNull(second.firmware)
         assertTrue(second.ams.isEmpty()); assertTrue(second.external.isEmpty()); assertNull(second.externalDevice)
+    }
+
+    /** Home Assistant gives an AMS its serial number, not its place: a print must still name the right tray. */
+    @Test fun anAmsHtListedFirstDoesNotMoveTheTraysOfTheAms() {
+        fun trays(vararg units: Pair<String, String>): List<Int> {
+            val devices = array("[" + (listOf("""{"id":"p","name":"P","model":"X1C","identifiers":[["bambu_lab","S"]]}""") +
+                units.map { (id, model) -> """{"id":"$id","via_device_id":"p","model":"$model","identifiers":[["bambu_lab","0060$id"]]}""" }).joinToString(",") + "]")
+            val entities = array("[" + units.joinToString(",") { (id, _) -> entity("sensor.$id", id, "tray", "S_${id}_tray_1") } + "]")
+            return printersFrom(devices, entities).single().ams.map { it.trayId(0) }
+        }
+        assertEquals(listOf(128, 0, 4), trays("ht" to "AMS HT", "a" to "AMS", "b" to "AMS 2 Pro"))
+        assertEquals(listOf(0, 128, 4, 129), trays("a" to "AMS", "ht" to "AMS HT", "b" to "AMS", "ht2" to "AMS HT"))
+        assertEquals(listOf(0, 4), trays("a" to "AMS", "b" to "AMS"))
+    }
+
+    /** The letters shown for trays are the print sheet's: by the unit's number, not its place in Home Assistant's list. */
+    @Test fun unitLettersFollowTheirNumbersAndTwoHtsNeverShareOne() {
+        val models = listOf("h" to "AMS HT", "a" to "AMS", "b" to "AMS", "i" to "AMS HT")
+        val devices = array("[" + (listOf("""{"id":"p","name":"P","model":"X1C","identifiers":[["bambu_lab","S"]]}""") +
+            models.map { (id, model) -> """{"id":"$id","via_device_id":"p","model":"$model","identifiers":[["bambu_lab","${if (id == "i") "S_AMS_128" else "0060$id"}"]]}""" }).joinToString(",") + "]")
+        val ams = printersFrom(devices, array("[" + models.joinToString(",") { (id, _) -> entity("sensor.$id", id, "tray", "S_${id}_tray_1") } + "]")).single().ams
+        assertEquals(listOf("HT B", "A1", "B1", "HT A"), ams.map { it.slotLabel(0) })
+        assertEquals(listOf(129, 0, 4, 128), ams.map { it.trayId(0) })
+        assertEquals("AMS A", ams[1].displayName())
+    }
+
+    /** Older integrations name the trays only by entity id; another device of the printer isn't an AMS. */
+    @Test fun aUnitIsRecognisedByItsTrays() {
+        val devices = array("""[{"id":"p","name":"P","model":"X1C","identifiers":[["bambu_lab","S"]]},{"id":"x","via_device_id":"p","model":"Buffer","identifiers":[["bambu_lab","x"]]},
+            {"id":"y","via_device_id":"p","model":"Dryer","identifiers":[["bambu_lab","y"]]},{"id":"a","via_device_id":"p","model":"AMS","identifiers":[["bambu_lab","0060a"]]}]""")
+        val ams = printersFrom(devices, array("[" + entity("sensor.x_temp", "x", "temp") + "," + entity("sensor.ams_tray_2", "a", null) + "]")).single().ams.single()
+        assertEquals("a", ams.haId); assertEquals(mapOf(2 to "sensor.ams_tray_2"), ams.trays); assertEquals(1, ams.trayId(1))
+    }
+
+    /** The H3C's unit has slots of another kind: without its number it isn't taken for the first AMS. */
+    @Test fun anAms3hWithoutANumberGetsNone() {
+        val devices = array("""[{"id":"p","name":"P","model":"H3C","identifiers":[["bambu_lab","S"]]},{"id":"a","via_device_id":"p","model":"AMS 3H","identifiers":[["bambu_lab","0060a"]]}]""")
+        assertNull(printersFrom(devices, array("[" + entity("sensor.a", "a", "tray", "S_a_tray_1") + "]")).single().ams.single().protocolId)
     }
 
     @Test fun printersWithoutBambuDevicesOrEntitiesAreSkippedCleanly() {
