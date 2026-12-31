@@ -1019,7 +1019,7 @@ class DirectPrinter(
 
     /** Puts a print file on the printer for [print_project_file] and returns its path there. */
     suspend fun upload(name: String, data: ByteArray, progress: (Float) -> Unit = {}): String =
-        storage.uploadPrint(config.serial, name, data, progress, usbCache = config.model == "P2S")
+        storage.uploadPrint(config.serial, name, data, progress, usbStorage = hasUsbStorage(config.model))
 
     /** The printer's firmware version, from its get_version answer (the "ota" module). */
     private fun firmware(): String? = (report.o("info")?.get("module") as? JsonArray)?.mapNotNull { it as? JsonObject }
@@ -1327,7 +1327,7 @@ class DirectPrinter(
                 val file = d.s("filepath") ?: throw ApiException("No file")
                 val options = buildJsonObject {
                     put("param", "Metadata/plate_${d.s("plate") ?: "1"}.gcode")
-                    put("url", projectFileUrl(file))
+                    put("url", projectFileUrl(file, hasUsbStorage(config.model)))
                     put("bed_type", d.s("bed_type") ?: "auto"); put("timelapse", d.s("timelapse") == "true")
                     put("file", file.substringAfterLast('/')); put("md5", ""); put("cfg", "0")
                     // Newer firmware reads these (the start G-code's g29_before_print_flag and extrude_cali_flag);

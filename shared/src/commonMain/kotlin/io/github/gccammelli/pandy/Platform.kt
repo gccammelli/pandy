@@ -80,12 +80,15 @@ interface PlatformUi {
     fun watchInBackground(on: Boolean) {}
 }
 
-/** Serializes phone slicer requests; the caller may retry after completion or cancellation. */
+/**
+ * Runs one phone slicer request at a time. The quick question what the slicer can do ([action] "CAPABILITIES_V1") waits for its
+ * turn; any other request is refused while one is running, and the caller may retry after completion or cancellation.
+ */
 class PhoneExchangeGate {
     private val mutex = kotlinx.coroutines.sync.Mutex()
 
-    suspend fun <T> run(block: suspend () -> T): T {
-        if (!mutex.tryLock()) throw ApiException("Another slicer request is already running.")
+    suspend fun <T> run(action: String, block: suspend () -> T): T {
+        if (action == "CAPABILITIES_V1") mutex.lock() else if (!mutex.tryLock()) throw ApiException("Another slicer request is already running.")
         try { return block() } finally { mutex.unlock() }
     }
 }

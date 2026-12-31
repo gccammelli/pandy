@@ -6,18 +6,25 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** The plugin protocol never contains printer credentials or model download URLs. */
-fun phoneSliceRequest(plate: Int, name: String, printer: String, bed: String, filamentType: String?, filamentColor: String?, settings: Map<String, String>): String =
+fun phoneSliceRequest(plate: Int, name: String, printer: String, bed: String, filamentType: String?, filamentColor: String?, settings: Map<String, String>,
+                      filaments: List<SpoolProfile?> = emptyList()): String =
     buildJsonObject {
         put("version", 1); put("plate", plate); put("name", name); put("printer", printer); put("bed_type", bed)
         filamentType?.let { put("filament_type", it) }; filamentColor?.let { put("filament_color", it) }
+        if (filaments.isNotEmpty()) put("filaments", spoolProfilesJson(filaments))
         put("settings", JsonObject(settings.mapValues { JsonPrimitive(it.value) }))
     }.toString()
 
 fun phoneSettings(response: PhoneSlicerResponse): List<SlicerSetting> = parseSlicerSettings(phoneObject(response.metadata))
 
+/** Whether the plugin can slice a project for the loaded spools instead of the designer's filaments. */
+fun phoneSlicesForSpools(response: PhoneSlicerResponse) = phoneObject(response.metadata).s("filaments") == "true"
+
 /** Reject ambiguous or incomplete results before any printer upload or command. Returns the sliced file, its plate and the slicer's warnings. */
-suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<String, String>, sourcePlate: Int, printer: String, bed: String): Triple<ByteArray, SlicedPlate, List<String>> {
+suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<String, String>, sourcePlate: Int, printer: String, bed: String,
+                            filaments: List<SpoolProfile?> = emptyList()): Triple<ByteArray, SlicedPlate, List<String>> {
     val o = phoneObject(response.metadata)
+    if (!spoolsConfirmed(o, filaments)) throw ApiException("The slicer plugin did not confirm the loaded filament's settings. Update the plugin and try again.")
     if (o.s("version") != "1" || !settingsConfirmed(o, requested)) throw ApiException("The slicer plugin did not confirm the slicer settings. Update the plugin and try again.")
     if (o.s("source_plate") != sourcePlate.toString() || o.s("printer") != printer || o.s("bed_type") != bed || o.s("project_preserved") != "true")
         throw ApiException("The slicer plugin did not confirm the model, printer and build plate. Review the print and try again.")
@@ -39,16 +46,17 @@ suspend fun phoneSliceResult(response: PhoneSlicerResponse, requested: Map<Strin
 internal suspend fun checkSliced(file: ByteArray, plate: Int): Boolean {
     var tooLarge = false
     val part: suspend (Long, Int) -> ByteArray = { offset, length -> file.copyOfRange(offset.toInt(), offset.toInt() + length) }
-    // A list that can't be unpacked tells nothing, like one that isn't there.
-    val objects = try { zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), part) } catch (_: Exception) { null }
-    io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects?.second)?.let { throw ApiException("The sliced file failed its printer safety check. $it") }
     val gcode = plateGcode(file.size.toLong(), plate, 100_000_000, { tooLarge = true }, part)
     if (tooLarge) return false
     if (gcode == null) throw ApiException("The slicer returned a file without the selected sliced plate.")
+    // Without a list there is nothing to compare. One that is there but can't be read is left empty, and refused.
+    var listed = false
+    val objects = zipEntry(file.size.toLong(), listOf(Regex("Metadata/plate_$plate\\.json")), MAX_ZIP_ENTRY_BYTES, {}, { listed = true }, part)?.second ?: if (listed) byteArrayOf() else null
+    val settings = zipEntry(file.size.toLong(), listOf(Regex("Metadata/project_settings\\.config")), part)?.second
     val problems = try {
         io.github.gccammelli.pandy.studio.slicer.Safety.problems(io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode))
     } catch (e: Exception) { throw e } catch (e: Throwable) { return false } // out of memory
-    problems.firstOrNull()?.let {
+    (problems.firstOrNull() ?: io.github.gccammelli.pandy.studio.slicer.PlateLayout.insideTower(objects, io.github.gccammelli.pandy.studio.slicer.GcodeText(gcode), settings))?.let {
         throw ApiException("The sliced file failed its printer safety check. $it")
     }
     return true

@@ -134,19 +134,36 @@ class SlicerClientTest {
             val client = SlicerClient("slicer.local", null, http = http, storageFactory = { error("nothing is sent") })
             assertTrue("M104 S400" in assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 2, "m.3mf", printer) }.message.orEmpty())
         }
-        // An object inside the prime tower; another plate's list says nothing about this one.
-        fun listed(plate: Int) = io.github.gccammelli.pandy.studio.io.Zip.write(listOf("Metadata/plate_1.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + "G28\n").encodeToByteArray(),
+        // An object that prints into the prime tower; another plate's list says nothing about this one.
+        fun listed(plate: Int) = io.github.gccammelli.pandy.studio.io.Zip.write(listOf("Metadata/plate_1.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + "G28\nG90\nM83\n; CHANGE_LAYER\nG1 Z0.2\n; FEATURE: Prime tower\nG1 X18 Y226\nG1 X48 E1\n; FEATURE: Outer wall\nG1 X29\nG1 X35 E1\n").encodeToByteArray(),
             "Metadata/plate_$plate.json" to """{"bbox_objects":[{"id":1,"name":"a","bbox":[29,223,35,229]},{"id":1000,"name":"wipe_tower","bbox":[15,220,50,246]}]}""".encodeToByteArray()))
         val (hidden, went) = upload(listed(1))
         assertTrue("printer safety check. \"a\" stands where the prime tower prints" in hidden.exceptionOrNull()?.message.orEmpty(), "$hidden"); assertFalse(went)
         assertEquals(Result.success(emptyList<String>()) to true, upload(listed(2)))
-        // A list that can't be unpacked tells nothing: here its first block is of a kind that doesn't exist.
-        val damaged = listed(1).also { f ->
-            val name = "Metadata/plate_1.json"
+        // Of a project's plates, each is compared with its own list and tower: here plate 2 prints into its tower, plate 1 beside its own.
+        val project = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(1 to 100, 2 to 29).flatMap { (n, x) -> listOf(
+            "Metadata/plate_$n.gcode" to (io.github.gccammelli.pandy.studio.slicer.Plates.HEADER + "G28\nG90\nM83\n; CHANGE_LAYER\nG1 Z0.2\n; FEATURE: Prime tower\nG1 X18 Y${220 + n}\nG1 X48 E1\n; FEATURE: Outer wall\nG1 X$x\nG1 X${x + 6} E1\n").encodeToByteArray(),
+            "Metadata/plate_$n.json" to """{"bbox_objects":[{"id":1000,"name":"wipe_tower","bbox":[15,${219 + n},50,246]}]}""".encodeToByteArray()) })
+        assertTrue(checkSliced(project, 1))
+        assertTrue("prime tower prints: X 15 to 50 mm, Y 221 to 246 mm" in assertFailsWith<ApiException> { checkSliced(project, 2) }.message.orEmpty())
+        // A list that can't be unpacked is refused: here its first block is of a kind that doesn't exist.
+        fun ByteArray.damaged(name: String) = copyOf().also { f ->
             val start = f.indices.first { it + name.length <= f.size && f.decodeToString(it, it + name.length) == name }
             f[start + name.length] = 7
         }
-        assertEquals(Result.success(emptyList<String>()) to true, upload(damaged))
+        assertTrue("list of objects can't be read" in upload(listed(1).damaged("Metadata/plate_1.json")).first.exceptionOrNull()?.message.orEmpty())
+        // What else is in the file doesn't matter, however large: here a picture that says it unpacks to 2 GB.
+        val picture = "Metadata/plate_1.png" to byteArrayOf(1, 2, 3)
+        assertTrue(checkSliced(tooLarge(io.github.gccammelli.pandy.studio.io.Zip.write(listOf(picture) + io.github.gccammelli.pandy.studio.io.Zip.read(project).toList())), 1))
+        assertTrue(checkSliced(tooLarge(io.github.gccammelli.pandy.studio.io.Zip.write(listOf(picture) + io.github.gccammelli.pandy.studio.io.Zip.read(slicedFile()).toList())), 1), "a file without a list")
+        // Nor is a list or are settings unpacked that are far larger than any slicer writes: they could fill the memory.
+        fun padded(name: String, text: String) = io.github.gccammelli.pandy.studio.io.Zip.write(io.github.gccammelli.pandy.studio.io.Zip.read(project).filterKeys { it != name }.toList() + (name to (text + " ".repeat(9_000_000)).encodeToByteArray()))
+        assertTrue("list of objects can't be read" in assertFailsWith<ApiException> { checkSliced(padded("Metadata/plate_1.json", """{"bbox_objects":[]}"""), 1) }.message.orEmpty())
+        assertTrue(checkSliced(padded("Metadata/project_settings.config", """{"printable_area":["0x0","9x0","9x9","0x9"]}"""), 1))
+        // The plate the file was sliced for ends before the tower does. Settings that can't be unpacked don't say.
+        val narrow = io.github.gccammelli.pandy.studio.io.Zip.write(io.github.gccammelli.pandy.studio.io.Zip.read(project).toList() + ("Metadata/project_settings.config" to """{"printable_area":["0x0","256x0","256x240","0x240"]}""".encodeToByteArray()))
+        assertTrue("past the edge of the plate" in assertFailsWith<ApiException> { checkSliced(narrow, 1) }.message.orEmpty())
+        assertTrue(checkSliced(narrow.damaged("Metadata/project_settings.config"), 1))
         // Too large to check: sent, and the person is asked before it prints. Only the directory says how large it is.
         val large = tooLarge(slicedFile())
         assertEquals(Result.success(listOf(SLICED_UNCHECKED)) to true, upload(large))

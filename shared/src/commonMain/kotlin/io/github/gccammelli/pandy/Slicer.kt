@@ -83,17 +83,22 @@ class SlicerClient(
     /** The slicer advertises only settings it can validate and apply. Older versions have no settings endpoint. */
     suspend fun settings(): List<SlicerSetting> {
         val (at, cookie) = target()
-        return settings(at, cookie)
+        return parseSlicerSettings(capabilities(at, cookie))
     }
 
-    private suspend fun settings(at: String, cookie: String?): List<SlicerSetting> {
+    /** Whether the slicer can slice a project for the loaded spools instead of the designer's filaments; older versions don't say. */
+    suspend fun slicesForSpools(): Boolean {
+        val (at, cookie) = target()
+        return capabilities(at, cookie).s("filaments") == "true"
+    }
+
+    private suspend fun capabilities(at: String, cookie: String?): JsonObject {
         val r = http.get("$at/settings") { auth(cookie) }
         if (r.status.value == 404) throw ApiException("Update Pandy Slicer to use advanced slicer settings.")
         if (r.status.value == 401) throw ApiException(if (cookie != null) "Home Assistant didn't let Pandy in to the slicer" else "The slicer wants a different token")
         if (r.status.value != 200) throw ApiException(slicerFailure(r.status.value))
-        val result = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
+        return runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
             ?: throw ApiException("Pandy Slicer returned unsupported settings. Update the slicer and try again.")
-        return parseSlicerSettings(result)
     }
 
     /**
@@ -103,13 +108,15 @@ class SlicerClient(
      * sliced file and sends it to the printer itself, over FTPS.
      */
     suspend fun sliceAndUpload(data: ByteArray, plate: Int, name: String, to: LanConfig, printer: String? = null, bedType: String = "auto",
-                                filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap()): Triple<String, SlicedPlate?, List<String>> {
+                                filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap(),
+                                /** The spools to slice a project for, one entry per project filament; null keeps the designer's. */
+                                filaments: List<SpoolProfile?> = emptyList()): Triple<String, SlicedPlate?, List<String>> {
         if (to.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
         val (at, cookie) = target()
         if (settings.isNotEmpty()) {
-            val available = settings(at, cookie).associateBy { it.key }
+            val available = parseSlicerSettings(capabilities(at, cookie)).associateBy { it.key }
             if (settings.any { (key, value) -> available[key]?.valid(value) != true })
                 throw ApiException("A selected slicer setting is no longer supported. Review the advanced settings.")
         }
@@ -118,7 +125,8 @@ class SlicerClient(
         }
         // A plain model (an STL) has no filament of its own: the slicer prints it in the chosen type and colour.
         fun optional(key: String, value: String?) = if (value.isNullOrBlank()) "" else "&$key=${value.encodeURLParam()}"
-        val filament = optional("filament_type", filamentType) + optional("filament_color", filamentColor)
+        val filament = optional("filament_type", filamentType) + optional("filament_color", filamentColor) +
+            optional("filaments", filaments.takeIf { it.isNotEmpty() }?.let { spoolProfilesJson(it).toString() })
         val query = "plate=$plate&name=${name.encodeURLParam()}$printerParam$bed$filament"
         if (cookie == null || !at.startsWith("https://", ignoreCase = true)) {
             val r = http.post("$at/slice?$query") { auth(cookie); settingsHeader?.let { header("X-Pandy-Slicer-Settings", it) }; setBody(data) }
@@ -129,9 +137,10 @@ class SlicerClient(
             val sliced = r.readRawBytes()
             val info = runCatching { json.parseToJsonElement(r.headers["X-Pandy-Result"].orEmpty()).jsonObject }.getOrNull()
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
+            if (!spoolsConfirmed(info, filaments)) throw ApiException(SPOOLS_UNCONFIRMED)
             val unchecked = if (checkSliced(sliced, plate)) emptyList() else listOf(SLICED_UNCHECKED)
             val file = slicedFileName(r.headers[HttpHeaders.ContentDisposition])
-            val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbCache = to.model == "P2S")
+            val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbStorage = hasUsbStorage(to.model))
             return Triple(remotePath, info?.let { firstPlate(it, plate) }, info?.let(::slicerWarnings).orEmpty() + unchecked)
         }
         val r = http.post("$at/slice?$query&upload=1") {
@@ -143,6 +152,7 @@ class SlicerClient(
         val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
         if (r.status.value != 200 || o == null) throw ApiException(o?.s("error") ?: slicerFailure(r.status.value))
         if (!settingsConfirmed(o, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
+        if (!spoolsConfirmed(o, filaments)) throw ApiException(SPOOLS_UNCONFIRMED)
         return Triple(o.s("path") ?: throw ApiException("The slicer didn't say where it put the file"), firstPlate(o, plate), slicerWarnings(o))
     }
 
@@ -152,6 +162,7 @@ class SlicerClient(
     }
 }
 
+private const val SPOOLS_UNCONFIRMED = "The slicer did not confirm the loaded filament's settings. Update Pandy Slicer and try again."
 internal const val SLICED_UNCHECKED = "Pandy couldn't check this file for collisions: it is too large."
 
 /** What to tell the user about a failure: its message, or the exception itself when it has none. */
