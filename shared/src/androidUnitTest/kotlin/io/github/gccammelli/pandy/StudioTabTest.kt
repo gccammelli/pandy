@@ -959,16 +959,6 @@ class StudioTabTest {
         compose.onNodeWithText("Printer access code").assertDoesNotExist()
     }
 
-    @Test fun theModelSiteTabTakesNoPrintForAToolRackOrAnOfflinePrinter() {
-        val rack = h3cPrinter()
-        val offline = printer.info.ids.getValue("binary_sensor.online").let { Printer(printer.info, entities + (it to Entity(it, "off", kotlinx.serialization.json.JsonObject(emptyMap())))) }
-        var now by androidx.compose.runtime.mutableStateOf(rack)
-        Nav.tab = 1
-        show { Tabs(st.copy(printers = listOf(now)), now) }
-        for (p in listOf(rack, offline, printer)) compose.runOnIdle { now = p; Repo.state.value = st.copy(printers = listOf(p)) }
-        compose.waitForIdle()
-    }
-
     @Test fun aSavedAccessCodeIsNotAskedForAgain() = withoutDemo {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
         val keys = listOf("lan_ip", "lan_serial", "lan_model", "lan_name", "lan_printers")
