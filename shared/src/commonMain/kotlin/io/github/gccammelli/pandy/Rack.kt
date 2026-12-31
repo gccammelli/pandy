@@ -20,6 +20,7 @@ import kotlinx.serialization.json.put
 
 internal const val RACK_HA_BLOCK = "To start prints on the H3C and P3C, connect Pandy to the printer directly (LAN mode). " +
     "Home Assistant's integration can't tell the printer which hotend each spool feeds."
+internal const val RACK_DROPPED = "The direct connection to the printer dropped, so the print wasn't sent. Check the connection and try again."
 internal const val RACK_FILE_BLOCK = "Pandy can't tell what this file needs from the hotends, so it doesn't print it on the H3C or P3C."
 private const val RACK_UNKNOWN = "Pandy doesn't know the hotend rack's state yet. Try again in a moment."
 

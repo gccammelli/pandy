@@ -243,13 +243,18 @@ internal class PreferPrimaryBackend(
     }
 
     override suspend fun post(path: String, body: String): String {
-        if (onFallback) return fallback.post(path, body)
+        // A print for the hotend rack is the direct connection's alone: Home Assistant would drop its mapping and print unchecked.
+        val rack = path.endsWith("/bambu_lab/print_project_file") && "rack" in json.parseToJsonElement(body).jsonObject
+        if (onFallback) {
+            if (rack) throw PrintRefused(RACK_DROPPED)
+            return fallback.post(path, body)
+        }
         return try {
             primary.post(path, body)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
-            if (e.message == DirectPrinter.NEEDS_HA) fallback.post(path, body)
+            if (e.message == DirectPrinter.NEEDS_HA && !rack) fallback.post(path, body)
             // An entity or device the printer doesn't have, or a command Pandy won't send the H3C, says nothing about the connection: no fall back.
             else if (e is PrintRefused || e.message == DirectPrinter.UNKNOWN_CONTROL || e.message == H3C_TOOL_BLOCK) throw e
             else { useFallback(); throw e }

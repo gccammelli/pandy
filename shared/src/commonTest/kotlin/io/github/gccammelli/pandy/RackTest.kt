@@ -312,6 +312,38 @@ class RackTest {
         } finally { direct.stop() }
     }
 
+    @Test fun aDroppedConnectionNeverHandsARackPrintToHomeAssistant() = runBlocking<Unit> {
+        val sent = mutableListOf<String>()
+        val handed = mutableListOf<String>()
+        var needsHa = false
+        fun backend(posts: MutableList<String>, direct: Boolean) = object : HaBackend by FakeHomeAssistant() {
+            override suspend fun get(path: String): String = if (direct) error("the connection dropped") else ""
+            override suspend fun post(path: String, body: String): String {
+                if (direct && needsHa) throw ApiException(DirectPrinter.NEEDS_HA)
+                posts += body
+                return "[]"
+            }
+        }
+        val both = PreferPrimaryBackend(backend(sent, true), backend(handed, false))
+        val p = h3cPrinter()
+        both.startPrint(p, "ftp:///cache/a.3mf", 1, listOf(slot(1)), false, true, false, rack = RackStart(job))
+        val command = sent.single()
+        val path = "/api/services/bambu_lab/print_project_file"
+        needsHa = true
+        assertFailsWith<ApiException> { both.post(path, command) }
+        assertTrue(handed.isEmpty())
+        needsHa = false
+        // It drops between the check for the direct connection and the send.
+        both.get("/api/states")
+        assertFalse(both.usingPrimary)
+        handed.clear()
+        assertEquals(RACK_DROPPED, assertFailsWith<PrintRefused> { both.post(path, command) }.message)
+        assertTrue(handed.isEmpty())
+        // Another printer's print goes to Home Assistant as before.
+        both.post(path, """{"filepath":"cache/a.3mf"}""")
+        assertEquals(1, handed.size)
+    }
+
     @Test fun otherPrintersAreSentAsBefore() = runBlocking<Unit> {
         val link = Link("""{"print":{"command":"push_status","msg":0,"gcode_state":"FINISH"}}""")
         val direct = DirectPrinter(LanConfig("192.0.2.1", "TEST123", "", "X1C"), true, { link })
