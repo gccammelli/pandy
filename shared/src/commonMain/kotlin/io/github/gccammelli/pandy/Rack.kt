@@ -232,8 +232,10 @@ private fun plan(report: JsonObject, model: String, job: RackJob, trays: List<In
     job.filaments.zip(sources).forEach { (f, s) ->
         val h = hotends.getValue(s.hotend)
         val name = "Hotend ${h.number}"
+        if (f.type.trim() == "?") refuse("The file doesn't say what material filament ${f.id} is. Slice it again with the filament set.")
         if (!alikeMaterial(f.type, s.type)) refuse("Filament ${f.id} was sliced for ${f.type}, and the chosen spool holds ${s.type}.")
-        if (kotlin.math.abs(h.diameter - f.diameter) > 0.001) refuse("$name is ${h.diameter} mm, and filament ${f.id} was sliced for ${f.diameter} mm.")
+        // Said this way round so that a size that is no number is refused too.
+        if (!(kotlin.math.abs(h.diameter - f.diameter) <= 0.001)) refuse("$name is ${h.diameter} mm, and filament ${f.id} was sliced for ${f.diameter} mm.")
         if (h.flow != f.flow) refuse("$name is a ${h.flow} hotend, and filament ${f.id} was sliced for ${f.flow}.")
         // Bambu Studio leaves the built-in slot out for a TPU285 hotend on the 3H.
         if (model == "H3C" && s.builtIn && h.flow == "TPU285") refuse("The built-in slot doesn't feed a TPU285 hotend. Use its external input.")

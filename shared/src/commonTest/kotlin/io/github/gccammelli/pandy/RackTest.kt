@@ -212,6 +212,34 @@ class RackTest {
         refused(plan(model = "X1C"), "state yet")
     }
 
+    @Test fun aSizeThatIsNoNumberAndAnUnknownMaterialRefuse() {
+        for (size in listOf(Double.NaN, Double.POSITIVE_INFINITY))
+            refused(plan(job = job.copy(filaments = job.filaments.map { it.copy(diameter = size) })), "sliced for $size mm")
+        val fromFile = rackJob(settings(), sliceInfo().replace("0.40", "NaN"), 1)!!
+        refused(plan(job = fromFile), "sliced for NaN mm")
+        refused(plan(report(nozzle = { _ -> { put("diameter", "NaN") } })), "size of hotend")
+        val unknown = job.copy(filaments = job.filaments.map { it.copy(type = "?") })
+        refused(plan(report(types = mapOf(1 to "?", 2 to "?")), job = unknown), "doesn't say what material")
+    }
+
+    @Test fun aNeedThatIsIncompleteIsNoNeed() {
+        val whole = job.toJson()
+        for (key in listOf("model", "count", "filaments")) assertNull(RackJob.fromJson(JsonObject(whole - key)), key)
+        val filament = whole.getValue("filaments").jsonArray.first().jsonObject
+        for (key in filament.keys) assertNull(RackJob.fromJson(JsonObject(whole + ("filaments" to JsonArray(listOf(JsonObject(filament - key)))))), key)
+        assertNull(RackJob.fromJson(JsonObject(whole + ("filaments" to JsonArray(listOf(JsonPrimitive(1)))))))
+        assertNull(rackJob("no json", sliceInfo(), 1))
+        assertNull(rackJob("""{"filament_type":["PLA"]}""", sliceInfo(), 1))
+        assertNull(rackJob("""{"printer_model":"Bambu Lab H3C"}""", sliceInfo(), 1))
+        assertNull(rackJob(settings(), sliceInfo().replace("""id="3"""", """id="4""""), 1))
+        assertNull(rackJob(settings(), sliceInfo().replace("""id="3"""", """id="1""""), 1))
+        for (bad in listOf(job.copy(count = 0), job.copy(count = 2), job.copy(filaments = emptyList())))
+            refused(plan(job = bad, trays = bad.filaments.indices.map { slot(it + 1) }), "can't tell what this file needs")
+        val noExternal = JsonObject(report() - "vir_slot")
+        refused(plan(noExternal, listOf(255, slot(2))), "External input 1 has no filament set")
+        refused(plan(JsonObject(report() - "ams")), "isn't one of this printer's")
+    }
+
     @Test fun warningsAreBambuStudios() {
         val soft = ready(plan(report(nozzle = { _ -> { put("type", "HS00"); put("stat", 1) } })))
         assertEquals(1, soft.warnings.count { "harder on a nozzle" in it })
