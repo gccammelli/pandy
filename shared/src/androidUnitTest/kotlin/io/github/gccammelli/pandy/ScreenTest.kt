@@ -414,17 +414,17 @@ class ScreenTest {
     @Test fun h3cPrintSheetSaysWhereToPrintInstead() {
         homeAssistantMode()
         val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
-        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle)))
+        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle, direct = false)))
         prepareModel(stlBytes(), name = "a.stl")
         compose.onNodeWithText("Next").performClick()
-        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText(RACK_HA_BLOCK).performScrollTo().assertExists()
         compose.onNodeWithText("Print current plate").assertIsNotEnabled()
         assertTrue(commands.none { "print_project_file" in it.first })
     }
 
     @Test fun h3cReprintSaysWhereToPrintInstead() {
-        show("Print") { ReprintSheet(h3cPrinter(), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
-        compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
+        show("Print") { ReprintSheet(h3cPrinter(direct = false), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
+        compose.onNodeWithText(RACK_HA_BLOCK).assertExists()
         compose.onNodeWithText("Send").performClick()
         compose.waitForIdle()
         assertTrue(commands.none { "print_project_file" in it.first })

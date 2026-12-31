@@ -1,0 +1,304 @@
+package io.github.gccammelli.pandy
+
+import io.github.gccammelli.pandy.studio.io.Zip
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.*
+import kotlin.test.*
+
+class RackTest {
+    // Metadata as Bambu Studio 02.09.02.65 writes it for a three-filament H3C plate, cut to what is read.
+    private fun settings(printer: String = "Bambu Lab H3C") =
+        """{"printer_model":"$printer","filament_type":["PLA","PETG","PLA-CF"],"required_nozzle_HRC":["3","3","40"]}"""
+
+    private fun sliceInfo(groups: List<Int> = listOf(2, 1, 0)) = """<?xml version="1.0" encoding="UTF-8"?><config><plate>
+        <metadata key="index" value="1"/>
+        <filament id="1" tray_info_idx="GFA00" type="PLA" color="#FF0000" group_id="${groups[0]}" nozzle_diameter="0.40" volume_type="Standard"/>
+        <filament id="3" tray_info_idx="GFA50" type="PLA-CF" color="#0000FF" group_id="${groups[2]}" nozzle_diameter="0.40" volume_type="Standard"/>
+        <nozzle id="0" extruder_id="1" nozzle_diameter="0.4" volume_type="Standard"/></plate></config>"""
+
+    private val job = RackJob("H3C", 3, listOf(RackFilament(1, "PLA", 0.4, "Standard", 3, 2), RackFilament(3, "PLA-CF", 0.4, "Standard", 40, 0)))
+
+    /** Nine hardened 0.4 hotends in a calibrated, idle rack; slot k holds [types]`[k]`; external inputs hold PLA. */
+    private fun report(types: Map<Int, String> = mapOf(1 to "PLA", 2 to "PLA-CF"), unit: Int = 32, count: Int = 9,
+                       info2: Int = 16355, stat: Int = 0, reading: Int = 0, exist: Int? = null, hc: Int = (1 shl count) - 1,
+                       nozzle: (Int) -> JsonObjectBuilder.() -> Unit = { {} }, skip: Set<Int> = emptySet()) = buildJsonObject {
+        putJsonObject("holder") { put("info2", info2); put("stat", stat) }
+        putJsonObject("nozzle") {
+            put("state", reading shl 4); put("hc", hc)
+            put("exist", exist ?: (0 until count).filter { it !in skip }.fold(0) { all, k -> all or (1 shl (16 + k)) })
+            putJsonArray("info") {
+                (0 until count).filter { it !in skip }.forEach { k ->
+                    addJsonObject {
+                        put("addr_id", k); put("id", 16 + k); put("diameter", 0.4); put("type", "HS01"); put("stat", 0); put("snow", 65535)
+                        nozzle(k)()
+                    }
+                }
+            }
+        }
+        putJsonArray("vir_slot") { (0 until count).forEach { k -> addJsonObject { put("id", "${255 - k}"); put("tray_type", "PLA") } } }
+        putJsonObject("ams") {
+            putJsonArray("ams") {
+                addJsonObject {
+                    put("id", "$unit")
+                    putJsonArray("tray") { (0 until count).forEach { k -> addJsonObject { put("id", "$k"); types[k]?.let { put("tray_type", it) } } } }
+                }
+                addJsonObject { put("id", "0"); putJsonArray("tray") { (0..3).forEach { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA") } } } }
+                addJsonObject { put("id", "128"); putJsonArray("tray") { addJsonObject { put("id", "0"); put("tray_type", "PLA-CF") } } }
+            }
+        }
+    }
+
+    private fun slot(k: Int, unit: Int = 32) = (unit shl 8) + k
+    private fun ready(plan: RackPlan) = plan as? RackPlan.Ready ?: fail("refused: ${(plan as RackPlan.Refused).reason}")
+    private fun refused(plan: RackPlan, part: String) {
+        val reason = (plan as? RackPlan.Refused)?.reason ?: fail("not refused")
+        assertTrue(part in reason, reason)
+    }
+    private fun plan(report: JsonObject = report(), trays: List<Int> = listOf(slot(1), slot(2)), job: RackJob = this.job, model: String = "H3C") =
+        rackPlan(report, model, job, trays)
+
+    @Test fun theFilesNeedsAreReadFromItsMetadata() {
+        assertEquals(job, rackJob(settings(), sliceInfo(), 1))
+        assertEquals(job, RackJob.fromJson(job.toJson()))
+        assertNull(rackJob(settings(), sliceInfo(), 2))
+        assertNull(rackJob("{}", sliceInfo(), 1))
+        assertNull(rackJob(settings(), "<config/>", 1))
+        for (gone in listOf("group_id", "nozzle_diameter", "volume_type", "type=")) assertNull(rackJob(settings(), sliceInfo().replace(gone, "x_$gone"), 1), gone)
+        assertNull(rackJob(settings().replace("required_nozzle_HRC", "x"), sliceInfo(), 1))
+    }
+
+    @Test fun builtInSlotsMapAsBambuStudioDoes() {
+        val plan = ready(plan())
+        assertEquals(listOf(29, -1, 30), plan.mapping)
+        assertEquals(listOf(32 to 1, 255 to 255, 32 to 2), plan.mapping2)
+        assertTrue(plan.useAms)
+        assertTrue(plan.warnings.isEmpty(), "${plan.warnings}")
+    }
+
+    @Test fun theP3cUsesItsSevenSlotUnit() {
+        val p3c = job.copy(model = "P3C")
+        val r = report(unit = 36, count = 7)
+        val plan = ready(rackPlan(r, "P3C", p3c, listOf(slot(1, 36), slot(2, 36))))
+        assertEquals(listOf(38, -1, 39), plan.mapping)
+        assertEquals(listOf(36 to 1, 255 to 255, 36 to 2), plan.mapping2)
+        // The 3P has no feeder.
+        assertEquals(2, plan.warnings.count { "by hand" in it })
+        refused(rackPlan(r, "P3C", p3c, listOf(slot(1), slot(2, 36))), "isn't one of this printer's")
+        refused(rackPlan(r, "P3C", p3c, listOf(slot(7, 36), slot(2, 36))), "doesn't know")
+        refused(rackPlan(r, "P3C", p3c, listOf(248, slot(2, 36))), "no external input 8")
+    }
+
+    @Test fun externalInputsFeedTheirOwnHotend() {
+        val plan = ready(plan(job = job.copy(filaments = job.filaments.map { it.copy(type = "PLA") }), trays = listOf(255, 253)))
+        assertEquals(listOf(-1, -1, 253), plan.mapping) // as Studio: -1 for 255 and 254 only
+        assertEquals(listOf(255 to 0, 255 to 255, 253 to 0), plan.mapping2)
+        val first = ready(plan(job = job.copy(filaments = job.filaments.map { it.copy(type = "PLA") }), trays = listOf(255, 254)))
+        assertFalse(first.useAms)
+    }
+
+    @Test fun aMixOfSlotAndExternalInput() {
+        val j = job.copy(filaments = listOf(job.filaments[0], job.filaments[1].copy(type = "PLA")))
+        val plan = ready(plan(job = j, trays = listOf(slot(1), 253)))
+        assertEquals(listOf(29, -1, 253), plan.mapping)
+        assertEquals(listOf(32 to 1, 255 to 255, 253 to 0), plan.mapping2)
+        assertTrue(plan.useAms)
+    }
+
+    @Test fun otherAmsUnitsNeedTheHotendThatListsThem() {
+        val bound = report(nozzle = { k -> { if (k == 4) putJsonArray("bind_ams") { add(0) }; if (k == 5) putJsonArray("bind_ams") { add(128) } } })
+        val plan = ready(plan(bound, listOf(1, 128)))
+        assertEquals(listOf(1, -1, 128), plan.mapping)
+        assertEquals(listOf(0 to 1, 255 to 255, 128 to 0), plan.mapping2)
+        refused(plan(report(), listOf(1, slot(2))), "doesn't know which hotend")
+        val twice = report(nozzle = { k -> { if (k >= 4) putJsonArray("bind_ams") { add(0) } } })
+        refused(plan(twice, listOf(1, slot(2))), "doesn't know which hotend")
+    }
+
+    @Test fun filamentsOnOneHotendMustHaveBeenSlicedForOne() {
+        val bound = report(nozzle = { k -> { if (k == 4) putJsonArray("bind_ams") { add(0) } } })
+        val both = job.copy(filaments = job.filaments.map { it.copy(type = "PLA") })
+        refused(plan(bound, listOf(0, 1), both), "sliced for different ones")
+        ready(plan(bound, listOf(0, 1), both.copy(filaments = both.filaments.map { it.copy(group = 0) })))
+        // An external AMS and the built-in slot on one hotend: Studio's warning.
+        val onSlot = report(types = mapOf(4 to "PLA"), nozzle = { k -> { if (k == 4) putJsonArray("bind_ams") { add(0) } } })
+        val mixed = ready(plan(onSlot, listOf(0, slot(4)), both.copy(filaments = both.filaments.map { it.copy(group = 0) })))
+        assertTrue(mixed.warnings.any { "change filament" in it })
+        refused(plan(report(), listOf(251, slot(4))), "set")
+        refused(plan(report(types = mapOf(4 to "PLA")), listOf(251, slot(4)), both), "can't share")
+    }
+
+    @Test fun everyHotendProblemRefuses() {
+        refused(plan(report(skip = setOf(1), hc = 0)), "doesn't know what is in hotend 2")
+        refused(plan(report(skip = setOf(1))), "lost track of hotend 2")
+        refused(plan(report(exist = 0, hc = 0)), "no hotend 2")
+        refused(plan(report(exist = 0)), "lost track")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("stat", 2) } })), "problem with hotend 2")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("stat", 4) } })), "problem with hotend 2")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("stat", JsonNull) } })), "state of hotend 2")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("diameter", 0.6) } })), "0.6 mm")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("diameter", JsonNull) } })), "size of hotend 2")
+        for (type in listOf("N/A", "hardened_steel", "HZ01", ""))
+            refused(plan(report(nozzle = { k -> { if (k == 1) put("type", type) } })), "kind of hotend 2")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("type", "HH01") } })), "High Flow")
+        refused(plan(report(nozzle = { k -> { if (k == 1) put("type", "HT01") } })), "TPU285")
+        refused(plan(report(info2 = 16355 and (1 shl 6).inv())), "calibrated for hotend 2")
+        val tpu = job.copy(filaments = job.filaments.map { it.copy(flow = "TPU285") })
+        refused(plan(report(nozzle = { _ -> { put("type", "HT01") } }), job = tpu), "doesn't feed a TPU285")
+    }
+
+    @Test fun aRackThatCannotBeReadOrIsBusyRefuses() {
+        for (key in listOf("holder", "nozzle")) refused(plan(JsonObject(report() - key)), "state yet")
+        for ((part, key) in listOf("holder" to "info2", "holder" to "stat", "nozzle" to "state", "nozzle" to "exist", "nozzle" to "hc", "nozzle" to "info")) {
+            val r = report()
+            refused(plan(JsonObject(r + (part to JsonObject(r.getValue(part).jsonObject - key)))), "state yet")
+        }
+        refused(plan(report(stat = 3)), "moving")
+        refused(plan(report(reading = 2)), "reading its hotends")
+        refused(plan(report(info2 = 1)), "this hotend rack")
+    }
+
+    @Test fun spoolsAndFilesThatDoNotFitRefuse() {
+        refused(plan(trays = listOf(slot(2), slot(1))), "holds PLA-CF")
+        refused(plan(trays = listOf(slot(0), slot(2))), "no filament set")
+        refused(plan(trays = listOf(-1, slot(2))), "Load a matching")
+        refused(plan(trays = listOf(slot(1))), "Load a matching")
+        refused(plan(trays = listOf(200, slot(2))), "doesn't know that spool")
+        refused(plan(job = job.copy(model = "P3C")), "sliced for the P3C")
+        refused(plan(model = "X1C"), "state yet")
+    }
+
+    @Test fun warningsAreBambuStudios() {
+        val soft = ready(plan(report(nozzle = { _ -> { put("type", "HS00"); put("stat", 1) } })))
+        assertEquals(1, soft.warnings.count { "harder on a nozzle" in it })
+        assertEquals(2, soft.warnings.count { "hasn't confirmed" in it })
+        val tpu = job.copy(filaments = job.filaments.map { it.copy(type = "TPU") })
+        for ((model, at) in listOf("H3C" to 5, "P3C" to 3)) {
+            val unit = if (model == "H3C") 32 else 36
+            val count = if (model == "H3C") 9 else 7
+            val r = report(types = mapOf(at to "TPU", 1 to "TPU"), unit = unit, count = count)
+            val p = ready(rackPlan(r, model, tpu.copy(model = model), listOf(slot(1, unit), slot(at, unit))))
+            assertTrue(p.warnings.any { "TPU in slot ${at + 1}" in it }, "${p.warnings}")
+        }
+        fun holding(snow: Int) = plan(report(nozzle = { k -> { if (k == 1) { put("stat", 32); put("snow", snow) } } }))
+        assertTrue(ready(holding(slot(1))).warnings.isEmpty())
+        assertTrue(ready(holding(254 shl 8)).warnings.any { "Pull it out" in it })
+        assertTrue(ready(holding(slot(5))).warnings.any { "Pull it out" in it })
+        assertTrue(ready(holding(65535)).warnings.any { "can't identify" in it })
+        assertTrue(ready(holding(0)).warnings.isEmpty()) // a standard AMS takes its own filament back
+    }
+
+    private class Link(val report: String) : LanLink {
+        val sent = mutableListOf<JsonObject>()
+        override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { onConnected(); onMessage(report); awaitCancellation() }
+        override fun publish(payload: String) { sent += json.parseToJsonElement(payload).jsonObject }
+        override fun close() {}
+        fun prints() = sent.mapNotNull { it.o("print") }.filter { it.s("command") == "project_file" }
+    }
+
+    private fun message(r: JsonObject) = buildJsonObject {
+        putJsonObject("print") {
+            put("command", "push_status"); put("msg", 0); put("gcode_state", "FINISH")
+            putJsonObject("device") { put("nozzle", r.getValue("nozzle")); put("holder", r.getValue("holder")) }
+            put("vir_slot", r.getValue("vir_slot")); put("ams", r.getValue("ams"))
+        }
+    }.toString()
+
+    private suspend fun DirectPrinter.printer(model: String): Printer {
+        val devices = ws(listOf(buildJsonObject { put("type", "config/device_registry/list") })).single()!!.jsonArray
+        val entities = ws(listOf(buildJsonObject { put("type", "config/entity_registry/list") })).single()!!.jsonArray
+        val states = mutableMapOf<String, Entity>()
+        withTimeout(5_000) {
+            try {
+                stream(JsonObject(emptyMap())) { event ->
+                    event.o("a")!!.forEach { (id, e) -> states[id] = Entity(id, e.jsonObject.s("s")!!, e.jsonObject.o("a")!!) }
+                    throw Seen()
+                }
+            } catch (_: Seen) {}
+        }
+        val info = printersFrom(devices, entities).single()
+        assertEquals(model, info.model)
+        return Printer(info, states)
+    }
+    private class Seen : Exception()
+
+    private fun file(printer: String) = Zip.write(listOf("Metadata/project_settings.config" to settings("Bambu Lab $printer").encodeToByteArray(),
+        "Metadata/slice_info.config" to sliceInfo().encodeToByteArray()))
+
+    @Test fun theSentCommandIsStudios() = runBlocking<Unit> {
+        for ((model, serial, unit) in listOf(Triple("H3C", "32XTEST00000000", 32), Triple("P3C", "331TEST00000000", 36))) {
+            val link = Link(message(report(unit = unit, count = if (model == "H3C") 9 else 7)))
+            val direct = DirectPrinter(LanConfig("192.0.2.5", serial, "", model), true, { link })
+            try {
+                val p = direct.printer(model)
+                assertEquals(if (model == "H3C") "AMS 3H" else "AMS 3P", p.ams.first { it.first.isRack }.first.model)
+                val needs = rackJob(file(model), 1)!!
+                val trays = listOf(slot(1, unit), -1, slot(2, unit))
+                val plan = ready(rackPlan(p, needs, trays))
+                direct.startPrint(p, "ftp:///cache/model.gcode.3mf", 1, trays, false, true, true, "textured_plate", RackStart(needs, plan.warnings))
+                val sent = link.prints().single()
+                val base = if (unit == 32) 28 else 37
+                assertEquals("Metadata/plate_1.gcode", sent.s("param"))
+                assertEquals("ftp:///cache/model.gcode.3mf", sent.s("url"))
+                assertEquals("true", sent.s("use_ams"))
+                assertEquals("[${base + 1},-1,${base + 2}]", sent["ams_mapping"].toString())
+                assertEquals("""[{"ams_id":$unit,"slot_id":1},{"ams_id":255,"slot_id":255},{"ams_id":$unit,"slot_id":2}]""", sent["ams_mapping2"].toString())
+                assertNull(sent["nozzle_mapping"])
+                assertEquals("textured_plate", sent.s("bed_type"))
+                assertEquals("true", sent.s("flow_cali"))
+                assertEquals("false", sent.s("timelapse"))
+
+                // What was not accepted, or a stale or missing need, sends nothing.
+                for (bad in listOf<suspend () -> Unit>(
+                    { direct.startPrint(p, "cache/a.3mf", 1, trays, false, true, false) },
+                    { direct.startPrint(p, "cache/a.3mf", 1, listOf(slot(2, unit), -1, slot(1, unit)), false, true, false, rack = RackStart(needs)) },
+                    { direct.startPrint(p, "cache/a.3mf", 1, null, false, true, false, rack = RackStart(needs)) },
+                    { direct.post("/api/services/bambu_lab/print_project_file", """{"filepath":"cache/a.3mf"}""") },
+                )) assertFailsWith<PrintRefused> { bad() }
+                if (plan.warnings.isNotEmpty()) assertFailsWith<PrintRefused> {
+                    direct.startPrint(p, "cache/a.3mf", 1, trays, false, true, false, rack = RackStart(needs))
+                }
+                assertEquals(1, link.prints().size)
+            } finally { direct.stop() }
+        }
+    }
+
+    @Test fun aReprintReadsWhatThePrintersOwnCopyNeeds() = runBlocking<Unit> {
+        val bytes = file("H3C")
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) = if (dir == "/cache") listOf(FileEntry("a.gcode.3mf", bytes.size.toLong(), "", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int) = bytes.copyOfRange(offset.toInt(), minOf(bytes.size, offset.toInt() + length))
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = error("nothing is written")
+        }
+        val direct = DirectPrinter(LanConfig("192.0.2.5", "32XTEST00000000", "", "H3C"), true, { Link("{}") }, { storage })
+        try {
+            val f = CachedFile("a.gcode.3mf", "32XTEST00000000/prints/cache/a.gcode.3mf", bytes.size.toLong(), "", null)
+            val there = direct.copyOnPrinter(f)!!
+            assertEquals("cache/a.gcode.3mf", there.printerPath)
+            assertEquals(job, direct.rackJob(there, 1))
+            assertNull(direct.rackJob(there, 2))
+        } finally { direct.stop() }
+    }
+
+    @Test fun otherPrintersAreSentAsBefore() = runBlocking<Unit> {
+        val link = Link("""{"print":{"command":"push_status","msg":0,"gcode_state":"FINISH"}}""")
+        val direct = DirectPrinter(LanConfig("192.0.2.1", "TEST123", "", "X1C"), true, { link })
+        try {
+            val p = direct.printer("X1C")
+            direct.startPrint(p, "cache/a.3mf", 2, listOf(1, -1, 0), false, true, false)
+            val sent = link.prints().single()
+            assertEquals("", sent.s("ams_mapping2"))
+            assertEquals("[1,-1,0]", sent["ams_mapping"].toString())
+            assertEquals("file:///sdcard/cache/a.3mf", sent.s("url"))
+        } finally { direct.stop() }
+    }
+
+    @Test fun theHotendRackTakesItsFileFromTheFtpRoot() {
+        for (model in listOf("H3C", "P3C")) {
+            assertTrue(hasUsbStorage(model))
+            assertEquals("ftp:///cache/a.3mf", projectFileUrl("cache/a.3mf", hasUsbStorage(model)))
+        }
+    }
+}

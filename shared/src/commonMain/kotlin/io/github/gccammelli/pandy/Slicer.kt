@@ -110,8 +110,11 @@ class SlicerClient(
     suspend fun sliceAndUpload(data: ByteArray, plate: Int, name: String, to: LanConfig, printer: String? = null, bedType: String = "auto",
                                 filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap(),
                                 /** The spools to slice a project for, one entry per project filament; null keeps the designer's. */
-                                filaments: List<SpoolProfile?> = emptyList()): Triple<String, SlicedPlate?, List<String>> {
-        if (isToolRack(to.model)) throw ApiException(H3C_PRINT_BLOCK)
+                                filaments: List<SpoolProfile?> = emptyList(),
+                                /** Told what an H3C or P3C print needs from its hotends, read from the sliced file. */
+                                onRackJob: (RackJob?) -> Unit = {}): Triple<String, SlicedPlate?, List<String>> {
+        // For the hotend rack the file is read here, so it comes back to the phone instead of going straight to the printer.
+        val rack = isToolRack(to.model)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
         val (at, cookie) = target()
@@ -128,7 +131,7 @@ class SlicerClient(
         val filament = optional("filament_type", filamentType) + optional("filament_color", filamentColor) +
             optional("filaments", filaments.takeIf { it.isNotEmpty() }?.let { spoolProfilesJson(it).toString() })
         val query = "plate=$plate&name=${name.encodeURLParam()}$printerParam$bed$filament"
-        if (cookie == null || !at.startsWith("https://", ignoreCase = true)) {
+        if (rack || cookie == null || !at.startsWith("https://", ignoreCase = true)) {
             val r = http.post("$at/slice?$query") { auth(cookie); settingsHeader?.let { header("X-Pandy-Slicer-Settings", it) }; setBody(data) }
             if (r.status.value != 200) {
                 val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
@@ -139,6 +142,7 @@ class SlicerClient(
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
             if (!spoolsConfirmed(info, filaments)) throw ApiException(SPOOLS_UNCONFIRMED)
             val unchecked = if (checkSliced(sliced, plate)) emptyList() else listOf(SLICED_UNCHECKED)
+            if (rack) onRackJob(rackJob(sliced, plate))
             val file = slicedFileName(r.headers[HttpHeaders.ContentDisposition])
             val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbStorage = hasUsbStorage(to.model))
             return Triple(remotePath, info?.let { firstPlate(it, plate) }, info?.let(::slicerWarnings).orEmpty() + unchecked)

@@ -5,7 +5,14 @@ package io.github.gccammelli.pandy.studio.ui
 import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.ui.*
 
-import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
+import io.github.gccammelli.pandy.RACK_FILE_BLOCK
+import io.github.gccammelli.pandy.RACK_HA_BLOCK
+import io.github.gccammelli.pandy.RACK_SENSOR
+import io.github.gccammelli.pandy.RackJob
+import io.github.gccammelli.pandy.RackPlan
+import io.github.gccammelli.pandy.RackStart
+import io.github.gccammelli.pandy.rackJob
+import io.github.gccammelli.pandy.rackPlan
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +49,7 @@ import io.github.gccammelli.pandy.Repo
 import io.github.gccammelli.pandy.Spool
 import io.github.gccammelli.pandy.colorDistance
 import io.github.gccammelli.pandy.isAmsTrayId
+import io.github.gccammelli.pandy.isRackTray
 import io.github.gccammelli.pandy.trayNozzles
 import io.github.gccammelli.pandy.failureText
 import io.github.gccammelli.pandy.hasUsbStorage
@@ -64,7 +72,8 @@ import kotlinx.coroutines.withContext
 
 /** Why the plate can't be printed on [p] now, or null. G-code is made for one printer and nozzle: never sent to another. */
 fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
-    if (isToolRack(p.model)) return H3C_PRINT_BLOCK
+    // An H3C's or P3C's hotends are checked one by one, against the spools chosen (see Rack.kt).
+    val rack = isToolRack(p.model)
     val preset = printerPreset(p.model, p.state("sensor.nozzle_diameter"))
     return when {
         !p.online -> "${p.name} is offline."
@@ -72,7 +81,9 @@ fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
         p.printing -> "${p.name} is busy."
         // Fail closed: a printer that hasn't said what it's doing or which nozzle it has is not assumed idle or 0.4 mm.
         p.state("sensor.print_status") == null -> "Pandy doesn't know yet what ${p.name} is doing. Try again in a moment."
-        p.state("sensor.nozzle_diameter")?.toDoubleOrNull() == null -> "Pandy doesn't know ${p.name}'s nozzle size yet. Try again in a moment."
+        rack && p.get(RACK_SENSOR) == null -> RACK_HA_BLOCK
+        rack && print.printer.startsWith("Bambu Lab ${p.model} ") -> null
+        !rack && p.state("sensor.nozzle_diameter")?.toDoubleOrNull() == null -> "Pandy doesn't know ${p.name}'s nozzle size yet. Try again in a moment."
         preset != print.printer -> "This plate was sliced for ${print.printer.removePrefix("Bambu Lab ")}, and ${p.name} is a " +
             "${preset.removePrefix("Bambu Lab ")}. Choose that printer in Studio and slice again."
         else -> nozzleFlowBlock(print, p)
@@ -109,7 +120,7 @@ data class PickedSpool(val tray: Int, val type: String, val color: Long, val fil
  */
 internal fun trayProblem(print: StudioPrint, p: Printer, i: Int, tray: Int): String? {
     val several = print.filaments.size > 1
-    if (tray < 0) return null
+    if (tray < 0 || isToolRack(p.model)) return null // the rack's hotends each take their own input: rackPlan checks them
     if (!isAmsTrayId(tray)) return if (several) "A plate with several filaments takes them all from an AMS, not from an external spool." else null
     if (!p.isDualNozzle) return null
     val nozzle = print.nozzles.getOrNull(i)
@@ -188,7 +199,7 @@ fun studioMapping(print: StudioPrint, p: Printer, picked: Map<Int, PickedSpool> 
 
 /** "AMS A2", "AMS HT A", "External spool". */
 fun trayLabel(tray: Int, h3c: Boolean = false): String = when {
-    tray in 8192..8200 -> "Tool ${tray - 8191}"
+    isRackTray(tray) -> "Tool ${(tray and 255) + 1}"
     h3c && tray in 247..255 -> "Ext ${256 - tray}"
     tray < 0 -> "No matching filament loaded"
     tray >= 254 -> if (tray == 254) "External spool" else "External spool 2"
@@ -216,8 +227,11 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
                             picked: Map<Int, PickedSpool> = emptyMap(), accepted: List<MaterialMismatch> = emptyList(),
                             start: (suspend (Printer, String, List<Int>) -> Unit)? = null,
                             shown: List<Pair<Int, PickedSpool?>>? = null,
+                            /** The hotend warnings shown to the user, of an H3C or P3C print. */
+                            rackAccepted: List<String> = emptyList(),
                             storage: (LanConfig) -> PrinterStorage = ::printerStorage) {
     fun changed(): Nothing = throw ApiException("The loaded filament has changed. Review the print and try again.")
+    var job: RackJob? = null
     fun ready(): Pair<Printer, List<Int>> {
         val live = Repo.state.value.printers?.firstOrNull { it.serial == serial } ?: throw ApiException("The printer is no longer connected.")
         studioPrintBlock(print, live)?.let { throw ApiException(it) }
@@ -230,14 +244,20 @@ suspend fun sendStudioPrint(print: StudioPrint, serial: String, lan: LanConfig, 
             throw ApiException("This plate was sliced for ${it.slicedFor}, but ${trayLabel(it.tray, isToolRack(live.model))} holds ${it.loaded}. Review the print and try again.")
         }
         if (!found.containsAll(accepted)) changed() // the spool the user agreed to is no longer the one reported
-        return live to (studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing."))
+        val mapping = studioMapping(print, live, picked) ?: throw ApiException("Load a matching filament before printing.")
+        if (isToolRack(live.model)) when (val plan = rackPlan(live, job ?: throw ApiException(RACK_FILE_BLOCK), mapping)) {
+            is RackPlan.Refused -> throw ApiException(plan.reason)
+            is RackPlan.Ready -> if (!rackAccepted.containsAll(plan.warnings)) throw ApiException("The printer's hotends or spools have changed. Review the print and try again.")
+        }
+        return live to mapping
     }
+    if (isToolRack(lan.model)) job = withContext(Dispatchers.Default) { rackJob(print.file, 1) }
     val (before, planned) = ready()
     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
     val remotePath = withContext(Dispatchers.Default) { storage(lan).uploadPrint(lan.serial, filename, print.file, usbStorage = hasUsbStorage(lan.model)) }
     val (live, mapping) = ready()
     if (mapping != planned || studioSources(print, live, picked) != studioSources(print, before, picked)) changed()
-    withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow) }
+    withContext(Dispatchers.Default) { start?.invoke(live, remotePath, mapping) ?: Repo.ha!!.startPrint(live, remotePath, 1, mapping, timelapse, leveling, flow, rack = job?.let { RackStart(it, rackAccepted) }) }
     if (start == null && Repo.lan == null) Repo.saveLan(lan)
 }
 
@@ -257,7 +277,10 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     // Home Assistant mode doesn't know the printer's access code; it's asked once, here.
     val savedLan = Repo.lan?.takeIf { it.serial.equals(p.serial, ignoreCase = true) }
     val lan = savedLan ?: if (code.length >= 6) p.state("sensor.ip_address")?.let { LanConfig(it, p.serial, code, p.model) } else null
-    val block = if (Repo.demo) null else studioPrintBlock(print, p)
+    var block = if (Repo.demo) null else studioPrintBlock(print, p)
+    val rackRead by produceState<Pair<Boolean, RackJob?>>(false to null, print) {
+        value = true to withContext(Dispatchers.Default) { rackJob(print.file, 1) }
+    }
     // What was chosen on this sheet goes before what was picked in Studio. A chosen spool that isn't loaded now (or not
     // yet, after a reconnect) keeps its filament without a tray, and the plate from printing, until it's back or replaced.
     // Null: the external holder, whose filament isn't set, so there is no spool to hold it to.
@@ -272,6 +295,11 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
     val canChoose = spools.isNotEmpty() || (lost.isNotEmpty() && holder != null)
     val mismatches = studioMismatches(print, p, picked).filter { it.filament !in lost }
     val problems = if (Repo.demo) emptyList() else trays.mapIndexed { i, tray -> if (tray < 0 && i !in lost) noSpoolReason(print, p, i) else trayProblem(print, p, i, tray) }
+    // What the hotends make of the spools shown here.
+    val rackNow = if (Repo.demo || !isToolRack(p.model) || block != null) null else if (!rackRead.first) RackPlan.Refused("Reading the sliced file…")
+        else rackRead.second?.let { rackPlan(p, it, studioMapping(print, p, picked)) } ?: RackPlan.Refused(RACK_FILE_BLOCK)
+    if (rackNow is RackPlan.Refused) block = rackNow.reason
+    val rackWarnings = (rackNow as? RackPlan.Ready)?.warnings.orEmpty()
     val ready = Repo.demo || (block == null && lan != null && trays.none { it < 0 } && problems.all { it == null })
     Sheet(close, "Print", centeredTitle = true, confirm = if (sending) "Sending…" else if (Repo.demo) "Print (demo)" else "Print",
         onConfirm = {
@@ -283,6 +311,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
         Gap(2.dp)
         T("${p.name} · ${print.printer.removePrefix("Bambu Lab ")}" + (nozzleFlowLabel(print.nozzleVolumeTypes)?.let { " · $it" } ?: ""), 13.sp, C.Sub)
         block?.let { Gap(10.dp); T(it, 13.sp, C.Red, lh = 18.sp) }
+        rackWarnings.forEach { Gap(10.dp); T(it, 13.sp, C.Orange, lh = 18.sp) }
         SlicerWarnings(print.warnings)
         Gap(14.dp)
         print.filaments.forEachIndexed { i, f ->
@@ -330,6 +359,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                 if (mismatches.isNotEmpty()) { T(mismatchText(mismatches, p) { trayLabel(it, isToolRack(p.model)) } + " Choose the loaded filament in Studio and slice again to print it properly.", 14.sp, C.Red, lh = 20.sp); Gap(12.dp) }
                 val unknown = if (Repo.demo) emptyList() else unknownMaterials(p, print.filaments.map { it["type"].orEmpty() }, trays)
                 if (unknown.isNotEmpty()) { T(unknownText(unknown) { trayLabel(it, isToolRack(p.model)) }, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
+                rackWarnings.forEach { T(it, 14.sp, C.Orange, lh = 20.sp); Gap(12.dp) }
                 T("Start ${print.name.removeSuffix(".gcode.3mf")} on ${p.name}?", 14.sp, C.Sub)
             }
         },
@@ -337,6 +367,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
             TextButton(onClick = {
                 confirm = null
                 val accepted = mismatches
+                val warned = rackWarnings
                 if (Repo.demo) {
                     Repo.act(err) { startPrint(p, "cache/${print.name}", 1, null, timelapse, leveling, flow) }
                     close(); Nav.stack.clear(); Nav.tab = 1
@@ -344,7 +375,7 @@ fun StudioPrintSheet(print: StudioPrint, p: Printer, close: () -> Unit) {
                     val to = lan ?: return@TextButton err("Enter the printer's access code")
                     sending = true
                     scope.launch {
-                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, held, accepted, shown = shown) }
+                        runCatching { sendStudioPrint(print, p.serial, to, timelapse, leveling, flow, held, accepted, shown = shown, rackAccepted = warned) }
                             .onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                             .onFailure { sending = false; err(failureText(it)) }
                     }

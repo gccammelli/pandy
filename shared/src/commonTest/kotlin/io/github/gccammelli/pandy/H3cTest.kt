@@ -128,7 +128,7 @@ class H3cTest {
             val error = assertFailsWith<ApiException> {
                 ha.startPrint(printer, "cache/model.3mf", 1, listOf(8195), false, true, false)
             }
-            assertEquals(H3C_PRINT_BLOCK, error.message)
+            assertEquals(RACK_HA_BLOCK, error.message)
         }
     }
 
@@ -137,7 +137,7 @@ class H3cTest {
             val printer = DirectPrinter(LanConfig("192.0.2.5", serial, "", model), true,
                 { error("No printer connection expected") })
             try {
-                for (op in listOf("load_filament", "set_filament", "unload_filament", "print_project_file",
+                for (op in listOf("load_filament", "set_filament", "unload_filament",
                         "ams_user_setting", "start_filament_drying", "stop_filament_drying", "select_extruder", "extrude_retract")) {
                     val error = assertFailsWith<ApiException> { printer.post("/api/services/bambu_lab/$op", "{}") }
                     assertTrue(error.message.orEmpty().contains("PrintTool"))
@@ -164,7 +164,7 @@ class H3cTest {
         }
         try {
             val backend = PreferPrimaryBackend(direct, ha)
-            for (op in listOf("load_filament", "print_project_file")) assertFailsWith<ApiException> { backend.post("/api/services/bambu_lab/$op", "{}") }
+            for (op in listOf("load_filament", "set_filament")) assertFailsWith<ApiException> { backend.post("/api/services/bambu_lab/$op", "{}") }
             assertTrue(backend.usingPrimary, "a refusal says nothing about the connection")
         } finally { direct.stop() }
     }

@@ -1,11 +1,19 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.isRack
 import io.github.gccammelli.pandy.isToolRack
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import io.github.gccammelli.pandy.amsId
 import io.github.gccammelli.pandy.slotLabel
-import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
+import io.github.gccammelli.pandy.RACK_FILE_BLOCK
+import io.github.gccammelli.pandy.RACK_HA_BLOCK
+import io.github.gccammelli.pandy.RACK_SENSOR
+import io.github.gccammelli.pandy.RackJob
+import io.github.gccammelli.pandy.RackPlan
+import io.github.gccammelli.pandy.RackStart
+import io.github.gccammelli.pandy.rackJob
+import io.github.gccammelli.pandy.rackPlan
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -153,7 +161,7 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     val platform = LocalPlatform.current
     val st by Repo.state.collectAsState()
     // Thingiverse and Printables always get Pandy's Print beside their downloads; the print sheet says what is still missing.
-    val printer = st.printer()?.let { if (!isToolRack(it.model) && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None
+    val printer = st.printer()?.let { if (!(isToolRack(it.model) && it.get(RACK_SENSOR) == null) && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None
     web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, printer)
     web.overlayBack = if (printDownload != null) (sheetBack ?: { printDownload = null }) else null
     Box(modifier) {
@@ -384,7 +392,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
 
     /** [current], when it is still the selected printer and can take the print now. */
     fun requireReady(current: Printer?): Printer {
-        if (current == null || isToolRack(current.model) || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+        if (current == null || isToolRack(current.model) && current.get(RACK_SENSOR) == null || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
         // Without a status, "not printing" would only be a guess.
         if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
         return current
@@ -412,7 +420,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
      */
     fun beginPrint(accepted: List<MaterialMismatch>, onSheet: List<Int>, replaced: List<MaterialMismatch> = emptyList()) {
         if (step != Step.Ready) return // a second tap on Start, before the dialog was gone
-        if (isToolRack(p.model)) return err(H3C_PRINT_BLOCK)
+        if (isToolRack(p.model) && p.get(RACK_SENSOR) == null) return err(RACK_HA_BLOCK)
         partsBlock?.let { return err(it) }
         val bytes = data ?: return
         val projectNow = project ?: return err("The model is still loading")
@@ -432,6 +440,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         scope.launch {
             runCatching {
                 val preset = io.github.gccammelli.pandy.printerPreset(p.model, p.state("sensor.nozzle_diameter"))
+                var job: RackJob? = null
                 val (path, sliced, warnings) = if (phone) {
                     val printer = preset
                     val supported = io.github.gccammelli.pandy.phoneSettings(platform.phoneSlicer("CAPABILITIES_V1", "{\"version\":1}")).associateBy { it.key }
@@ -441,12 +450,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val (output, details, phoneWarnings) = withContext(Dispatchers.Default) { io.github.gccammelli.pandy.phoneSliceResult(response, selectedSettings, selectedPlate, printer, buildPlateCode(selectedBuildPlate), profiles) }
                     if (!acceptsWarnings(plainMaterialWarning(plainSpool?.second?.type, details) + phoneWarnings)) { step = Step.Ready; return@launch }
                     step = Step.Starting
+                    if (isToolRack(to.model)) job = withContext(Dispatchers.Default) { rackJob(output, selectedPlate) }
                     refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
                     val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbStorage = io.github.gccammelli.pandy.hasUsbStorage(to.model)) }
                     Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
-                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles) }
+                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles) { job = it } }
                     .let { it.copy(third = plainMaterialWarning(plainSpool?.second?.type, it.second) + it.third) }
                 // Pandy Slicer has already put the file on the printer; it only prints once it is started. Slicing takes minutes
                 // and the question can stay open for long, so the printer and its spools are always read again here.
@@ -510,7 +520,23 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                         ids.indexOf(slot + 1).let { i -> if (i < 0) -1 else chosen[i] }
                     }
                 }
-                withContext(Dispatchers.Default) { Repo.ha!!.startPrint(livePrinter, path, if (phone) sliced!!.index else selectedPlate, mapping, selectedTimelapse, selectedLeveling, selectedFlow, buildPlateCode(selectedBuildPlate)) }
+                // An H3C or P3C: the spools' hotends against what the file was sliced for, with the warnings asked about.
+                val rack = if (!isToolRack(livePrinter.model)) null else {
+                    val needs = job ?: throw ApiException(RACK_FILE_BLOCK)
+                    when (val plan = rackPlan(livePrinter, needs, mapping)) {
+                        is RackPlan.Refused -> throw ApiException(plan.reason)
+                        is RackPlan.Ready -> {
+                            if (plan.warnings.isNotEmpty()) {
+                                step = Step.Ready // the question is asked as the slicer's are
+                                if (!acceptsWarnings(plan.warnings)) return@launch
+                                step = Step.Starting
+                                refreshPrinter()
+                            }
+                            RackStart(needs, plan.warnings)
+                        }
+                    }
+                }
+                withContext(Dispatchers.Default) { Repo.ha!!.startPrint(livePrinter, path, if (phone) sliced!!.index else selectedPlate, mapping, selectedTimelapse, selectedLeveling, selectedFlow, buildPlateCode(selectedBuildPlate), rack) }
                 if (Repo.lan == null) Repo.saveLan(to)
             }.onSuccess { close(); Nav.stack.clear(); Nav.tab = 1 }
                 .onFailure { ensureActive(); step = Step.Ready; printFailure = io.github.gccammelli.pandy.failureText(it); err(printFailure!!) }
@@ -574,7 +600,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         mismatchText(found, p, { pr.temperatures(it, buildPlateCode(buildPlate).takeIf { (used ?: pr.filaments).size == 1 }) }) { chipLabel(p, it) } + if (canStudio) " To print in ${if (found.map { it.loaded }.distinct().size == 1) found.first().loaded else "the loaded filaments"}, open it in Pandy Studio, choose that filament there and slice it again." else ""
     }
     val setupNote = when {
-        isToolRack(p.model) -> H3C_PRINT_BLOCK
+        isToolRack(p.model) && p.get(RACK_SENSOR) == null -> RACK_HA_BLOCK
         !p.online -> "${p.name} is offline."
         p.controlBlocked -> io.github.gccammelli.pandy.CONTROL_BLOCKED
         phone && !phoneAvailable -> "Printing models needs the Pandy slicer plugin on this phone."
@@ -599,11 +625,11 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             slicerSettingsCount = slicerSettings.size, openSlicerSettings = { view = PrepareView.SlicerSettings },
             print = {
                 confirmPrint = true
-            }, step = step, needsAccessCode = !isToolRack(p.model) && !Repo.demo && savedLan == null, canPrint = partsBlock == null && (Repo.demo || (!isToolRack(p.model) && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null))), code = code,
+            }, step = step, needsAccessCode = !isToolRack(p.model) && !Repo.demo && savedLan == null, canPrint = partsBlock == null && (Repo.demo || (!(isToolRack(p.model) && p.get(RACK_SENSOR) == null) && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null))), code = code,
             setCode = { code = it }, modelNotice = shortModel(pr.printerModel)?.takeIf { it != p.model }?.let { "Prepared for ${p.model}; the designer's ${it} profile will be converted by Pandy Slicer." },
-            partsBlock = partsBlock, mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide.takeUnless { isToolRack(p.model) }, help = { help = it }, printFailure = printFailure,
+            partsBlock = partsBlock, mismatchNote = mismatchNote, replacedNote = replacedNote, setupNote = setupNote, setupGuide = setupGuide, help = { help = it }, printFailure = printFailure,
             // Studio's tab offers the plugin while it is missing.
-            getSlicer = if (!isToolRack(p.model) && phone && !phoneAvailable && platform.studio != null) ({ close(); Nav.stack.clear(); Nav.tab = io.github.gccammelli.pandy.studio.ui.STUDIO_TAB }) else null,
+            getSlicer = if (phone && !phoneAvailable && platform.studio != null) ({ close(); Nav.stack.clear(); Nav.tab = io.github.gccammelli.pandy.studio.ui.STUDIO_TAB }) else null,
             openInStudio = studioModel?.let { model -> { close(); io.github.gccammelli.pandy.studio.ui.StudioSession.open(name + if (stlSource != null) ".stl" else ".3mf", model, project = false, plate = plate); Unit } },
         )
         PrepareView.Preview -> PreviewView(p, pr, plate, auto, manualMapping, presets, plainColor = pickedSpool?.second?.color, loading = !previewLoaded, back = { view = PrepareView.Prepare })
@@ -661,7 +687,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             title = { T("Print anyway?", weight = FontWeight.Bold) },
             text = {
                 Column {
-                    T("The slicer warned about this plate:", 14.sp, C.Sub)
+                    T(if (isToolRack(p.model)) "Check before printing:" else "The slicer warned about this plate:", 14.sp, C.Sub)
                     io.github.gccammelli.pandy.studio.ui.SlicerWarnings(asked.warnings)
                 }
             },
@@ -909,7 +935,7 @@ private fun chipLabel(p: Printer, slot: Int): String {
         slot == 254 -> if (p.info.external.size > 1) "Ext 1" else "Ext"
         slot == 255 -> "Ext 2"
         ams == null -> "--"
-        ams.model == "AMS 3H" -> "Tool ${ams.slotForTrayId(slot)!! + 1}"
+        ams.isRack -> "Tool ${ams.slotForTrayId(slot)!! + 1}"
         ams.isSingleSlot() -> "HT"
         else -> ams.slotLabel(ams.slotForTrayId(slot)!!)
     }
@@ -1153,7 +1179,7 @@ private fun FilamentPicker(p: Printer, project: Project, index: Int, auto: List<
             val (slot, spool) = tray
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { choose(slot) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 SpoolDot(Color(spool.color), 28.dp, bordered = false)
-                Spacer(Modifier.width(10.dp)); T(if (ams.model == "AMS 3H") "Tool ${spool.slot}" else if (ams.isSingleSlot()) "AMS HT" else "AMS ${ams.amsId() + 1} · slot ${slot % 4 + 1}", 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub); if (slot == current) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
+                Spacer(Modifier.width(10.dp)); T(if (ams.isRack) "Tool ${spool.slot}" else if (ams.isSingleSlot()) "AMS HT" else "AMS ${ams.amsId() + 1} · slot ${slot % 4 + 1}", 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub); if (slot == current) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
             }
         }
         // Only loaded holders, as for the AMS above: an empty one cannot be printed from, so the pick would be dropped.

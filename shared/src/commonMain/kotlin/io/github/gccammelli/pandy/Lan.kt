@@ -432,6 +432,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             }))
         }
         add("sensor", "print_tools", mounted?.int("addr_id")?.plus(1), rack)
+        add("sensor", "rack_state", "reported", rackReport(p, deviceObj))
     } else if (nozzleInfo != null && nozzleInfo.size > 1) {
         nozzleInfo.forEach { entry ->
             val id = entry.int("id")
@@ -510,7 +511,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         }
         // The first name the module really gives: a blank one must not hide the others.
         val amsProduct = listOfNotNull(amsModule?.str("product_name"), amsModule?.str("project_name"), amsModule?.str("name")).firstOrNull { it.isNotBlank() }.orEmpty()
-        val deviceModel = if (h3c && ai == 32) "AMS 3H" else amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
+        val deviceModel = if (h3c && ai == 32) "AMS 3H" else if (h3c && ai == 36) "AMS 3P" else amsModel(ai, a, amsModule?.str("hw_ver").orEmpty(), amsProduct, trays.size)
         val isHt = deviceModel == "AMS HT"
         val htId = if (isHt) ai.takeIf { it >= 128 } ?: (128 + htFallback++) else ai
         (ams?.flag("power_on_flag") ?: a.flag("startup_read_option"))?.let { add("switch", "ams_read_on_startup", if (it) "on" else "off", device = dev, uid = "AMS_${amsIndex + 1}_ams_read_on_startup", deviceModel = deviceModel) }
@@ -557,7 +558,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
             val targetTemp = if (setTemp != null && setTemp < 0.0) 0.0 else setTemp?.takeIf { it > 0.0 } ?: a.dbl("target_temp") ?: a.dbl("drying_temp") ?: setTemp
             targetTemp?.let { add("sensor", "drying_target_temp", it, device = dev, uid = "AMS_${amsIndex + 1}_drying_target_temp", deviceModel = deviceModel) }
         }
-        val rack = deviceModel == "AMS 3H"
+        val rack = deviceModel == "AMS 3H" || deviceModel == "AMS 3P"
         if (rack) {
             val zones = a.a("zone_info").orEmpty().filterIsInstance<JsonObject>()
             add("sensor", "rack_zones", zones.size, buildJsonObject {
@@ -566,7 +567,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
                 }))
             }, dev, "AMS_${amsIndex + 1}_zones", deviceModel, ai)
         }
-        val count = when { rack -> 9; isHt -> 1; else -> 4 }
+        val count = when { rack -> if (ai == 36) 7 else 9; isHt -> 1; else -> 4 }
         (0 until count).forEach { ti ->
             val t = trays.firstOrNull { it.int("id") == ti } ?: JsonObject(emptyMap())
             val type = t.str("tray_type").orEmpty()
@@ -609,6 +610,14 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         }
     }
     return out
+}
+
+/** What [rackPlan] reads of a report. */
+private fun rackReport(print: JsonObject, device: JsonObject?) = buildJsonObject {
+    device?.o("nozzle")?.let { put("nozzle", it) }
+    device?.o("holder")?.let { put("holder", it) }
+    print.a("vir_slot")?.let { put("vir_slot", it) }
+    print.o("ams")?.a("ams")?.let { units -> putJsonObject("ams") { put("ams", units) } }
 }
 
 private fun trayAttrs(t: JsonObject, name: String, active: Boolean, slot: Int) = buildJsonObject {
@@ -1000,6 +1009,12 @@ class DirectPrinter(
             ?.let { f.copy(name = it, path = "${config.serial}/prints$dir/$it") }
     }
 
+    /** What [plate] of [f], a file on the printer's storage, needs from an H3C's or P3C's hotends: see [rackPlan]. */
+    internal suspend fun rackJob(f: CachedFile, plate: Int): RackJob? {
+        val path = printerPath(f.path)
+        return rackJob(sizeOf(path), plate) { offset, length -> storage.read(path, offset, length) }
+    }
+
     /** Read from the printer's storage in parts, so that a check nobody waits for any more stops soon. No answer is no failure of the connection. */
     override suspend fun plateGcode(f: CachedFile, plate: Int): ByteArray? = try {
         val path = printerPath(f.path)
@@ -1236,6 +1251,21 @@ class DirectPrinter(
 
     private fun nextSeq() = "${++seq}"
 
+    /** The mapping of a print for the hotend rack, made and checked against what the printer reports now. */
+    private fun rackCommand(d: JsonObject): RackPlan.Ready {
+        val job = d.o("rack")?.let(RackJob::fromJson) ?: throw PrintRefused(RACK_FILE_BLOCK)
+        val trays = d.s("rack_trays").orEmpty().split(',').map { it.trim().toIntOrNull() ?: -1 }
+        val print = report.o("print")?.takeIf { ready } ?: throw PrintRefused("Pandy doesn't know yet what the printer is doing. Try again in a moment.")
+        return when (val plan = rackPlan(rackReport(print, print.o("device") ?: report.o("device")), config.model, job, trays)) {
+            is RackPlan.Refused -> throw PrintRefused(plan.reason)
+            is RackPlan.Ready -> {
+                val accepted = d.a("rack_accepted").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                if (!accepted.containsAll(plan.warnings)) throw PrintRefused("The printer's hotends or spools have changed. Review the print and try again.")
+                plan
+            }
+        }
+    }
+
     private fun printCmd(command: String, extra: JsonObject.() -> JsonObject = { this }) =
         buildJsonObject { put("print", JsonObject(buildJsonObject { put("sequence_id", nextSeq()); put("command", command) }.extra())) }
 
@@ -1260,7 +1290,7 @@ class DirectPrinter(
         if (path.endsWith("/light/turn_on") || path.endsWith("/light/turn_off") || path.endsWith("/select/select_option")) target?.let { knownRow(it) }
         val service = path.removePrefix("/api/services/")
         if (isToolRack(config.model) && service in setOf("bambu_lab/load_filament", "bambu_lab/unload_filament",
-                "bambu_lab/set_filament", "bambu_lab/print_project_file", "bambu_lab/start_filament_drying",
+                "bambu_lab/set_filament", "bambu_lab/start_filament_drying",
                 "bambu_lab/stop_filament_drying", "bambu_lab/ams_user_setting", "bambu_lab/select_extruder", "bambu_lab/extrude_retract"))
             throw ApiException(H3C_TOOL_BLOCK)
         when (service) {
@@ -1326,6 +1356,7 @@ class DirectPrinter(
             }
             "bambu_lab/print_project_file" -> {
                 val file = d.s("filepath") ?: throw ApiException("No file")
+                val rack = if (isToolRack(config.model)) rackCommand(d) else null
                 val options = buildJsonObject {
                     put("param", "Metadata/plate_${d.s("plate") ?: "1"}.gcode")
                     put("url", projectFileUrl(file, hasUsbStorage(config.model)))
@@ -1335,9 +1366,12 @@ class DirectPrinter(
                     // older firmware reads bed_leveling and flow_cali. Both are sent.
                     put("bed_leveling", d.s("bed_leveling") != "false"); put("auto_bed_leveling", if (d.s("bed_leveling") != "false") 1 else 0)
                     put("flow_cali", d.s("flow_cali") == "true"); put("extrude_cali_flag", if (d.s("flow_cali") == "true") 1 else 0)
-                    put("nozzle_offset_cali", 2); put("ams_mapping2", "")
-                    put("vibration_cali", false); put("layer_inspect", true); put("use_ams", d.s("use_ams") == "true")
-                    if (d.s("use_ams") == "true") putJsonArray("ams_mapping") { d.s("ams_mapping").orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }.forEach { add(JsonPrimitive(it)) } }
+                    put("nozzle_offset_cali", 2); if (rack == null) put("ams_mapping2", "")
+                    put("vibration_cali", false); put("layer_inspect", true); put("use_ams", rack?.useAms ?: (d.s("use_ams") == "true"))
+                    if (rack != null) {
+                        putJsonArray("ams_mapping") { rack.mapping.forEach { add(JsonPrimitive(it)) } }
+                        putJsonArray("ams_mapping2") { rack.mapping2.forEach { (unit, slot) -> add(buildJsonObject { put("ams_id", unit); put("slot_id", slot) }) } }
+                    } else if (d.s("use_ams") == "true") putJsonArray("ams_mapping") { d.s("ams_mapping").orEmpty().split(',').mapNotNull { it.trim().toIntOrNull() }.forEach { add(JsonPrimitive(it)) } }
                     put("subtask_name", file.substringAfterLast('/').removeSuffix(".3mf").removeSuffix(".gcode"))
                     put("profile_id", "0"); put("project_id", "0"); put("subtask_id", "0"); put("task_id", "0")
                 }

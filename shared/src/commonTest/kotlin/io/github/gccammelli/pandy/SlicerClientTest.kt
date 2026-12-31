@@ -39,13 +39,17 @@ class SlicerClientTest {
     }
     private val info = """{"plates":[{"index":2,"seconds":123,"grams":4.5,"filaments":[{"type":"PLA","grams":4.5}]}]}"""
 
-    @Test fun h3cStopsBeforeSlicingOrUploading() = runTest {
-        HttpClient(MockEngine { error("Unexpected slicer request") }).use { http ->
-            val client = SlicerClient("slicer.local", "", http = http, storageFactory = { error("Unexpected upload") })
-            val error = assertFailsWith<ApiException> {
-                client.sliceAndUpload(byteArrayOf(1), 1, "model.3mf", printer.copy(model = "H3C"))
-            }
-            assertEquals(H3C_PRINT_BLOCK, error.message)
+    @Test fun theHotendRacksFileComesBackToBeReadEvenThroughSecureIngress() = runTest {
+        val storage = Storage()
+        HttpClient(MockEngine { request ->
+            assertNull(request.url.parameters["upload"]); assertNull(request.headers["X-Printer-Code"])
+            respond(slicedFile(2), headers = headersOf("Content-Disposition", "attachment; filename=\"r.gcode.3mf\""))
+        }).use { http ->
+            val client = SlicerClient(null, null, Supervisor("https://ha.example"), http, { storage })
+            var asked = 0
+            val (path) = client.sliceAndUpload(byteArrayOf(9), 2, "a.3mf", printer.copy(model = "H3C"), onRackJob = { assertNull(it); asked++ })
+            assertEquals("ftp:///cache/r.gcode.3mf", path)
+            assertEquals(1, asked) // a file that doesn't say what it needs is refused at the print
         }
     }
 

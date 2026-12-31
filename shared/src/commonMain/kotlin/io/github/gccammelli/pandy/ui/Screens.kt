@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.isRack
 import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalBadge
@@ -247,7 +248,7 @@ fun FilamentScreen(p: Printer) {
     Page("Filament", { Nav.back() }) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
             p.ams.forEach { (a, trays) ->
-                if (a.model == "AMS 3H") {
+                if (a.isRack) {
                     Card { RackSlots(p, a, trays) { open = it } }
                     Gap(12.dp)
                     return@forEach

@@ -6,8 +6,6 @@ import kotlinx.serialization.json.JsonPrimitive
 /** The H3C and P3C: a rack of PrintTools instead of fixed nozzles, which takes commands Pandy doesn't have. */
 fun isToolRack(model: String) = model == "H3C" || model == "P3C"
 
-internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C and P3C."
-
 /** The refusal of a command for the PrintTools or spools: the rack takes none of the four-slot AMS's. */
 internal const val H3C_TOOL_BLOCK = "Use Bambu Studio for PrintTool and spool commands on the H3C and P3C"
 
@@ -31,7 +29,7 @@ data class PrintTool(val number: Int, val mounted: Boolean, val diameter: String
         return when {
             value.emptyInput() -> "Empty"
             external -> "Ext ${256 - unit}"
-            unit == 32 && slot in 0..8 -> "Slot ${slot + 1}"
+            isRackTray(value) -> "Slot ${slot + 1}"
             unit in 128..135 -> "HT ${unit - 127}"
             unit in 0..25 && slot in 0..3 -> "${'A' + unit}${slot + 1}"
             else -> "Unknown"

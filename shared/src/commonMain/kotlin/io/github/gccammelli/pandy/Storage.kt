@@ -57,8 +57,9 @@ internal fun uploadPrintPath(root: String, name: String): String = when (root) {
 /**
  * Whether [model]'s FTP root is its USB drive. These printers refuse a `file:///sdcard/…` address (error 0500-4002) and
  * start the file from the FTP path it was stored under, `ftp:///cache/…`, as Home Assistant's Bambu Lab integration sends.
+ * It sends the H3C and P3C the same.
  */
-internal fun hasUsbStorage(model: String): Boolean = model == "P2S" || model == "X2D"
+internal fun hasUsbStorage(model: String): Boolean = model == "P2S" || model == "X2D" || isToolRack(model)
 
 /** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
 internal fun projectFileUrl(file: String, usbStorage: Boolean = false): String {

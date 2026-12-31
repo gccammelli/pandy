@@ -223,6 +223,21 @@ object Repo {
         return checkWhatPrints(x, direct, f, plate)
     }
 
+    /** A print file on an H3C or P3C: what it needs from the hotends, and where the copy that was read is. */
+    data class RackFile(val job: RackJob, val path: String)
+
+    /**
+     * Reads [plate] of the copy of [f] that is on the printer [serial]. Null when the printer isn't connected directly,
+     * has no such copy, or the file doesn't say: it is then not printed.
+     */
+    suspend fun rackFile(serial: String, f: CachedFile, plate: Int): RackFile? {
+        val direct = directBackend?.takeIf { it.config.serial == serial } ?: ha as? DirectPrinter ?: return null
+        return try {
+            val there = direct.copyOnPrinter(f) ?: return null
+            direct.rackJob(there, plate)?.let { RackFile(it, there.printerPath) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+    }
+
     /** Whether the person already chose to print [plate] of [f] on the printer [serial] in spite of [reasons]. Anything else asks again. */
     fun acceptedPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons) in acceptedPrints()
     fun acceptPrint(serial: String, f: CachedFile, plate: Int, reasons: List<String>) = printKey(serial, f, plate, reasons).let {

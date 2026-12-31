@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.gccammelli.pandy.isRack
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.LocalPlatform
 import io.github.gccammelli.pandy.Printer
@@ -488,7 +489,7 @@ private fun FilamentCard(p: Printer, onClick: () -> Unit) = Card(padding = andro
     if (p.ams.isEmpty() && visibleExt.isEmpty()) { T("No AMS or external spool in Home Assistant", 13.sp, C.Sub); return@Card }
     p.ams.forEachIndexed { idx, (a, trays) ->
         if (idx > 0) Gap(12.dp)
-        if (a.model == "AMS 3H") {
+        if (a.isRack) {
             RackSlots(p, a, trays)
             return@forEachIndexed
         }
