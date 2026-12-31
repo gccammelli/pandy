@@ -81,35 +81,104 @@ class PlateLayoutTest {
         assertTrue(moved(placed, sliced(*broken, box("a", 70, 60, 110, 80))))
     }
 
-    private fun tower(vararg b: Number) = """{"id":1000,"name":"wipe_tower","bbox":[${b.joinToString()}]}"""
-    private fun inside(vararg boxes: String) = PlateLayout.insideTower(sliced(*boxes).values.single())
+    private val tower = """{"id":1000,"name":"wipe_tower","bbox":[15,219.6,50.4,246]}"""
+    private val here = "X 15 to 50 mm, Y 220 to 246 mm"
+    /** One layer: the lines of each feature, each line "x y x y". The tower's stand 0.8 mm apart. */
+    private fun layer(vararg lines: Pair<String, String>) = "; CHANGE_LAYER\n; Z_HEIGHT: 0.2\n" + lines.joinToString("") { (feature, l) ->
+        "; FEATURE: $feature\n" + l.split(", ").joinToString("") { it.split(' ').let { (x, y, toX, toY) -> "G1 X$x Y$y F9000\nG1 X$toX Y$toY E.5\n" } } }
+    private val towerLines = "Prime tower" to (0..20).joinToString { "18 ${222 + it} 48 ${222 + it}" }
+    private val hollow = "Prime tower" to "18 222 48 222, 48 222 48 244, 48 244 18 244, 18 244 18 222"
+    private fun inside(gcode: CharSequence, vararg boxes: String = arrayOf(box("a", 29, 223, 35, 229), tower)) = PlateLayout.insideTower(sliced(*boxes).values.single(), "M83\n$gcode")
 
-    @Test fun anObjectInsideThePrimeTowerIsRefused() {
-        val said = "\"a\" stands where the prime tower prints: X 15 to 50 mm, Y 220 to 246 mm. Move it away from there and slice again."
-        assertEquals(said, inside(box("a", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246)))
-        assertEquals(said, inside(tower(15, 219.6, 50.4, 246), box("b", 100, 100, 120, 120), box("a", 29, 223, 35, 229)), "in any order, beside others")
-        assertEquals(said, inside(box("a", 15, 219.6, 50.4, 246), tower(15, 219.6, 50.4, 246)), "as large as the tower")
-        assertTrue(inside(box("", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246))!!.startsWith("An object stands"))
-        assertTrue(inside(box("wipe_tower", 29, 223, 35, 229), tower(15, 219.6, 50.4, 246)) != null, "an object the person named so")
+    @Test fun whatPrintsWhereThePrimeTowerDoesIsRefused() {
+        val said = "stands where the prime tower prints: $here. Move it away from there and slice again."
+        val pin = "Outer wall" to "29 223 35 223, 35 223 35 229"
+        assertEquals("\"a\" $said", inside(layer(towerLines, pin)))
+        assertEquals("\"a\" $said", inside(layer(pin, towerLines)), "whatever comes first")
+        assertEquals("\"a\" $said", inside(layer(towerLines, pin), tower, box("b", 100, 100, 120, 120), box("a", 29, 223, 35, 229)))
+        assertEquals("An object $said", inside(layer(towerLines, pin), box("", 29, 223, 35, 229), tower))
+        // Loose pieces, or an arch with a leg in the tower: one box, which is larger than the tower's.
+        assertEquals("An object $said", inside(layer(towerLines, "Inner wall" to "129 23 135 23") + layer(towerLines, pin), box("a", 29, 23, 135, 229), tower))
+        assertTrue(inside(layer(towerLines, "Support" to "29 223 35 223")) != null)
+        assertTrue(inside(layer(towerLines, pin).replace("\n", "\r\n")) != null)
     }
 
-    /** The engines refuse what crosses the tower's outline themselves; the boxes of a tower with ribs reach far past it. */
-    @Test fun anObjectThatIsNotWhollyInsideTheTowersBoxIsFine() {
-        assertNull(inside(box("a", 100, 100, 120, 120), tower(15, 220, 50, 246)), "elsewhere")
-        assertNull(inside(box("a", 50, 220, 70, 240), tower(15, 220, 50, 246)), "side by side")
-        assertNull(inside(box("a", 213, 27, 249, 63), tower(6, 6, 234, 234)), "between the ribs of a tall tower")
-        assertNull(inside(box("a", 10, 210, 60, 250), tower(15, 220, 50, 246)), "around the tower")
-        for (over in listOf(box("a", 14, 223, 35, 229), box("a", 29, 219, 35, 229), box("a", 29, 223, 51, 229), box("a", 29, 223, 35, 247)))
-            assertNull(inside(over, tower(15, 220, 50, 246)), "over one edge: $over")
-        assertNull(inside(box("a", 29, 223, 35, 229)), "no tower")
-        assertNull(inside(box("wipe_tower", 15, 220, 50, 246), box("a", 29, 223, 35, 229)), "an object the person named so is no tower")
+    @Test fun whatDoesNotPrintInTheTowerIsFine() {
+        val pin = "Outer wall" to "29 223 35 223, 35 223 35 229"
+        assertNull(inside(layer(towerLines, "Outer wall" to "100 100 120 100, 60 200 60 250")), "beside the tower")
+        assertNull(inside(layer(hollow, "Outer wall" to "29 226 35 226, 35 226 35 232")), "in a hollow tower")
+        assertNull(inside(layer(towerLines) + layer(pin)), "above the tower")
+        assertNull(inside(layer(towerLines, "Outer wall" to "48.4 230 60 230")), "it only touches")
+        assertNull(inside(layer(towerLines, "Custom" to "29 223 35 223", "Skirt" to "29 224 35 224")))
+        assertNull(inside("; FEATURE: Outer wall\nG1 X29 Y223\nG1 X35 Y223 E1\n" + layer(towerLines)), "before the first layer")
+        assertNull(inside(layer(towerLines) + "; FEATURE: Outer wall\nG1 X29 Y223\nG1 X35 Y223\nG1 X29 Y223 E-1\nG1 E1\nG4 X30 E1\nG1\nG\n\nM400\n"), "moves that print nothing")
+        assertNull(inside(layer(towerLines, pin), box("a", 29, 223, 35, 229)), "no tower")
+        assertNull(inside(layer(towerLines, pin), """{"id":1,"name":"wipe_tower","bbox":[15,220,50,246]}"""), "an object the person named so is no tower")
+        assertNull(PlateLayout.insideTower(null, layer(towerLines, pin)))
     }
 
-    @Test fun aListThatDoesNotTellRefusesNothing() {
-        assertNull(PlateLayout.insideTower(null))
-        for (json in listOf("", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]}]}"""))
-            assertNull(PlateLayout.insideTower(json.encodeToByteArray()), json)
-        assertTrue(inside("null", """{"name":"a"}""", box("a", 29, 223, 35, 229), tower(15, 220, 50, 246)) != null, "one unreadable entry hides nothing")
+    /** What G-code may also be written like: arcs, coordinates from the last place, E counted on, the tower's lines by its marks. */
+    @Test fun everyKindOfMoveCounts() {
+        fun after(moves: String) = inside(layer(towerLines) + "; FEATURE: Outer wall\n$moves\n")
+        assertTrue(after("G1 X30 Y230\nG2 X30 Y230 I4 J0 E1") != null, "a full circle"); assertTrue(after("G1 X30 Y230\nG3 X30 Y230 I4 J0 E1") != null)
+        assertTrue(after("G1 X30 Y230\nG3 X38 Y230 I4 J0 E1") != null, "half of one"); assertTrue(after("G1 X30 Y230\nG2 X38 Y230 I4 E1") != null)
+        assertTrue(after("G1 X30 Y230\nG2 X30 Y230 J4 E1") != null); assertNull(after("G1 X130 Y130\nG2 X130 Y130 I4 J0 E1"))
+        assertTrue(after("G1 X14 Y256\nG3 X60 Y256 I23 J0 E1") != null, "through the tower"); assertNull(after("G1 X14 Y256\nG2 X60 Y256 I23 J0 E1"), "round the back of it")
+        assertTrue(after("G1 X30 Y230\nG2 X36 Y230 E1") != null, "an arc without a centre is a line")
+        assertTrue(after("G1 X30 Y230\nG91\nG1 X6 E1") != null); assertNull(after("G1 X130 Y230\nG91\nG1 X6 Y-1 E1\nG90\nG1 X130 E1"))
+        assertTrue(after("G1 X-30 Y+230\nG92 X30 Y230\nG1 X36 E1") != null, "a shifted place")
+        assertTrue(after("M82\nG92 E5\nG1 X30 Y230\nG1 X36 E5.5") != null); assertNull(after("M82\nG92 E5\nG1 X30 Y230\nG1 X36 E4.5\nG1 X30 E4.5"))
+        // Lines that end just inside the squares round the tower, or reach out of them on every side, and quarters of a circle.
+        for (l in listOf("10 233 14 233", "51 233 60 233", "30 210 30 218", "30 248 30 255", "13 217 14 218", "0 233 14 233"))
+            assertNull(inside(layer(hollow, "Outer wall" to l)), l)
+        for (move in listOf("G2 X34 Y234 I4 J0", "G3 X34 Y226 I4 J0", "G2 X34 Y226 I4 J0", "G3 X34 Y234 I4 J0")) assertTrue(after("G1 X30 Y230\n$move E1") != null, move)
+        for (l in listOf("G2 X90 Y230 I2 J0", "G2 X4 Y230 I-2 J0", "G2 X30 Y200 I0 J-2", "G2 X30 Y290 I0 J2")) assertNull(after(l.split(' ').let { (_, x, y) -> "G1 $x $y\n$l E1" }), l)
+        // Written otherwise: no spaces, one direction only, no end of line. Commands that aren't moves, and numbers that aren't.
+        assertTrue(after("G1X30Y230\nG1X36E1") != null); assertTrue(after("G1 X30 Y226\nG1 Y232 E1") != null)
+        assertTrue(inside((layer(towerLines) + "; FEATURE: Outer wall\nG1 X30 Y230\nG1 X36 E1")) != null)
+        assertNull(after("G1 X30 Y230\nG0 X36 E1\nG29.1 X30 E1\nG380 X36 E1\nG-1 X30 E1\nG1 X. E1\nG1 X/ E1\nG1 X: E1"))
+        assertTrue(after("G1 X30.0.5 Y230\nG1 X36 E1") != null)
+        assertTrue(after("G1 X30 Y230\nG2 I4 E1") != null, "a full circle without a place"); assertTrue(after("G1 X30 Y230\nG3 J4 E1") != null)
+        assertNull(after("G1 X30 Y230\nG1 X30 E1\nG2 I0 J0 E1\nG1 I4 E1"), "nothing but filament")
+        // E is followed while it is relative, too: after M82 it goes on from there, up as much as down.
+        assertNull(after("G92 E0\nG1 X100 Y100\nG1 X120 E30\nM82\nG1 X30 Y230\nG1 X36 E20")); assertTrue(after("G92 E30\nG1 X100 Y100\nG1 E-20\nM82\nG1 X30 Y230\nG1 X36 E20") != null)
+        val marked = "; CHANGE_LAYER\n; WIPE_TOWER_START\nG1 X20 Y230\nG1 X40 Y230 E1\n; WIPE_TOWER_END\n"
+        assertNull(inside(marked)); assertTrue(inside(marked + "; FEATURE: Outer wall\nG1 X30 Y230\nG1 X36 Y230 E1\n") != null)
+    }
+
+    @Test fun aPlateWithATowerThatCannotBeCheckedIsRefused() {
+        val said = "Pandy couldn't check whether something prints in the prime tower's place: $here. Keep that place free and slice again."
+        assertEquals(said, inside("")); assertEquals(said, inside(layer("Outer wall" to "100 100 120 100")), "no line of the tower")
+        val broken = object : CharSequence by "G1" { override fun get(index: Int): Char = throw Error("out of memory") }
+        assertEquals(said, PlateLayout.insideTower(sliced(tower).values.single(), broken))
+        for (odd in listOf("50,220,15,246", "0,0,9e9,9e9")) assertTrue("couldn't check" in inside(layer(towerLines), """{"id":1000,"name":"wipe_tower","bbox":[$odd]}""")!!)
+        assertNull(PlateLayout.insideTower(sliced(box("a", 1, 2, 3, 4)).values.single(), broken), "without a tower nothing is read")
+    }
+
+    @Test fun aListThatCannotBeReadIsRefusedAndOneWithoutATowerIsNot() {
+        val gcode = layer(towerLines, "Outer wall" to "29 223 35 223")
+        for (json in listOf("", "not JSON", "{}", """{"bbox_objects":3}""", """{"bbox_objects":[null]}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000}]}""", """{"bbox_objects":[{"name":"wipe_tower","id":1000,"bbox":[15,220]}]}"""))
+            assertEquals("Pandy couldn't check whether something prints in the prime tower's place: the plate's list of objects can't be read. Slice again.", PlateLayout.insideTower(json.encodeToByteArray(), gcode), json)
+        for (json in listOf("""{"bbox_objects":[]}""", """{"bbox_objects":[{"name":"wipe_tower","id":"x","bbox":[1,2,9,9]},{"name":"a","bbox":[3,3,4,4]},{"id":1000}]}"""))
+            assertNull(PlateLayout.insideTower(json.encodeToByteArray(), gcode), json)
+        assertTrue(inside(gcode, """{"name":"a"}""", box("a", 29, 223, 35, 229), tower) != null, "an odd object hides nothing")
+    }
+
+    /** With "No sparse layers" the tower is printed lower than the layer it belongs to, so comparing layer by layer says nothing. */
+    @Test fun aTowerWithoutSparseLayersIsRefused() {
+        fun said(settings: String, vararg boxes: String = arrayOf(tower)) = PlateLayout.insideTower(sliced(*boxes).values.single(), "M83\n" + layer(towerLines), settings.encodeToByteArray())
+        assertEquals("Pandy can't check for collisions with \"No sparse layers\" on the prime tower. Turn it off and slice again.", said("""{"wipe_tower_no_sparse_layers":"1"}"""))
+        for (off in listOf("""{"wipe_tower_no_sparse_layers":"0"}""", """{"wipe_tower_no_sparse_layers":["1"]}""", "{}", "[]")) assertNull(said(off), off)
+        assertNull(said("""{"wipe_tower_no_sparse_layers":"1"}""", box("a", 100, 100, 120, 120)), "no tower")
+    }
+
+    @Test fun aTowerPastThePlatesEdgeIsRefused() {
+        fun said(area: String) = PlateLayout.insideTower(sliced(tower).values.single(), "M83\n" + layer(towerLines), area.encodeToByteArray())
+        fun plate(left: Int, front: Int, right: Int, back: Int) = """{"printable_area":["${left}x$front","${right}x$front","${right}x$back","${left}x$back"]}"""
+        assertNull(said(plate(0, 0, 256, 256))); assertNull(said(plate(15, 219, 51, 246)), "up to the edge")
+        for (small in listOf(plate(16, 0, 256, 256), plate(0, 220, 256, 256), plate(0, 0, 50, 256), plate(0, 0, 256, 245)))
+            assertEquals("The prime tower reaches past the edge of the plate: $here. Use fewer filaments or a lower plate and slice again.", said(small), small)
+        for (unknown in listOf("", "{}", """{"printable_area":[]}""", """{"printable_area":["0"]}""", """{"printable_area":["axb"]}""")) assertNull(said(unknown), unknown)
     }
 
     @Test fun anObjectAboveThePlateHasNoPlaceToCompare() =

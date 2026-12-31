@@ -51,18 +51,21 @@ internal fun uploadPrintPath(root: String, name: String): String = when (root) {
     "/" -> name
     "/sdcard" -> "file:///sdcard/$name"
     "/usb" -> "file:///usb/$name"
-    "/usb/cache" -> "file:///usb/cache/$name"
     else -> "${root.trim('/')}/$name"
 }
 
-/** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
-/** Where `/cache` lives for the print command: on the P2S the printer's FTP root is its USB drive, so `file:///usb/cache/…`. */
-internal fun landedCache(usbCache: Boolean): String = if (usbCache) "/usb/cache" else "/cache"
+/**
+ * Whether [model]'s FTP root is its USB drive. These printers refuse a `file:///sdcard/…` address (error 0500-4002) and
+ * start the file from the FTP path it was stored under, `ftp:///cache/…`, as Home Assistant's Bambu Lab integration sends.
+ */
+internal fun hasUsbStorage(model: String): Boolean = model == "P2S" || model == "X2D"
 
-internal fun projectFileUrl(file: String): String {
+/** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
+internal fun projectFileUrl(file: String, usbStorage: Boolean = false): String {
     if ("//" in file) return file
     val clean = file.trimStart('/')
     return when {
+        usbStorage -> "ftp:///$clean"
         clean.startsWith("sdcard/") || clean.startsWith("usb/") -> "file:///$clean"
         else -> "file:///sdcard/$clean"
     }
@@ -95,14 +98,15 @@ private fun sanitizeUploadDetail(detail: String, remotePath: String, fileName: S
  * Tries `/cache/<name>` first (standard on X1C/P1/A1). On FTP 553 (or 550) refusal — such as on a P2S where `/cache`
  * is missing or not writable — tries `MKD /cache` then retries `/cache/<name>`, and then falls back across `/`,
  * `/sdcard`, and `/usb`. Remembers the working root per printer [serial] for the session so later uploads go straight
- * there. Returns the path formatted for `print_project_file`, matching where the file actually landed.
+ * there. Returns the path formatted for `print_project_file`, matching where the file actually landed; with [usbStorage]
+ * (see [hasUsbStorage]) that is the file's FTP address.
  */
 suspend fun PrinterStorage.uploadPrint(
     serial: String,
     name: String,
     data: ByteArray,
     progress: (Float) -> Unit = {},
-    usbCache: Boolean = false,
+    usbStorage: Boolean = false,
 ): String {
     val fileName = name.trim()
     require(fileName.isNotEmpty() && '/' !in fileName && '\\' !in fileName && '\r' !in fileName && '\n' !in fileName) {
@@ -113,6 +117,7 @@ suspend fun PrinterStorage.uploadPrint(
     val attempts = mutableListOf<String>()
     val logAttempts = mutableListOf<String>()
     var triedMkdirCache = false
+    fun landed(root: String) = if (usbStorage) projectFileUrl(uploadRemotePath(root, fileName), true) else uploadPrintPath(root, fileName)
 
     for (root in roots) {
         val remotePath = uploadRemotePath(root, fileName)
@@ -120,12 +125,7 @@ suspend fun PrinterStorage.uploadPrint(
             write(remotePath, data, progress)
             if (attempts.isNotEmpty()) AppLog.log("D", "PandyFtp", "upload STOR $root -> ok")
             UploadRootCache.set(serial, root)
-            val landedRoot = when {
-                root == "/cache" -> landedCache(usbCache)
-                root == "/" && usbCache -> "/usb"
-                else -> root
-            }
-            return uploadPrintPath(landedRoot, fileName)
+            return landed(root)
         } catch (e: PrinterStorageException) {
             if (!e.isWritePathRefusal()) throw e
             if (root == remembered) UploadRootCache.clear(serial)
@@ -159,7 +159,7 @@ suspend fun PrinterStorage.uploadPrint(
                     write(remotePath, data, progress)
                     AppLog.log("D", "PandyFtp", "upload STOR /cache (after MKD) -> ok")
                     UploadRootCache.set(serial, root)
-                    return uploadPrintPath(landedCache(usbCache), fileName)
+                    return landed(root)
                 } catch (e: PrinterStorageException) {
                     if (!e.isWritePathRefusal()) throw e
                     val reply = "${e.code} ${e.detail}".trim()
@@ -195,7 +195,7 @@ expect suspend fun cacheFile(name: String, bytes: ByteArray): String
 
 private val MONTHS = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 private val LIST_LINE = Regex("""^([d-])\S+\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\w{3})\s+(\d+)\s+(\d{1,2}:\d{2}|\d{4})\s+(.+)$""")
-private const val MAX_ZIP_ENTRY_BYTES = 8L * 1024 * 1024
+internal const val MAX_ZIP_ENTRY_BYTES = 8L * 1024 * 1024
 private const val MAX_ZIP_DIRECTORY_BYTES = 8L * 1024 * 1024
 
 /** Parses `LIST` lines (Unix `ls -l` style). [year] and [month] (1–12) are today's, to place dates shown with a time. */
@@ -218,10 +218,13 @@ suspend fun zipEntry(total: Long, wanted: List<Regex>, fetch: suspend (offset: L
     zipEntry(total, wanted, MAX_ZIP_ENTRY_BYTES, fetch)
 
 suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? =
-    zipEntry(total, wanted, maxSize, {}, fetch)
+    zipEntry(total, wanted, maxSize, {}, fetch = fetch)
 
-/** As above. [tooLarge] is told of an entry that is there but over [maxSize], or more than the memory holds. */
-suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: () -> Unit, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
+/**
+ * As above. [tooLarge] is told of an entry that is there but over [maxSize], or more than the memory holds, [found] of any
+ * that is there: when null comes back, that one couldn't be read.
+ */
+suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: () -> Unit, found: () -> Unit = {}, fetch: suspend (offset: Long, len: Int) -> ByteArray): Pair<String, ByteArray>? {
     if (total < 22 || maxSize < 0) return null
     suspend fun exact(offset: Long, length: Int): ByteArray? {
         if (offset > total || length.toLong() > total - offset) return null // offsets and lengths come from unsigned zip fields: never negative
@@ -251,6 +254,7 @@ suspend fun zipEntry(total: Long, wanted: List<Regex>, maxSize: Long, tooLarge: 
         i += 46 + n + x + c
     }
     val hit = wanted.firstNotNullOfOrNull { r -> ents.firstOrNull { r.matches(it.name) } } ?: return null
+    found()
     if (hit.size > maxSize || hit.comp > Int.MAX_VALUE) { tooLarge(); return null }
     val head = exact(hit.local, 30) ?: return null
     val start = hit.local + 30 + head.u16(26) + head.u16(28)

@@ -4,8 +4,10 @@ package io.github.gccammelli.pandy.studio.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -20,6 +22,9 @@ import io.github.gccammelli.pandy.MainThreadStateRule
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.slicer.EngineDesktop
 import io.github.gccammelli.pandy.studio.studio.Studio
+import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.ui.AppTheme
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -33,6 +38,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** A filament's settings from the plate: changing one, saving them as a preset, and picking, changing and deleting that. */
 @RunWith(RobolectricTestRunner::class)
@@ -126,6 +132,67 @@ class FilamentSettingsScreenTest {
         compose.runOnIdle { assertNull(studio.filamentPreset(0)); assertEquals(emptySet(), studio.changedFilamentSettings(0)) }
         text("PLA").performClick(); text("Warm PLA").performClick()
         compose.runOnIdle { assertEquals("Warm PLA", studio.filamentPreset(0)?.name); assertEquals(setOf("nozzle_temperature"), studio.changedFilamentSettings(0)) }
+    }
+
+    @Test fun aSwitchThatDiffersBetweenNozzlesShowsBothAndSelectsNeither() {
+        val name = "Bambu Lab X1 Carbon 0.4 nozzle"
+        val two = files.toMutableMap().apply {
+            put("profiles/BBL/machine/x1c.json", getValue("profiles/BBL/machine/x1c.json")
+                .replace(""""extruder_type":["Direct Drive"]""", """"extruder_type":["Direct Drive","Direct Drive"]""")
+                .replace(""""extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow"]""", """"extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow","Direct Drive Standard,Direct Drive High Flow"]""")
+                .replace(""""nozzle_diameter":["0.4"]""", """"nozzle_diameter":["0.4","0.4"]"""))
+            put("profiles/BBL/filament/pla.json", getValue("profiles/BBL/filament/pla.json").replace("\"fan_min_speed\"", "\"enable_pressure_advance\":[\"0\",\"1\"],\"fan_min_speed\""))
+        }
+        val s = loadedStudio(StudioTestHost(two), name)
+        s.chooseNozzleFlow(1, "High Flow")
+        assertEquals(listOf("0", "1"), s.filamentShown(0, "enable_pressure_advance"))
+        nav.go(StudioScreen.Filament(0)); show(s)
+        text("Off / On").assertExists()
+        text("Enable pressure advance").performClick()
+        // Two choices, not one switch for both nozzles; nothing is written until one is picked.
+        text("Off").assertExists(); compose.runOnIdle { assertEquals(emptySet(), s.changedFilamentSettings(0)) }
+        text("On").performClick()
+        compose.runOnIdle { assertEquals(listOf("1"), s.filamentShown(0, "enable_pressure_advance")) }
+    }
+
+    @Test fun aNoticeSitsUnderTheOtherBanners() {
+        // Three cubes on the same spot, printed one after another: the plate says why it can't, and notices go below.
+        repeat(3) { studio.addSample("cube", Shapes.box(10f, 10f, 10f)) }
+        studio.set("print_sequence", Setting.One("by object"))
+        studio.notice = "First notice"; StudioSession.notice = "Second notice"
+        show()
+        val why = compose.onNodeWithText("Printing one object after another", substring = true).assert(hasText("more)", substring = true)).getUnclippedBoundsInRoot()
+        val first = text("First notice").getUnclippedBoundsInRoot(); val second = text("Second notice").getUnclippedBoundsInRoot()
+        assertTrue(first.top >= why.bottom && second.top >= first.bottom, "$why $first $second")
+    }
+
+    @Test fun thePlateShortensALongPresetNameAndItsBannersSayAndCloseWhatTheyAreAbout() {
+        studio.setFilamentSetting(0, "fan_min_speed", "80"); studio.saveFilamentPreset(0, "A rather long preset name")
+        studio.addSample("cube", Shapes.box(10f, 10f, 10f)); studio.addSample("cube", Shapes.box(10f, 10f, 10f))
+        studio.set("print_sequence", Setting.One("by object"))
+        show()
+        text("A rather long pre…").assertExists()
+        // Two cubes on one spot are one problem; two cubes off the bed are counted.
+        compose.onNodeWithText("Printing one object after another", substring = true).assertExists()
+        compose.onNodeWithText("more)", substring = true).assertDoesNotExist()
+        compose.runOnIdle { studio.scene.objects.forEach { it.x = 900f }; studio.scene.touch() }
+        text("2 objects are outside the printable area").assertExists()
+        compose.runOnIdle { studio.state = SliceState.Failed("It did not work") }
+        text("It did not work").assertExists()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        text("It did not work").assertDoesNotExist()
+    }
+
+    @Test fun settingsAreFoundByWhatTheyDoAndAPageForNoFilamentGoesBack() {
+        nav.go(StudioScreen.Filament(0))
+        show()
+        field().performTextReplacement("after the first layer")
+        text("Results").assertExists(); text("220 °C").assertExists()
+        field().performTextReplacement("fan_min")
+        text("60 %").assertExists()
+        compose.runOnIdle { nav.go(StudioScreen.Filament(7)) }
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(StudioScreen.Filament(0), nav.stack.last()) }
     }
 
     @Test fun aPresetIsDeletedOnlyAfterAskingAndItsSettingsStay() {

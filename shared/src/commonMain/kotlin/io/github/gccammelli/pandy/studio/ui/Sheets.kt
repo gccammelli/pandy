@@ -289,8 +289,8 @@ internal fun OptionSheet(settings: SettingsSource, key: String, onDismiss: () ->
         }
         def?.isBool == true -> Sheet(onDismiss, title, confirm = null) {
             def.tooltip?.let { T(it, 13.sp, C.Sub, lh = 18.sp); Gap(8.dp) }
-            // Without the engine's default there is no state a switch could show.
-            if (current == null) listOf("1" to "On", "0" to "Off").forEach { (v, label) -> Radio(false, label) { settings.set(key, v); onDismiss() } }
+            // Without the engine's default, or with a value for each nozzle, there is no one state a switch could show.
+            if (shown.size != 1) listOf("1" to "On", "0" to "Off").forEach { (v, label) -> Radio(false, label) { settings.set(key, v); onDismiss() } }
             else ToggleRow(title, current == "1") { settings.set(key, if (it) "1" else "0") }
             ResetRow(settings, key, onDismiss)
         }
