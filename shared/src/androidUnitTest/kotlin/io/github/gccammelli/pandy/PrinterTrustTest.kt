@@ -39,6 +39,8 @@ class PrinterTrustTest {
         BambuTls.factory("32XTEST00000000")
         val manager = BambuTls::class.java.getDeclaredField("trust").apply { isAccessible = true }.get(null) as X509TrustManager
         assertTrue(manager.acceptedIssuers.any { it.subjectX500Principal.name.contains("CN=BBL Device CA N10,") })
+        // No authority made for the P3C is known, so its chain has to end at one of these.
+        for (name in listOf("CN=BBL CA2 RSA,", "CN=BBL CA2 ECC,")) assertTrue(manager.acceptedIssuers.any { name in it.subjectX500Principal.name }, name)
     }
 
     @Test fun productionFactoriesLoadBundledAuthoritiesAndReuseThePrinterContext() = runBlocking {

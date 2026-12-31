@@ -57,6 +57,8 @@ sealed class StudioScreen {
     data object Home : StudioScreen()
     data object Plate : StudioScreen()
     data class Settings(val page: Int = 0) : StudioScreen()
+    /** The settings of the plate's filament [slot]. */
+    data class Filament(val slot: Int) : StudioScreen()
     data object About : StudioScreen()
 }
 
@@ -493,6 +495,7 @@ fun StudioTab(p: Printer) {
                     StudioScreen.Home -> Home(studio, nav, p)
                     StudioScreen.Plate -> PlateScreen(studio, nav, p)
                     is StudioScreen.Settings -> SettingsScreen(studio, nav, s.page)
+                    is StudioScreen.Filament -> FilamentSettingsScreen(studio, nav, s.slot)
                     StudioScreen.About -> AboutScreen(studio, nav)
                 }
             }

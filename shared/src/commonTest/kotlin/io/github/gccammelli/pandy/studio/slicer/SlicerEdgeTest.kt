@@ -90,12 +90,12 @@ class SlicerEdgeTest {
         assertNotEquals(a, a.copy(process = "X"))
         assertNotEquals(a, a.copy(filaments = listOf("G")))
         assertNotEquals(a, a.copy(processOverrides = emptyMap()))
-        assertNotEquals(a, a.copy(filamentOverrides = mapOf("f" to Setting.One("2"))))
+        assertNotEquals(a, a.copy(filamentOverrides = a.filaments.map { mapOf("f" to Setting.One("2")) }))
     }
 
     @Test fun blockedOptionsNeverReachTheJobFiles() {
         val job = SliceJob(byteArrayOf(1), "P", "Q", listOf("F"), mapOf("post_process" to Setting.One("x"), "wall_loops" to Setting.One("3")),
-            mapOf("filename_format" to Setting.One("y"), "filament_flow_ratio" to Setting.Many(listOf("0.9"))))
+            listOf(mapOf("filename_format" to Setting.One("y"), "filament_flow_ratio" to Setting.Many(listOf("0.9")))))
         val files = job.files().mapValues { it.value.decodeToString() }
         assertFalse("post_process" in files.getValue("process.json")); assertTrue("wall_loops" in files.getValue("process.json"))
         assertFalse("filename_format" in files.getValue("filament1.json")); assertTrue("filament_flow_ratio" in files.getValue("filament1.json"))
