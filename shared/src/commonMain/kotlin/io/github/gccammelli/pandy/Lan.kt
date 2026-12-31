@@ -40,7 +40,7 @@ import kotlin.time.Clock
  * Direct mode: Pandy talks to the printer itself on the local network, the way Bambu Studio does in LAN mode.
  *  - MQTT over TLS on port 8883 (user "bblp", password the printer's access code): the printer reports its state on
  *    device/<serial>/report and takes commands on device/<serial>/request.
- *  - Camera: RTSP over TLS on port 322 (X1, H2, H3C) or a JPEG stream over TLS on port 6000 (P1, A1).
+ *  - Camera: RTSP over TLS on port 322 (X1, H2, H3C, P3C) or a JPEG stream over TLS on port 6000 (P1, A1).
  * The printer's certificate is checked against Bambu's device CAs (bundled) and must name the printer's serial.
  *
  * [DirectPrinter] presents all this as a small pretend Home Assistant (same entities as the Bambu Lab integration),
@@ -82,6 +82,7 @@ private val BAMBU_MODELS = listOf(
     BambuModel("A1", "039", "N2S"), BambuModel("A1 mini", "030", "N1"), BambuModel("A2L", "26A", "N9"),
     BambuModel("H2S", "093", "O1S"), BambuModel("H2D", "094", "O1D"), BambuModel("H2D Pro", "239", "O1E", "H2DPRO"),
     BambuModel("H2C", "31B", "O1C", "O1C2"), BambuModel("X2D", "20P", "N6"), BambuModel("H3C", "32X", "N10"),
+    BambuModel("P3C", "331", "N11"),
 )
 
 /** The model a real Bambu serial number names, or null. */
@@ -89,8 +90,8 @@ private fun serialModel(serial: String) = BAMBU_MODELS.firstOrNull { serial.star
 
 /** Bambu's model codes (SSDP) or, without one Pandy knows, the serial number → the names Handy shows. */
 fun modelName(code: String?, serial: String = ""): String {
-    // An H3C's serial number wins over any name: the commands Pandy must not send it are held back by its model.
-    serialModel(serial)?.let { if (it == "H3C") return it }
+    // An H3C's or P3C's serial number wins over any name: the commands Pandy must not send it are held back by its model.
+    serialModel(serial)?.let { if (isToolRack(it)) return it }
     // "O1S-V2" is a later revision of the O1S; "Bambu Lab H2C" and "H2C" are the name itself.
     val plain = code?.trim()?.replace(CODE_EXTRAS, "").orEmpty()
     BAMBU_MODELS.firstOrNull { m -> m.name.equals(plain, true) || m.codes.any { it.equals(plain, true) } }?.let { return it.name }
@@ -113,8 +114,8 @@ private val CODE_EXTRAS = Regex("^Bambu Lab |-V2$", RegexOption.IGNORE_CASE)
 fun savedModel(saved: String?, serial: String): String =
     serialModel(serial) ?: modelName(saved?.takeUnless { it == UNKNOWN_MODEL }, serial)
 
-/** X1, X2, H2, H3C and P2 cameras stream RTSP; P1 and A1 send JPEG frames. */
-fun rtspCamera(model: String) = model == "H3C" || model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
+/** X1, X2, H2, H3C, P2 and P3 cameras stream RTSP; P1 and A1 send JPEG frames. */
+fun rtspCamera(model: String) = isToolRack(model) || model.startsWith("X1") || model.startsWith("H2") || model.startsWith("P2") || model.startsWith("X2")
 
 /** Merges a report into the last one: printers (P1, A1) send only what changed. Objects merge; arrays and values replace. */
 fun deepMerge(old: JsonObject, new: JsonObject): JsonObject = JsonObject(old + new.mapValues { (k, v) ->
@@ -421,7 +422,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
         add("sensor", "active_nozzle", if (activeIdx == 1) "left" else "right")
     }
     val nozzleInfo = (deviceObj?.o("nozzle")?.get("info") as? JsonArray)?.mapNotNull { it as? JsonObject }
-    val h3c = c.model == "H3C"
+    val h3c = isToolRack(c.model)
     val tools = if (h3c) nozzleInfo.orEmpty().filter { it.int("addr_id") in 0..8 } else emptyList()
     val mounted = tools.singleOrNull { it.int("id") == 0 }
     if (h3c) {
@@ -452,7 +453,7 @@ fun lanEntities(c: LanConfig, r: JsonObject, online: Boolean, job: LanJob? = nul
     add("sensor", "target_bed_temp", p.dbl("bed_target_temper")?.toInt())
     (p.str("bed_type") ?: p.str("print_bed_type"))?.let { add("sensor", "print_bed_type", it) }
     // Only enclosed printers with a chamber sensor report it (X1, H2, H3C); P1S shows none, like Handy. Newer firmware moved it under device.ctc.
-    (p.dbl("chamber_temper") ?: p.o("device")?.o("ctc")?.o("info")?.dbl("temp"))?.takeIf { c.model == "H3C" || c.model.startsWith("X1") || c.model.startsWith("H2") || c.model.startsWith("P2") || c.model.startsWith("X2") }?.let { add("sensor", "chamber_temp", it) }
+    (p.dbl("chamber_temper") ?: p.o("device")?.o("ctc")?.o("info")?.dbl("temp"))?.takeIf { isToolRack(c.model) || c.model.startsWith("X1") || c.model.startsWith("H2") || c.model.startsWith("P2") || c.model.startsWith("X2") }?.let { add("sensor", "chamber_temp", it) }
     val status = if (!online) "offline" else printStatus(p.str("gcode_state"))
     add("sensor", "print_status", status)
     add("sensor", "stage", stageName(p.int("stg_cur")))
@@ -1111,7 +1112,7 @@ class DirectPrinter(
                     if (current.value !== attempt) return@run
                     val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
                     if (msg.o("print") == null && msg.o("info") == null) return@run
-                    report = mergeReport(report, msg, config.model == "H3C")
+                    report = mergeReport(report, msg, isToolRack(config.model))
                     lastReport = Clock.System.now().toEpochMilliseconds()
                     // Counted before it makes the connection ready: whoever asks from then on must not take this report for a new one.
                     if (msg.o("print")?.jobState() != null) attempt.told.update { it + 1 }
@@ -1258,7 +1259,7 @@ class DirectPrinter(
         // Likewise an entity it doesn't have, also for the controls that don't need the row (light, speed).
         if (path.endsWith("/light/turn_on") || path.endsWith("/light/turn_off") || path.endsWith("/select/select_option")) target?.let { knownRow(it) }
         val service = path.removePrefix("/api/services/")
-        if (config.model == "H3C" && service in setOf("bambu_lab/load_filament", "bambu_lab/unload_filament",
+        if (isToolRack(config.model) && service in setOf("bambu_lab/load_filament", "bambu_lab/unload_filament",
                 "bambu_lab/set_filament", "bambu_lab/print_project_file", "bambu_lab/start_filament_drying",
                 "bambu_lab/stop_filament_drying", "bambu_lab/ams_user_setting", "bambu_lab/select_extruder", "bambu_lab/extrude_retract"))
             throw ApiException(H3C_TOOL_BLOCK)

@@ -403,7 +403,7 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
                 .mapNotNull { it.s("entity_id") }
         }.sortedBy { id -> if (id.contains("spool2", ignoreCase = true) || id.contains("spool_2", ignoreCase = true) || id.contains("external_2", ignoreCase = true) || id.contains("ext2", ignoreCase = true)) 1 else 0 }
         val serial = p.a("identifiers")!!.map { it.jsonArray }.first { (it[0] as JsonPrimitive).content == "bambu_lab" }[1].let { (it as JsonPrimitive).content }
-        val model = if (modelName(p.s("model"), serial) == "H3C") "H3C" else p.s("model").orEmpty()
+        val model = modelName(p.s("model"), serial).takeIf(::isToolRack) ?: p.s("model").orEmpty()
         PrinterInfo(p.s("id")!!, serial, p.s("name_by_user") ?: p.s("name") ?: serial, model, p.s("sw_version"), keyed(p.s("id"), serial), ams, ext, extDev, extDevices.ifEmpty { listOfNotNull(extDev) })
     }
 }
@@ -743,7 +743,7 @@ suspend fun HaBackend.ensureOnPrinter(serial: String, f: CachedFile): String {
 
 /** Starts a print file that is on the printer. [amsMapping]: the AMS tray (0-based, AMS 1 = 0–3) for each filament. */
 suspend fun HaBackend.startPrint(p: Printer, path: String, plate: Int, amsMapping: List<Int>?, timelapse: Boolean, bedLeveling: Boolean, flowCali: Boolean, bedType: String = "auto") {
-    if (p.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
+    if (isToolRack(p.model)) throw ApiException(H3C_PRINT_BLOCK)
     bambu("print_project_file", p, buildJsonObject {
         put("filepath", path); put("plate", plate); put("timelapse", timelapse); put("bed_leveling", bedLeveling)
         put("flow_cali", flowCali); if (this@startPrint is DirectPrinter || (this@startPrint as? PreferPrimaryBackend)?.usingPrimary == true) put("bed_type", bedType); put("vibration_cali", false); put("layer_inspect", true)
@@ -888,9 +888,9 @@ fun Printer.unmatchedFallbackTray(): Int = when {
 }
 
 /** [index] is the holder ([Spool.slot]), not a position in [Printer.external], which skips holders that do not report. */
-fun Printer.externalBadge(index: Int): String = if (model == "H3C") "Ext ${index + 1}" else if (info.external.size > 1) "Ext ${index + 1}" else "Ext"
+fun Printer.externalBadge(index: Int): String = if (isToolRack(model)) "Ext ${index + 1}" else if (info.external.size > 1) "Ext ${index + 1}" else "Ext"
 fun Printer.externalTitle(index: Int): String =
-    if (model == "H3C") "Tool ${index + 1} external input" else if (info.external.size > 1) "External Spool ${index + 1} (${if (index == 0) "Left / Main" else "Right / Aux"})" else "External Spool"
+    if (isToolRack(model)) "Tool ${index + 1} external input" else if (info.external.size > 1) "External Spool ${index + 1} (${if (index == 0) "Left / Main" else "Right / Aux"})" else "External Spool"
 
 /**
  * Whether an AMS is known to feed the nozzle on [side] ("left" or "right"). Only an explicit left/right (or a track

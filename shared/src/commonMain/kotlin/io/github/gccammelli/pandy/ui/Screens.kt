@@ -1,5 +1,8 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.isToolRack
+import io.github.gccammelli.pandy.canDry
+import io.github.gccammelli.pandy.canLoad
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.externalTitle
@@ -282,7 +285,7 @@ fun FilamentScreen(p: Printer) {
                     }
                     Gap(10.dp)
                     T("Humidity level 1 (dry) to 5 (wet). Dry the filament above 3.", 12.sp, C.Sub)
-                    if (p.model != "H3C" && a.supportsDrying()) {
+                    if (p.canDry(a)) {
                         Gap(12.dp)
                         val isDrying = p.amsIsDrying(a)
                         val remaining = p.amsDryingRemaining(a)
@@ -314,7 +317,7 @@ fun FilamentScreen(p: Printer) {
                 }
                 Gap(12.dp)
             }
-            if (p.model == "H3C") ToolTable(p)
+            if (isToolRack(p.model)) ToolTable(p)
             if (p.external.isNotEmpty()) Card {
                 T(if (p.info.external.size > 1) "External Spools" else "External Spool", 16.sp, weight = FontWeight.Bold)
                 Gap(12.dp)
@@ -326,7 +329,7 @@ fun FilamentScreen(p: Printer) {
                         SlotTile(s, badge, Modifier.width(64.dp))
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
-                            if (p.model == "H3C" || p.info.external.size > 1) T(p.externalTitle(i), 12.sp, C.Sub)
+                            if (isToolRack(p.model) || p.info.external.size > 1) T(p.externalTitle(i), 12.sp, C.Sub)
                             T(if (s.known) s.name else "Not set", 15.sp)
                             T(if (s.active) "In use" else s.type, 12.sp, if (s.active) C.Accent else C.Sub)
                         }
@@ -334,7 +337,7 @@ fun FilamentScreen(p: Printer) {
                 }
             }
             Gap(16.dp)
-            if (p.model == "H3C") T("Tap a spool for details. Use Bambu Studio to change tools, load filament or start drying.",
+            if (isToolRack(p.model)) T("Tap a spool for details. Use Bambu Studio to change tools, load filament or start drying.",
                 12.sp, C.Text.copy(alpha = .72f), modifier = Modifier.padding(horizontal = 16.dp), lh = 17.sp)
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlineButton("Unload", C.Text, Modifier.weight(1f)) { if (p.printing) err("Can't unload while printing") else p.unload(err) }
@@ -343,7 +346,7 @@ fun FilamentScreen(p: Printer) {
     }
     edit?.let { s -> EditFilamentSheet(p, s) { edit = null } }
     open?.let { s ->
-        Sheet({ open = null }, s.name.ifBlank { "Empty slot" }, centeredTitle = true, confirm = if (p.model == "H3C" || p.printing || !s.known) null else "Load", onConfirm = { p.load(s, err); open = null }) {
+        Sheet({ open = null }, s.name.ifBlank { "Empty slot" }, centeredTitle = true, confirm = if (p.canLoad(s)) "Load" else null, onConfirm = { p.load(s, err); open = null }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color(s.color)))
                 Spacer(Modifier.width(16.dp))
@@ -359,7 +362,7 @@ fun FilamentScreen(p: Printer) {
                 Gap(12.dp)
                 OutlineButton("Set filament price", C.Text, Modifier.fillMaxWidth()) { priceSpool = s; open = null }
             }
-            if (p.model != "H3C" && (Repo.direct || Repo.demo) && !p.printing) {
+            if (!isToolRack(p.model) && (Repo.direct || Repo.demo) && !p.printing) {
                 Gap(10.dp)
                 if (s.rfid) T("This spool has a Bambu tag, so the AMS reads its filament itself. Only spools without a tag can be edited.", 12.sp, C.Sub, lh = 17.sp)
                 else OutlineButton("Edit filament", C.Accent, Modifier.fillMaxWidth()) { edit = s; open = null }
@@ -575,7 +578,7 @@ fun AmsSettingsScreen(p: Printer) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
             if (p.info.ams.isEmpty()) Empty("No AMS connected") else {
                 p.info.ams.forEach { ams -> AmsSettingsCard(p, ams, err); Gap(12.dp) }
-                val canSend = p.model != "H3C" && (Repo.direct || Repo.demo) && p.online
+                val canSend = !isToolRack(p.model) && (Repo.direct || Repo.demo) && p.online
                 val autoRefill = p.flag("auto_switch_filament")
                 if (Repo.showUnavailable || canSend && autoRefill != null) Group {
                     if (autoRefill == null) {
@@ -583,7 +586,7 @@ fun AmsSettingsScreen(p: Printer) {
                     } else PrinterFlagToggle(p, "AMS Auto-Refill", "auto_switch_filament", canSend) { next, revert -> p.setPrintOption("auto_switch_filament", next) { message -> revert(); err(message) } }
                 }
                 Gap(12.dp)
-                T(if (p.model == "H3C") "Use Bambu Studio to change AMS settings on the H3C."
+                T(if (isToolRack(p.model)) "Use Bambu Studio to change AMS settings on the H3C and P3C."
                     else if (!Repo.direct && !Repo.demo) "Home Assistant shows AMS state but does not expose these printer settings."
                     else "Changes are sent to the printer and will appear again after its next status report.",
                     12.sp, C.Sub, lh = 17.sp, modifier = Modifier.padding(horizontal = 6.dp))
@@ -601,7 +604,7 @@ private fun AmsSettingsCard(p: Printer, ams: io.github.gccammelli.pandy.AmsInfo,
     var insertion by remember(ams.haId, insertionRemote) { mutableStateOf(insertionRemote ?: false) }
     var remaining by remember(ams.haId, remainingRemote) { mutableStateOf(remainingRemote ?: false) }
     val settingsKnown = startupRemote != null && insertionRemote != null && remainingRemote != null
-    val canSend = p.model != "H3C" && (Repo.direct || Repo.demo) && p.online && settingsKnown
+    val canSend = !isToolRack(p.model) && (Repo.direct || Repo.demo) && p.online && settingsKnown
     fun update(start: Boolean = startup, insert: Boolean = insertion, remain: Boolean = remaining, revert: () -> Unit = {}) {
         if (!settingsKnown) { revert(); return }
         p.setAmsSettings(ams.amsId(), start, insert, remain) { message -> revert(); err(message) }

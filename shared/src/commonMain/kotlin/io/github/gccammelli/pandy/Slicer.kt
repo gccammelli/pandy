@@ -111,7 +111,7 @@ class SlicerClient(
                                 filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap(),
                                 /** The spools to slice a project for, one entry per project filament; null keeps the designer's. */
                                 filaments: List<SpoolProfile?> = emptyList()): Triple<String, SlicedPlate?, List<String>> {
-        if (to.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
+        if (isToolRack(to.model)) throw ApiException(H3C_PRINT_BLOCK)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
         val (at, cookie) = target()
