@@ -623,7 +623,7 @@ class StudioIntegrationTest {
         } finally { Repo.state.value = before }
     }
 
-    @Test fun aP2sStudioPrintStartsFromTheUsbCacheUrlAndAnX1cKeepsTheSdcardOne() = runBlocking {
+    @Test fun aP2sOrX2dStudioPrintStartsFromTheFtpUrlAndAnX1cKeepsTheSdcardOne() = runBlocking {
         val before = Repo.state.value
         val storage = object : io.github.gccammelli.pandy.PrinterStorage {
             override suspend fun list(dir: String) = emptyList<io.github.gccammelli.pandy.FileEntry>()
@@ -631,11 +631,11 @@ class StudioIntegrationTest {
             override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) {}
         }
         try {
-            for ((model, prefix) in listOf("P2S" to "file:///usb/cache/", "X1C" to "cache/")) {
+            for ((model, prefix) in listOf("P2S" to "ftp:///cache/", "X2D" to "ftp:///cache/", "X1C" to "cache/")) {
                 val now = printer(model)
                 val started = mutableListOf<String>()
                 Repo.state.value = before.copy(printers = listOf(now))
-                sendStudioPrint(plate(filament(1, "PLA", "#FFFFFF"), preset = if (model == "P2S") "Bambu Lab P2S 0.4 nozzle" else "Bambu Lab X1 Carbon 0.4 nozzle"), now.serial, LanConfig("172.20.0.5", now.serial, "code", model), false, false, false,
+                sendStudioPrint(plate(filament(1, "PLA", "#FFFFFF"), preset = "Bambu Lab ${if (model == "X1C") "X1 Carbon" else model} 0.4 nozzle"), now.serial, LanConfig("172.20.0.5", now.serial, "code", model), false, false, false,
                     start = { _, path, _ -> started += path }) { storage }
                 assertTrue(started.single().startsWith(prefix), "$model: $started")
             }

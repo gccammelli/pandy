@@ -29,7 +29,7 @@ private const val MAX_REASONS = 3
 
 /** The G-code of [plate] in a print file of [size] bytes, of which [fetch] reads a part. [tooLarge]: see [zipEntry]. */
 internal suspend fun plateGcode(size: Long, plate: Int, max: Long = MAX_PLATE_GCODE, tooLarge: () -> Unit = {}, fetch: suspend (offset: Long, length: Int) -> ByteArray): ByteArray? {
-    val (_, gcode) = zipEntry(size, listOf(Regex("Metadata/plate_$plate\\.gcode")), max, tooLarge, fetch) ?: return null
+    val (_, gcode) = zipEntry(size, listOf(Regex("Metadata/plate_$plate\\.gcode")), max, tooLarge, fetch = fetch) ?: return null
     return if (gcode.isEmpty()) null else gcode
 }
 
