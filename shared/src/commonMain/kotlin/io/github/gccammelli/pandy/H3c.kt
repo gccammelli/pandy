@@ -6,6 +6,26 @@ import kotlinx.serialization.json.JsonPrimitive
 /** The H3C and P3C: a rack of PrintTools instead of fixed nozzles, which takes commands Pandy doesn't have. */
 fun isToolRack(model: String) = model == "H3C" || model == "P3C"
 
+// What a tool rack changes in the screens, kept here so that every case is tested.
+
+internal fun Printer.canDry(ams: AmsInfo) = !isToolRack(model) && ams.supportsDrying()
+
+internal fun Printer.canLoad(spool: Spool) = !isToolRack(model) && !printing && spool.known
+
+internal fun Printer.externalPickerLabel(spool: Spool) =
+    if (isToolRack(model) || info.external.size > 1) "External spool ${spool.slot + 1}" else "External spool"
+
+/** For Print on a model site's page. */
+internal fun availabilityForPrint(p: Printer?) = when {
+    p == null -> PrinterAvailability.None
+    !isToolRack(p.model) && p.online && !p.controlBlocked -> PrinterAvailability.Ready
+    else -> PrinterAvailability.Unavailable
+}
+
+/** Whether [current], read anew, is still the printer [serial] and can take a print from the sheet. */
+internal fun stillReady(current: Printer?, serial: String) =
+    current != null && !isToolRack(current.model) && current.serial == serial && current.online && !current.printing && !current.controlBlocked
+
 internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C and P3C."
 
 /** The refusal of a command for the PrintTools or spools: the rack takes none of the four-slot AMS's. */

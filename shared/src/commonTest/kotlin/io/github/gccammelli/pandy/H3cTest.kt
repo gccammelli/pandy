@@ -1,5 +1,7 @@
 package io.github.gccammelli.pandy
 
+import io.github.gccammelli.pandy.ui.chipLabel
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.*
@@ -144,6 +146,61 @@ class H3cTest {
                 }
             } finally { printer.stop() }
         }
+    }
+
+    @Test fun aToolRackStillTakesTheCommandsThatDoNotAddressItsTools() = runBlocking {
+        val printer = DirectPrinter(LanConfig("192.0.2.5", "331TEST00000000", "", "P3C"), true,
+            { error("No printer connection expected") })
+        try {
+            val refused = runCatching { printer.post("/api/services/light/turn_on", "{}") }.exceptionOrNull()
+            assertFalse(refused?.message.orEmpty().contains("PrintTool"))
+        } finally { printer.stop() }
+    }
+
+    @Test fun whatAToolRackChangesInTheScreens() {
+        val rack = h3cPrinter()
+        val (ams, spools) = rack.ams.single()
+        val spool = spools.filterNotNull().first { it.known }
+        fun idle(p: Printer, model: String = "P2S", serial: String = p.serial, vararg set: Pair<String, String>): Printer {
+            val values = mapOf("sensor.print_status" to "idle", "binary_sensor.online" to "on") + set
+            val info = p.info.copy(model = model, serial = serial, ids = values.keys.associateWith { it })
+            return Printer(info, values.mapValues { (id, value) -> Entity(id, value, JsonObject(emptyMap())) })
+        }
+        val plain = idle(rack)
+        assertFalse(rack.canDry(ams)); assertFalse(plain.canDry(ams.copy(model = "AMS Lite", ids = emptyMap())))
+        assertTrue(plain.canDry(ams.copy(model = "AMS 2 Pro", ids = emptyMap())))
+        assertTrue(plain.canLoad(spool)); assertFalse(idle(rack, "P3C").canLoad(spool))
+        assertFalse(idle(rack, set = arrayOf("sensor.print_status" to "running")).canLoad(spool))
+        assertFalse(plain.canLoad(spool.copy(type = "", name = "Empty")))
+
+        val one = idle(rack).let { Printer(it.info.copy(external = it.info.external.take(1)), emptyMap()) }
+        val ext = spool.copy(slot = 0)
+        assertEquals("External spool", one.externalPickerLabel(ext))
+        assertEquals("External spool 1", plain.externalPickerLabel(ext))
+        assertEquals("External spool 1", Printer(one.info.copy(model = "H3C"), emptyMap()).externalPickerLabel(ext))
+
+        val off = idle(rack, set = arrayOf("binary_sensor.online" to "off"))
+        assertEquals(PrinterAvailability.None, availabilityForPrint(null))
+        assertEquals(PrinterAvailability.Ready, availabilityForPrint(plain))
+        assertEquals(PrinterAvailability.Unavailable, availabilityForPrint(idle(rack, "P3C")))
+        assertEquals(PrinterAvailability.Unavailable, availabilityForPrint(off))
+
+        val blocked = idle(rack, set = arrayOf("binary_sensor.developer_lan_mode" to "off"))
+        assertEquals(PrinterAvailability.Unavailable, availabilityForPrint(blocked))
+        assertFalse(stillReady(blocked, plain.serial))
+
+        assertEquals("Ext 6", chipLabel(rack, 250))
+        for (slot in listOf(-1, 100, 300)) assertEquals("--", chipLabel(rack, slot))
+        assertEquals("Ext 1", chipLabel(plain, 254))
+        assertEquals("Ext", chipLabel(one, 254))
+        assertEquals("Ext 2", chipLabel(plain, 255))
+
+        assertTrue(stillReady(plain, plain.serial))
+        assertFalse(stillReady(null, plain.serial))
+        assertFalse(stillReady(idle(rack, "H3C"), plain.serial))
+        assertFalse(stillReady(plain, "OTHER"))
+        assertFalse(stillReady(off, plain.serial))
+        assertFalse(stillReady(idle(rack, set = arrayOf("sensor.print_status" to "running")), plain.serial))
     }
 
     @Test fun theMountedToolDoesNotSetTheFlowTypeOfTheWholeRack() {

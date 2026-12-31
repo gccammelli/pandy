@@ -1,6 +1,7 @@
 package io.github.gccammelli.pandy.ui
 
 import io.github.gccammelli.pandy.isToolRack
+import io.github.gccammelli.pandy.externalPickerLabel
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import io.github.gccammelli.pandy.amsId
@@ -153,7 +154,7 @@ fun MakerWorld(modifier: Modifier, site: io.github.gccammelli.pandy.ModelSite) {
     val platform = LocalPlatform.current
     val st by Repo.state.collectAsState()
     // Thingiverse and Printables always get Pandy's Print beside their downloads; the print sheet says what is still missing.
-    val printer = st.printer()?.let { if (!isToolRack(it.model) && it.online && !it.controlBlocked) io.github.gccammelli.pandy.PrinterAvailability.Ready else io.github.gccammelli.pandy.PrinterAvailability.Unavailable } ?: io.github.gccammelli.pandy.PrinterAvailability.None
+    val printer = io.github.gccammelli.pandy.availabilityForPrint(st.printer())
     web.canPrint = io.github.gccammelli.pandy.canPrintFromPage(site, printer)
     web.overlayBack = if (printDownload != null) (sheetBack ?: { printDownload = null }) else null
     Box(modifier) {
@@ -384,7 +385,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
 
     /** [current], when it is still the selected printer and can take the print now. */
     fun requireReady(current: Printer?): Printer {
-        if (current == null || isToolRack(current.model) || current.serial != p.serial || !current.online || current.printing || current.controlBlocked) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
+        if (current == null || !io.github.gccammelli.pandy.stillReady(current, p.serial)) throw ApiException("The selected printer is no longer ready. Review the print and try again.")
         // Without a status, "not printing" would only be a guess.
         if (current.state("sensor.print_status") == null) throw ApiException("Pandy doesn't know yet what ${current.name} is doing. Try again in a moment.")
         return current
@@ -902,7 +903,7 @@ private fun HelpQuestion(onClick: () -> Unit) = Box(Modifier.size(30.dp).clickab
 }
 
 /** A tray as its chip names it: "A1", "HT", "Tool 1", "Ext"; "--" when there is none. */
-private fun chipLabel(p: Printer, slot: Int): String {
+internal fun chipLabel(p: Printer, slot: Int): String {
     val ams = if (slot >= 0) p.ams.firstOrNull { it.first.slotForTrayId(slot) != null }?.first else null
     return when {
         isToolRack(p.model) && slot in 247..255 -> "Ext ${256 - slot}"
@@ -1159,7 +1160,7 @@ private fun FilamentPicker(p: Printer, project: Project, index: Int, auto: List<
         // Only loaded holders, as for the AMS above: an empty one cannot be printed from, so the pick would be dropped.
         p.external.forEach { spool -> if (!spool.known) return@forEach
             val slotId = spool.externalTray
-            val label = if (isToolRack(p.model) || p.info.external.size > 1) "External spool ${spool.slot + 1}" else "External spool"
+            val label = p.externalPickerLabel(spool)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { choose(slotId) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 SpoolDot(Color(spool.color), 28.dp, bordered = false); Spacer(Modifier.width(10.dp)); T(label, 14.sp, modifier = Modifier.weight(1f)); T(spool.type, 13.sp, C.Sub); if (current == slotId) { Spacer(Modifier.width(8.dp)); T("✓", 18.sp, C.Accent, FontWeight.Bold) }
             }

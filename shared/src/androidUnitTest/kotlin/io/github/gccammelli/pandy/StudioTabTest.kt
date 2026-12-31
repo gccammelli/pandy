@@ -940,6 +940,46 @@ class StudioTabTest {
         compose.onAllNodesWithText("Print").onLast().assertIsEnabled()
     }
 
+    @Test fun startingFromASpoolThePrinterSaysNothingAboutWarnsFirst() = withoutDemo {
+        val all = withNozzle("hardened_steel")
+        val ext = all.external.first()
+        val unset = Entity(ext.entityId, "Empty", json.parseToJsonElement("""{"type":"","empty":"true"}""").jsonObject)
+        val bare = withNozzle("hardened_steel", entities + (ext.entityId to unset), all.info.copy(ams = emptyList()))
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament), bare) {} }
+        compose.onNodeWithText("Printer access code").performTextInput("12345678")
+        compose.onAllNodesWithText("Print").onLast().performClick()
+        compose.onNodeWithText("Start print?").assertExists()
+        compose.onNodeWithText("doesn't know what", substring = true).assertExists()
+    }
+
+    @Test fun theStudioPrintSheetRefusesAToolRackWithoutAskingForItsAccessCode() = withoutDemo {
+        val rack = h3cPrinter().let { Printer(it.info.copy(model = "P3C"), emptyMap()) }
+        show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab P3C 0.4 nozzle", oneFilament), rack) {} }
+        compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
+        compose.onNodeWithText("Printer access code").assertDoesNotExist()
+    }
+
+    @Test fun theModelSiteTabTakesNoPrintForAToolRackOrAnOfflinePrinter() {
+        val rack = h3cPrinter()
+        val offline = printer.info.ids.getValue("binary_sensor.online").let { Printer(printer.info, entities + (it to Entity(it, "off", kotlinx.serialization.json.JsonObject(emptyMap())))) }
+        var now by androidx.compose.runtime.mutableStateOf(rack)
+        Nav.tab = 1
+        show { Tabs(st.copy(printers = listOf(now)), now) }
+        for (p in listOf(rack, offline, printer)) compose.runOnIdle { now = p; Repo.state.value = st.copy(printers = listOf(p)) }
+        compose.waitForIdle()
+    }
+
+    @Test fun aSavedAccessCodeIsNotAskedForAgain() = withoutDemo {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val keys = listOf("lan_ip", "lan_serial", "lan_model", "lan_name", "lan_printers")
+        val before = keys.associateWith { store.settings.getString(it) }
+        try {
+            Repo.saveLan(io.github.gccammelli.pandy.LanConfig("192.0.2.9", printer.serial, "12345678", "X1C"))
+            show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab X1 Carbon 0.4 nozzle", oneFilament), withNozzle("hardened_steel")) {} }
+            compose.onNodeWithText("Printer access code").assertDoesNotExist()
+        } finally { before.forEach { (key, value) -> store.settings.putString(key, value) } }
+    }
+
     /** A matched spool that changes while "Start print?" is open isn't printed from. */
     @Test fun startKeepsToTheSpoolsShownWhenPrintWasTapped() = withoutDemo {
         val before = withNozzle("hardened_steel")
