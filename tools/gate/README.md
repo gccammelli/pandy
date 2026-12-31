@@ -46,7 +46,7 @@ removes it again. That build (`…pandy.slicer.testbed`, from the add-on's repos
 | `filaments`: two boxes in two filaments, with the prime tower | ✓ | ✓ |
 | `project`: a 3MF project for another printer, as from MakerWorld | ✓ | (the add-on has no such mode for it) |
 
-The app checks each file as it does before a print, and the script checks the G-code again: engine and version, printer, filaments, temperatures and
+The app checks each file as it does before a print, and the script checks the G-code again: engine and version, printer, build plate, filaments, temperatures and
 tower. **Nothing is printed and no printer is contacted:** the test app starts without any printer, its screen
 never opens a connection, and it refuses to run where a printer or a Home Assistant is saved. Other apps on the phone are left alone. The record counts until a file of the app changes. `on_phone.py` decides what is in it, so a record made by
 another version of that file doesn't count.

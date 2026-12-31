@@ -79,6 +79,10 @@ def problems(sliced: bytes, engine: str, version: str, boxes: int) -> list:
     temperatures = [int(t) for t in re.findall(r"\d+", said.get("nozzle_temperature", ""))]
     if len(temperatures) != boxes or not all(190 <= t <= 240 for t in temperatures):
         found.append(f"the nozzle temperatures are {temperatures}")
+    # The first bed temperatures can be zero while the printer gets ready; the start sequence sets the real one.
+    beds = [int(t) for t in re.findall(r"(?m)^[ \t]*M1[49]0 S(\d+)", gcode)]
+    if said.get("curr_bed_type") != "Textured PEI Plate" or not 45 <= max(beds, default=0) <= 65:
+        found.append(f"the bed is {said.get('curr_bed_type')} at {max(beds, default=0)} degrees")
     first = gcode.find("; CHANGE_LAYER")
     if not re.search(r"(?m)^[ \t]*G28\b", gcode[:max(first, 0)]) or not re.search(r"(?m)^[ \t]*(G29|M1002)\b", gcode[:max(first, 0)]):
         found.append("the printer's start sequence is missing")
