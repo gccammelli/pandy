@@ -90,4 +90,12 @@ G1 X1 Y0 Z0.2 E0.5
         assertEquals(1031,stats.estimatedSeconds);assertEquals(2841f,stats.filamentLengthMm);assertEquals(8.61f,stats.filamentGrams!!,0.001f);assertEquals(40,stats.layerCount)
         assertEquals(null,GcodeParser.parse("; filament used [mm] = n/a\nG1 X1 E1\n").stats.filamentLengthMm)
     }
+
+    @Test fun sumsBambuStudioTotalsForSeveralFilaments() {
+        val stats=GcodeParser.parse("""; total filament length [mm] : 7345.10,12670.42
+; total filament weight [g] : 21.97,37.91
+G1 X1 E1
+""").stats
+        assertEquals(20015.52f,stats.filamentLengthMm!!,0.01f);assertEquals(59.88f,stats.filamentGrams!!,0.001f)
+    }
 }

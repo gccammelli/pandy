@@ -83,12 +83,12 @@ object GcodeParser {
                     low.contains("total estimated time:")->estimated=parseDuration(raw.substring(low.indexOf("total estimated time:")+21).substringBefore(';'))
                     low.startsWith("estimated printing time")->if(estimated==null)estimated=parseDuration(raw.substringAfter('=').substringBefore(';'))
                     low.startsWith("model printing time:")->if(estimated==null)estimated=parseDuration(raw.substringAfter(':').substringBefore(';'))
-                    low.startsWith("total filament length [mm]")->filamentLength=valueAfterColon(raw)
-                    low.startsWith("total filament weight [g]")->filamentGrams=valueAfterColon(raw)
+                    low.startsWith("total filament length [mm]")->filamentLength=sumAfter(':',raw)
+                    low.startsWith("total filament weight [g]")->filamentGrams=sumAfter(':',raw)
                     low.startsWith("total layer number:")->layerCount=valueAfterColon(raw)?.toInt()
                     // OrcaSlicer writes "; filament used [mm] = 2740.80, 0.00" at the end, one value per filament.
-                    low.startsWith("filament used [mm]")->filamentLength=sumAfterEquals(raw)
-                    low.startsWith("filament used [g]")->filamentGrams=sumAfterEquals(raw)
+                    low.startsWith("filament used [mm]")->filamentLength=sumAfter('=',raw)
+                    low.startsWith("filament used [g]")->filamentGrams=sumAfter('=',raw)
                 }
             }
             val stop=comment;var i=lineStart;var command='\u0000';var code=Float.NaN
@@ -233,8 +233,9 @@ object GcodeParser {
 
     private fun valueAfterColon(s:String):Float? { val i=s.indexOf(':');return if(i<0)null else s.substring(i+1).trim().substringBefore(' ').toFloatOrNull() }
     private fun listAfterEquals(s:String):FloatArray=s.substringAfter('=',"").substringBefore(';').split(',').mapNotNull { it.trim().substringBefore(' ').toFloatOrNull() }.toFloatArray()
-    private fun sumAfterEquals(s:String):Float? {
-        val values=s.substringAfter('=',"").split(',').map { it.trim().toFloatOrNull()?:return null }
+    /** A total after [separator]: both engines write one number for each filament, separated by commas. */
+    private fun sumAfter(separator:Char,s:String):Float? {
+        val values=s.substringAfter(separator,"").split(',').map { it.trim().toFloatOrNull()?:return null }
         return values.sum()
     }
     private fun parseDuration(s:String):Int? {
