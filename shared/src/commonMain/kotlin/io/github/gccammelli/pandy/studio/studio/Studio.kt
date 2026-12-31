@@ -586,8 +586,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             if (same != null) {
                 tuned[slot] = Tuned(same.changes, same.name)
                 // Changes made since the preset was saved go with the old one, and the one taking over doesn't have them.
-                val saved = savedPresets.firstOrNull { it.name == old.preset && it.base == was.name }
-                if (saved != null && saved.changes != old.changes) replaced += same.name
+                if (savedPresets.any { it.name == old.preset && it.base == was.name && it.changes != old.changes }) replaced += same.name
             } else if (old.changes.isNotEmpty()) lost += old.preset ?: shortName(was)
         }
         val said = listOfNotNull(

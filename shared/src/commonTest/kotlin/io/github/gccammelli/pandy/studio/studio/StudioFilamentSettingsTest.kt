@@ -359,6 +359,8 @@ class StudioFilamentSettingsTest {
             fun offered(key: String) = s.offersFilament(key, f, printer)
             assertFalse(offered("post_process")); assertFalse(offered("required_nozzle_HRC")); assertFalse(offered("first_x_layer_optional_fan_speed"), "no second fan in this preset")
             assertTrue(offered("chamber_temperature"), "an engine that declares the old name reads both")
+            val second = choice(pla).let { it.copy(values = it.values + ("first_x_layer_optional_fan_speed" to Setting.One("1"))) }
+            assertTrue(s.offersFilament("first_x_layer_optional_fan_speed", second, printer), "a preset that names the second fan has one to set")
             assertTrue(s.offersFilament("additional_fan_full_speed_layer", f, null), "without a printer preset, nothing says the fan is missing")
             val bad = SliceJob(ByteArray(0), "P", "Q", listOf(abs), filamentOverrides = listOf(mapOf("post_process" to Setting.One("x"))))
             assertEquals("Blocked slicer option in job.", assertFailsWith<IllegalArgumentException> { bad.resolvedFiles(library!!) }.message)
