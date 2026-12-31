@@ -9,7 +9,9 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
-        applicationId = "io.github.gccammelli.pandy" + if (providers.gradleProperty("pandy.testbed").isPresent) ".testbed" else ""
+        // -Ppandy.testbed: a test build beside the real app. -Ppandy.testbed=gate: one more, for tools/gate/on_phone.py, so that its test
+        // shares neither data nor a saved printer with a test build somebody uses.
+        applicationId = "io.github.gccammelli.pandy" + when (providers.gradleProperty("pandy.testbed").orNull) { null -> ""; "gate" -> ".gate.testbed"; else -> ".testbed" }
         manifestPlaceholders["slicerPackage"] = "io.github.gccammelli.pandy.slicer" + if (providers.gradleProperty("pandy.testbed").isPresent) ".testbed" else ""
         minSdk = 26
         targetSdk = 36
