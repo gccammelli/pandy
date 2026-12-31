@@ -3391,6 +3391,61 @@ class ScreenTest {
         org.junit.Assert.assertTrue(commands.isEmpty())
     }
 
+    private fun orcaShot(name: String) = System.getenv("PANDY_ORCA_SHOTS")?.let { dir ->
+        compose.waitForIdle()
+        java.io.File(dir, "$name.png").outputStream().use { compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun healthServer(engines: Boolean): com.sun.net.httpserver.HttpServer {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/health") { exchange ->
+            val list = if (engines) ""","engines":[{"id":"bambu","name":"Bambu Studio","version":"2.9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"}]""" else ""
+            val body = """{"ok":true,"version":"2.9"$list}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        return server
+    }
+
+    @Test fun theSlicerScreenOffersOrcaSlicerWhenTheServerHasIt() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            show("Slicer") { SlicerScreen() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("OrcaSlicer").fetchSemanticsNodes().isNotEmpty() }
+            orcaShot("settings-offered")
+            compose.onNodeWithText("OrcaSlicer").performClick()
+            assertEquals("orca", Repo.slicerEngine)
+            compose.onNodeWithText("Bambu Studio").performClick()
+            assertEquals("bambu", Repo.slicerEngine)
+        } finally { Repo.setSlicer(null, null); Repo.setSlicerEngine("bambu"); server.stop(0) }
+    }
+
+    @Test fun aChosenOrcaSlicerThatIsGoneIsSaidAndCanBeUnchosen() {
+        val server = healthServer(engines = false)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            Repo.setSlicerEngine("orca")
+            show("Slicer") { SlicerScreen() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("doesn't offer OrcaSlicer", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("orca", Repo.slicerEngine) // never switched by itself
+            compose.onNodeWithText("Bambu Studio").performClick()
+            assertEquals("bambu", Repo.slicerEngine)
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+        } finally { Repo.setSlicer(null, null); Repo.setSlicerEngine("bambu"); server.stop(0) }
+    }
+
+    @Test fun thePrintSheetNamesTheSlicer() {
+        Repo.setSlicerEngine("orca")
+        try {
+            prepareModel(modelBytes(), SlicerClient("slicer.local", null))
+            compose.onNodeWithText("Next").performClick()
+            compose.onNodeWithText("Slicer: OrcaSlicer on Pandy Slicer").performScrollTo().assertExists()
+            orcaShot("print-sheet")
+        } finally { Repo.setSlicerEngine("bambu") }
+    }
+
     @Test fun slicerSetupChecksTheServiceAndCanRemoveTheSavedAddress() {
         val server=com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1",0),0)
         server.createContext("/health") { exchange ->

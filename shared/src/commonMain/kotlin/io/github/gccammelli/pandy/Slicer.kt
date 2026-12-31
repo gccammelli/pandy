@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy
 
+import io.github.gccammelli.pandy.studio.slicer.EngineChoice
 import io.ktor.client.HttpClient
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
@@ -43,6 +44,21 @@ private val slicerHttp = HttpClient {
     expectSuccess = false
 }.localOnlyCleartext()
 
+/** The slicer every Pandy Slicer has, and what it uses when nothing else was chosen. */
+const val DEFAULT_ENGINE = "bambu"
+private const val ORCA_ENGINE = "orca"
+
+/** How Pandy calls a slicer. */
+fun engineName(id: String) = if (id == ORCA_ENGINE) "OrcaSlicer" else "Bambu Studio"
+
+/** What GET /health says: the version, and the slicers on offer. A slicer with Bambu Studio alone lists none. */
+data class SlicerHealth(val version: String, val engines: List<EngineChoice>) {
+    val offersOrca get() = engines.any { it.id == ORCA_ENGINE }
+}
+
+private const val ENGINE_GONE = "OrcaSlicer is chosen, but this Pandy Slicer doesn't offer it. Update the add-on, or choose Bambu Studio in Me › Settings › Slicer for model prints."
+private const val ENGINE_UNCONFIRMED = "The slicer did not confirm that OrcaSlicer sliced this plate, so it isn't printed. Update Pandy Slicer and try again."
+
 /** One plate of a sliced file, as Pandy Slicer reports it. */
 data class SlicedPlate(val index: Int, val seconds: Int, val grams: Double, val filaments: List<Map<String, String>>)
 
@@ -71,13 +87,25 @@ class SlicerClient(
     }
 
     /** Bambu Studio's version, if the slicer answers. */
-    suspend fun health(): String {
+    suspend fun health(): String = info().version
+
+    /** The slicer's version and engines, if it answers. */
+    suspend fun info(): SlicerHealth {
         val (at, cookie) = target()
+        return info(at, cookie)
+    }
+
+    private suspend fun info(at: String, cookie: String?): SlicerHealth {
         val r = http.get("$at/health") { auth(cookie) }
         val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
         if (r.status.value == 401) throw ApiException(if (cookie != null) "Home Assistant didn't let Pandy in to the slicer" else "The slicer wants a different token")
         if (r.status.value != 200 || o == null) throw ApiException(if (cookie != null) "The Pandy Slicer add-on didn't answer: is it started?" else "No Pandy Slicer at $base")
-        return o.s("version") ?: "?"
+        val engines = (o["engines"] as? JsonArray).orEmpty().mapNotNull { e ->
+            val engine = e as? JsonObject ?: return@mapNotNull null
+            val id = engine.s("id") ?: return@mapNotNull null
+            EngineChoice(id, engine.s("name") ?: engineName(id), engine.s("version") ?: "?")
+        }
+        return SlicerHealth(o.s("version") ?: "?", engines)
     }
 
     /** The slicer advertises only settings it can validate and apply. Older versions have no settings endpoint. */
@@ -110,11 +138,16 @@ class SlicerClient(
     suspend fun sliceAndUpload(data: ByteArray, plate: Int, name: String, to: LanConfig, printer: String? = null, bedType: String = "auto",
                                 filamentType: String? = null, filamentColor: String? = null, settings: Map<String, String> = emptyMap(),
                                 /** The spools to slice a project for, one entry per project filament; null keeps the designer's. */
-                                filaments: List<SpoolProfile?> = emptyList()): Triple<String, SlicedPlate?, List<String>> {
+                                filaments: List<SpoolProfile?> = emptyList(),
+                                /** The slicer to use. Anything but [DEFAULT_ENGINE] must be offered and confirmed, or nothing prints. */
+                                engine: String = DEFAULT_ENGINE): Triple<String, SlicedPlate?, List<String>> {
         if (to.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
         val (at, cookie) = target()
+        // Asked first: an older slicer ignores the choice, and through ingress it would already have put its file on the printer.
+        if (engine != DEFAULT_ENGINE && info(at, cookie).engines.none { it.id == engine }) throw ApiException(ENGINE_GONE)
+        fun engineConfirmed(o: JsonObject?) = engine == DEFAULT_ENGINE || o?.s("engine") == engine
         if (settings.isNotEmpty()) {
             val available = parseSlicerSettings(capabilities(at, cookie)).associateBy { it.key }
             if (settings.any { (key, value) -> available[key]?.valid(value) != true })
@@ -127,7 +160,8 @@ class SlicerClient(
         fun optional(key: String, value: String?) = if (value.isNullOrBlank()) "" else "&$key=${value.encodeURLParam()}"
         val filament = optional("filament_type", filamentType) + optional("filament_color", filamentColor) +
             optional("filaments", filaments.takeIf { it.isNotEmpty() }?.let { spoolProfilesJson(it).toString() })
-        val query = "plate=$plate&name=${name.encodeURLParam()}$printerParam$bed$filament"
+        val chosenEngine = if (engine == DEFAULT_ENGINE) "" else "&engine=${engine.encodeURLParam()}"
+        val query = "plate=$plate&name=${name.encodeURLParam()}$printerParam$bed$filament$chosenEngine"
         if (cookie == null || !at.startsWith("https://", ignoreCase = true)) {
             val r = http.post("$at/slice?$query") { auth(cookie); settingsHeader?.let { header("X-Pandy-Slicer-Settings", it) }; setBody(data) }
             if (r.status.value != 200) {
@@ -136,6 +170,7 @@ class SlicerClient(
             }
             val sliced = r.readRawBytes()
             val info = runCatching { json.parseToJsonElement(r.headers["X-Pandy-Result"].orEmpty()).jsonObject }.getOrNull()
+            if (!engineConfirmed(info)) throw ApiException(ENGINE_UNCONFIRMED)
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
             if (!spoolsConfirmed(info, filaments)) throw ApiException(SPOOLS_UNCONFIRMED)
             val unchecked = if (checkSliced(sliced, plate)) emptyList() else listOf(SLICED_UNCHECKED)
@@ -151,6 +186,7 @@ class SlicerClient(
         }
         val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
         if (r.status.value != 200 || o == null) throw ApiException(o?.s("error") ?: slicerFailure(r.status.value))
+        if (!engineConfirmed(o)) throw ApiException(ENGINE_UNCONFIRMED)
         if (!settingsConfirmed(o, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
         if (!spoolsConfirmed(o, filaments)) throw ApiException(SPOOLS_UNCONFIRMED)
         return Triple(o.s("path") ?: throw ApiException("The slicer didn't say where it put the file"), firstPlate(o, plate), slicerWarnings(o))
