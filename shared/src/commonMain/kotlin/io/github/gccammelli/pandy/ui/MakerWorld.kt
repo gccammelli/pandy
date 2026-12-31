@@ -432,7 +432,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     step = Step.Starting
                     refreshPrinter()
                     val filename = "pandy-${kotlin.random.Random.nextLong().toULong()}.gcode.3mf"
-                    val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbCache = to.model == "P2S") }
+                    val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbStorage = io.github.gccammelli.pandy.hasUsbStorage(to.model)) }
                     Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
                     plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings) }

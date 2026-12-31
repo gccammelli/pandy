@@ -51,18 +51,21 @@ internal fun uploadPrintPath(root: String, name: String): String = when (root) {
     "/" -> name
     "/sdcard" -> "file:///sdcard/$name"
     "/usb" -> "file:///usb/$name"
-    "/usb/cache" -> "file:///usb/cache/$name"
     else -> "${root.trim('/')}/$name"
 }
 
-/** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
-/** Where `/cache` lives for the print command: on the P2S the printer's FTP root is its USB drive, so `file:///usb/cache/…`. */
-internal fun landedCache(usbCache: Boolean): String = if (usbCache) "/usb/cache" else "/cache"
+/**
+ * Whether [model]'s FTP root is its USB drive. These printers refuse a `file:///sdcard/…` address (error 0500-4002) and
+ * start the file from the FTP path it was stored under, `ftp:///cache/…`, as Home Assistant's Bambu Lab integration sends.
+ */
+internal fun hasUsbStorage(model: String): Boolean = model == "P2S" || model == "X2D"
 
-internal fun projectFileUrl(file: String): String {
+/** Builds the MQTT `project_file` `url` field for a filepath from `startPrint` or `print_project_file`. */
+internal fun projectFileUrl(file: String, usbStorage: Boolean = false): String {
     if ("//" in file) return file
     val clean = file.trimStart('/')
     return when {
+        usbStorage -> "ftp:///$clean"
         clean.startsWith("sdcard/") || clean.startsWith("usb/") -> "file:///$clean"
         else -> "file:///sdcard/$clean"
     }
@@ -95,14 +98,15 @@ private fun sanitizeUploadDetail(detail: String, remotePath: String, fileName: S
  * Tries `/cache/<name>` first (standard on X1C/P1/A1). On FTP 553 (or 550) refusal — such as on a P2S where `/cache`
  * is missing or not writable — tries `MKD /cache` then retries `/cache/<name>`, and then falls back across `/`,
  * `/sdcard`, and `/usb`. Remembers the working root per printer [serial] for the session so later uploads go straight
- * there. Returns the path formatted for `print_project_file`, matching where the file actually landed.
+ * there. Returns the path formatted for `print_project_file`, matching where the file actually landed; with [usbStorage]
+ * (see [hasUsbStorage]) that is the file's FTP address.
  */
 suspend fun PrinterStorage.uploadPrint(
     serial: String,
     name: String,
     data: ByteArray,
     progress: (Float) -> Unit = {},
-    usbCache: Boolean = false,
+    usbStorage: Boolean = false,
 ): String {
     val fileName = name.trim()
     require(fileName.isNotEmpty() && '/' !in fileName && '\\' !in fileName && '\r' !in fileName && '\n' !in fileName) {
@@ -113,6 +117,7 @@ suspend fun PrinterStorage.uploadPrint(
     val attempts = mutableListOf<String>()
     val logAttempts = mutableListOf<String>()
     var triedMkdirCache = false
+    fun landed(root: String) = if (usbStorage) projectFileUrl(uploadRemotePath(root, fileName), true) else uploadPrintPath(root, fileName)
 
     for (root in roots) {
         val remotePath = uploadRemotePath(root, fileName)
@@ -120,12 +125,7 @@ suspend fun PrinterStorage.uploadPrint(
             write(remotePath, data, progress)
             if (attempts.isNotEmpty()) AppLog.log("D", "PandyFtp", "upload STOR $root -> ok")
             UploadRootCache.set(serial, root)
-            val landedRoot = when {
-                root == "/cache" -> landedCache(usbCache)
-                root == "/" && usbCache -> "/usb"
-                else -> root
-            }
-            return uploadPrintPath(landedRoot, fileName)
+            return landed(root)
         } catch (e: PrinterStorageException) {
             if (!e.isWritePathRefusal()) throw e
             if (root == remembered) UploadRootCache.clear(serial)
@@ -159,7 +159,7 @@ suspend fun PrinterStorage.uploadPrint(
                     write(remotePath, data, progress)
                     AppLog.log("D", "PandyFtp", "upload STOR /cache (after MKD) -> ok")
                     UploadRootCache.set(serial, root)
-                    return uploadPrintPath(landedCache(usbCache), fileName)
+                    return landed(root)
                 } catch (e: PrinterStorageException) {
                     if (!e.isWritePathRefusal()) throw e
                     val reply = "${e.code} ${e.detail}".trim()

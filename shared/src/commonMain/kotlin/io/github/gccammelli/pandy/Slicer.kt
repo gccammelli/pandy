@@ -131,7 +131,7 @@ class SlicerClient(
             if (!settingsConfirmed(info, settings)) throw ApiException("The slicer did not confirm the advanced settings. Update Pandy Slicer and try again.")
             val unchecked = if (checkSliced(sliced, plate)) emptyList() else listOf(SLICED_UNCHECKED)
             val file = slicedFileName(r.headers[HttpHeaders.ContentDisposition])
-            val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbCache = to.model == "P2S")
+            val remotePath = storageFactory(to).uploadPrint(to.serial, file, sliced, usbStorage = hasUsbStorage(to.model))
             return Triple(remotePath, info?.let { firstPlate(it, plate) }, info?.let(::slicerWarnings).orEmpty() + unchecked)
         }
         val r = http.post("$at/slice?$query&upload=1") {
