@@ -12,7 +12,7 @@ Pandy connects to the printer itself, on your local network.
 | X1, X1E, H2C, H2D, H2D Pro, H2S, P2S, X2D | Settings › Network: **LAN Only Mode** on, **Developer Mode** on, note the **Access Code** |
 | P1P, P1S, A1, A1 mini, A2L | Settings › WLAN: **LAN Only Mode** on, **Developer Mode** on, note the **Access Code** |
 
-On the H3C and P3C, open **Filament** to see the rack in its physical positions (the P3C has not been tested on a real printer).
+On the H3C and P3C, open **Filament** to see the rack in its physical positions (the P3C has not been tested on a real printer, and may not connect: Pandy has Bambu's general certificate authorities but none made for it).
 Tap a spool for details. The PrintTools list shows each tool's input, nozzle and temperature.
 An **Ext** label in the PrintTools list means that the tool is routed to an external input even if the rack holds a spool.
 Storage and dryer readings come from separate sensors. When the printer reports a dryer timer, it appears under the dryer.

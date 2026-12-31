@@ -2,6 +2,8 @@ package io.github.gccammelli.pandy.ui
 
 import io.github.gccammelli.pandy.isRack
 import io.github.gccammelli.pandy.isToolRack
+import io.github.gccammelli.pandy.canDry
+import io.github.gccammelli.pandy.canLoad
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalBadge
 import io.github.gccammelli.pandy.externalTitle
@@ -284,7 +286,7 @@ fun FilamentScreen(p: Printer) {
                     }
                     Gap(10.dp)
                     T("Humidity level 1 (dry) to 5 (wet). Dry the filament above 3.", 12.sp, C.Sub)
-                    if (!isToolRack(p.model) && a.supportsDrying()) {
+                    if (p.canDry(a)) {
                         Gap(12.dp)
                         val isDrying = p.amsIsDrying(a)
                         val remaining = p.amsDryingRemaining(a)
@@ -345,7 +347,7 @@ fun FilamentScreen(p: Printer) {
     }
     edit?.let { s -> EditFilamentSheet(p, s) { edit = null } }
     open?.let { s ->
-        Sheet({ open = null }, s.name.ifBlank { "Empty slot" }, centeredTitle = true, confirm = if (isToolRack(p.model) || p.printing || !s.known) null else "Load", onConfirm = { p.load(s, err); open = null }) {
+        Sheet({ open = null }, s.name.ifBlank { "Empty slot" }, centeredTitle = true, confirm = if (p.canLoad(s)) "Load" else null, onConfirm = { p.load(s, err); open = null }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(Color(s.color)))
                 Spacer(Modifier.width(16.dp))

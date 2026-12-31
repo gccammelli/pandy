@@ -237,6 +237,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         List(job.count) { slot -> filaments.indexOfFirst { it["id"]?.toIntOrNull() == slot + 1 }.let { i -> if (i < 0) -1 else mapping?.getOrNull(i) ?: -1 } }
     }
     val rackNow = if (!toolRack || info == null) null else if (!direct) RackPlan.Refused(RACK_HA_BLOCK)
+        else if (p.printing) RackPlan.Refused("The printer is busy") // the file isn't read while it prints
         else if (!rackFile.first) RackPlan.Refused("Reading what this file needs from the hotends…")
         else rackFile.second?.let { rackPlan(p, it.job, rackMapping) } ?: RackPlan.Refused(RACK_FILE_BLOCK)
     val canSend = rackNow !is RackPlan.Refused && infoLoaded && info != null && !busy && !p.printing && !missingMapping

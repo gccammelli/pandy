@@ -7,12 +7,12 @@ import io.github.gccammelli.pandy.ui.*
 
 import io.github.gccammelli.pandy.RACK_FILE_BLOCK
 import io.github.gccammelli.pandy.RACK_HA_BLOCK
-import io.github.gccammelli.pandy.RACK_SENSOR
 import io.github.gccammelli.pandy.RackJob
 import io.github.gccammelli.pandy.RackPlan
 import io.github.gccammelli.pandy.RackStart
 import io.github.gccammelli.pandy.rackJob
 import io.github.gccammelli.pandy.rackPlan
+import io.github.gccammelli.pandy.rackWithoutDirect
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,6 +74,7 @@ import kotlinx.coroutines.withContext
 fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
     // An H3C's or P3C's hotends are checked one by one, against the spools chosen (see Rack.kt).
     val rack = isToolRack(p.model)
+    if (p.rackWithoutDirect) return RACK_HA_BLOCK
     val preset = printerPreset(p.model, p.state("sensor.nozzle_diameter"))
     return when {
         !p.online -> "${p.name} is offline."
@@ -81,7 +82,6 @@ fun studioPrintBlock(print: StudioPrint, p: Printer): String? {
         p.printing -> "${p.name} is busy."
         // Fail closed: a printer that hasn't said what it's doing or which nozzle it has is not assumed idle or 0.4 mm.
         p.state("sensor.print_status") == null -> "Pandy doesn't know yet what ${p.name} is doing. Try again in a moment."
-        rack && p.get(RACK_SENSOR) == null -> RACK_HA_BLOCK
         rack && print.printer.startsWith("Bambu Lab ${p.model} ") -> null
         !rack && p.state("sensor.nozzle_diameter")?.toDoubleOrNull() == null -> "Pandy doesn't know ${p.name}'s nozzle size yet. Try again in a moment."
         preset != print.printer -> "This plate was sliced for ${print.printer.removePrefix("Bambu Lab ")}, and ${p.name} is a " +
