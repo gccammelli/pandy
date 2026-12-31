@@ -193,6 +193,7 @@ class StudioFilamentSettingsTest {
             setLayers(scene.objects[0].id, io.github.gccammelli.pandy.studio.layers.LayerHeights(ranges = listOf(io.github.gccammelli.pandy.studio.layers.HeightRange(2.0, 4.0, 0.1))))
             fun shrinks() = layerPlan()?.errors.orEmpty().any { "shrinkage" in it }
             assertFalse(shrinks()); setFilamentSetting(0, "filament_shrinkage_compensation_z", "99%"); assertTrue(shrinks())
+            setFilamentSetting(0, "filament_shrinkage_compensation_z", "100"); assertFalse(shrinks(), "100 without the sign is neutral too")
         }
     }
 
@@ -381,6 +382,14 @@ class StudioFilamentSettingsTest {
         assertEquals(listOf("80", "75"), (0..1).map { filamentShown(it, "fan_min_speed").single() }); assertEquals(listOf("260"), filamentShown(2, "nozzle_temperature"))
         deleteFilamentPreset(1)
         assertEquals(listOf("another", null, "One"), (0..2).map { filamentPreset(it)?.name }); assertEquals(listOf("another", "One"), filamentPresets().map { it.name })
+    }
+
+    @Test fun anotherPrinterSaysWhenASavedPresetReplacesUnsavedChanges() = studio {
+        val other = printers.flatMap { it.nozzles }.first { it.name == mini }; val first = printers.flatMap { it.nozzles }.first { it.name == x1c }
+        choosePrinter(other); setFilamentSetting(0, "nozzle_temperature", "200"); saveFilamentPreset(0, "Mine")
+        choosePrinter(first); notice = null; setFilamentSetting(0, "nozzle_temperature", "230"); saveFilamentPreset(0, "Mine")
+        setFilamentSetting(0, "nozzle_temperature", "235"); choosePrinter(other)
+        assertEquals(listOf("200"), filamentShown(0, "nozzle_temperature")); assertTrue("Unsaved" in notice!! && "Mine" in notice!!, notice)
     }
 
     @Test fun anotherPrinterNamesEveryFilamentWhoseSettingsAreGone() = studio {

@@ -97,5 +97,6 @@ G1 X1 Y0 Z0.2 E0.5
 G1 X1 E1
 """).stats
         assertEquals(20015.52f,stats.filamentLengthMm!!,0.01f);assertEquals(59.88f,stats.filamentGrams!!,0.001f)
+        assertEquals(null,GcodeParser.parse("; total filament length [mm] : 12,NaN\nG1 X1 E1\n").stats.filamentLengthMm)
     }
 }

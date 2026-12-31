@@ -235,7 +235,7 @@ object GcodeParser {
     private fun listAfterEquals(s:String):FloatArray=s.substringAfter('=',"").substringBefore(';').split(',').mapNotNull { it.trim().substringBefore(' ').toFloatOrNull() }.toFloatArray()
     /** A total after [separator]: both engines write one number for each filament, separated by commas. */
     private fun sumAfter(separator:Char,s:String):Float? {
-        val values=s.substringAfter(separator,"").split(',').map { it.trim().toFloatOrNull()?:return null }
+        val values=s.substringAfter(separator,"").split(',').map { it.trim().toFloatOrNull()?.takeIf { n->n.isFinite() }?:return null }
         return values.sum()
     }
     private fun parseDuration(s:String):Int? {

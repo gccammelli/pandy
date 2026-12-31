@@ -576,17 +576,24 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
      */
     private fun dropForeignSettings(before: List<Preset>) {
         val lost = ArrayList<String>()
+        val replaced = ArrayList<String>()
         before.forEachIndexed { slot, was ->
             val now = filamentIn(slot)?.name
             val old = tuned[slot]
             if (old == null || now == was.name) return@forEachIndexed
             tuned.remove(slot)
             val same = savedPresets.firstOrNull { it.name == old.preset && it.base == now }
-            if (same != null) tuned[slot] = Tuned(same.changes, same.name)
-            else if (old.changes.isNotEmpty()) lost += old.preset ?: shortName(was)
+            if (same != null) {
+                tuned[slot] = Tuned(same.changes, same.name)
+                // Changes made since the preset was saved go with the old one, and the one taking over doesn't have them.
+                val saved = savedPresets.firstOrNull { it.name == old.preset && it.base == was.name }
+                if (saved != null && saved.changes != old.changes) replaced += same.name
+            } else if (old.changes.isNotEmpty()) lost += old.preset ?: shortName(was)
         }
-        if (lost.isNotEmpty()) notice = "The changed filament settings (${lost.distinct().joinToString(", ")}) were for the other printer or nozzle. " +
-            "This one uses the slicer's own."
+        val said = listOfNotNull(
+            lost.takeIf { it.isNotEmpty() }?.let { "The changed filament settings (${it.distinct().joinToString(", ")}) were for the other printer or nozzle. This one uses the slicer's own." },
+            replaced.takeIf { it.isNotEmpty() }?.let { "Unsaved filament changes were for the other printer or nozzle. Your saved ${it.distinct().joinToString(", ")} for this one is used." })
+        if (said.isNotEmpty()) notice = said.joinToString(" ")
     }
 
     /**
@@ -904,7 +911,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             val organic = option("support_style") == "tree_organic" || engine?.id == "orca" && (option("support_style") ?: "default") == "default"
             if ((option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0) && option("support_type")?.startsWith("tree") == true && organic)
                 errors += "Variable layer heights don't work with organic tree supports: choose another support style, or uniform layers."
-            if (engineId == "orca" && filaments.indices.any { !sameValue(filamentValue(it, "filament_shrinkage_compensation_z")?.first ?: "100%", "100%") })
+            if (engineId == "orca" && filaments.indices.any { !sameValue(filamentValue(it, "filament_shrinkage_compensation_z")?.first?.removeSuffix("%") ?: "100", "100") })
                 errors += "Variable layer heights don't work with a filament's Z shrinkage compensation: set it to 100% or use uniform layers."
             if (plan.shared && option("independent_support_layer_height") == "1" && option("enable_support") == "1")
                 errors += "The prime tower needs supports on the objects' layers: turn off independent support layer height."

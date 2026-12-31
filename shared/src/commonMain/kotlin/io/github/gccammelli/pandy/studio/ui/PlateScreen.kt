@@ -101,19 +101,22 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
             }
             val out = scene.outside()
             val sequence = studio.sequenceProblems()
-            if (out.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("${out.size} object${if (out.size > 1) "s are" else " is"} outside the printable area", C.Red, Modifier.align(Alignment.TopCenter))
-            else if (sequence.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("Printing one object after another: " + sequence.first() +
-                (if (sequence.size > 1) " (and ${sequence.size - 1} more)" else "") + " Arrange spaces them out and prints the tallest last.", C.Red, Modifier.align(Alignment.TopCenter))
             if (scene.mode == ViewMode.PREVIEW && scene.preview != null) LayerRail(studio, Modifier.align(Alignment.CenterEnd))
             PlateStrip(studio, Modifier.align(Alignment.BottomStart).locked(slicing))
-            studio.notice?.let { Banner(it, C.Orange, Modifier.align(Alignment.TopCenter)) { studio.notice = null } }
-            StudioSession.notice?.let { Banner(it, C.Red, Modifier.align(Alignment.TopCenter)) { StudioSession.notice = null } }
-            when (state) {
-                is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.align(Alignment.TopCenter).padding(12.dp)) {
-                    // The plugin is too old for this slice: the update is right here.
-                    UpdateSlicer(state.message, onClose = { studio.state = SliceState.Idle })
-                } else Banner(state.message, C.Red, Modifier.align(Alignment.TopCenter)) { studio.state = SliceState.Idle }
-                else -> {}
+            // One under the other: a notice must not hide why the plate can't be sliced.
+            Column(Modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (out.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("${out.size} object${if (out.size > 1) "s are" else " is"} outside the printable area", C.Red, Modifier)
+                else if (sequence.isNotEmpty() && scene.mode == ViewMode.PREPARE) Banner("Printing one object after another: " + sequence.first() +
+                    (if (sequence.size > 1) " (and ${sequence.size - 1} more)" else "") + " Arrange spaces them out and prints the tallest last.", C.Red, Modifier)
+                studio.notice?.let { Banner(it, C.Orange, Modifier) { studio.notice = null } }
+                StudioSession.notice?.let { Banner(it, C.Red, Modifier) { StudioSession.notice = null } }
+                when (state) {
+                    is SliceState.Failed -> if (state.pluginUpdate) Column(Modifier.padding(12.dp)) {
+                        // The plugin is too old for this slice: the update is right here.
+                        UpdateSlicer(state.message, onClose = { studio.state = SliceState.Idle })
+                    } else Banner(state.message, C.Red, Modifier) { studio.state = SliceState.Idle }
+                    else -> {}
+                }
             }
         }
         // Bottom panel.

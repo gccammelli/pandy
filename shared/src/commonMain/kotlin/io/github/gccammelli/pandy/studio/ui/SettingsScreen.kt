@@ -199,9 +199,10 @@ private fun OptionRow(settings: SettingsSource, key: String, onEdit: () -> Unit)
             if (def?.tooltip != null) T(def.tooltip, 12.sp, C.Faint, maxLines = 1)
         }
         Spacer(Modifier.width(8.dp))
-        if (def?.isBool == true && v != null) Toggle(v == "1") { on -> settings.set(key, if (on) "1" else "0") }
+        if (def?.isBool == true && shown.size == 1) Toggle(v == "1") { on -> settings.set(key, if (on) "1" else "0") }
         else {
             val text = if (v == null) "Default" else if (def?.isEnum == true) shown.joinToString(" / ") { def.labelOf(it) }
+                else if (def?.isBool == true) shown.joinToString(" / ") { if (it == "1") "On" else "Off" }
                 else shown.joinToString(" / ") + (def?.sidetext?.takeIf { !v.endsWith("%") }?.let { " $it" } ?: "")
             T(text, 14.sp, if (changed) C.Orange else C.Sub, maxLines = 1, modifier = Modifier.widthIn(max = 150.dp))
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = C.Faint)

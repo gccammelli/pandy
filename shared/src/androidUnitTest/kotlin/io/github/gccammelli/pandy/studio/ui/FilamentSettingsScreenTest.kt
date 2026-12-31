@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -33,6 +34,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** A filament's settings from the plate: changing one, saving them as a preset, and picking, changing and deleting that. */
 @RunWith(RobolectricTestRunner::class)
@@ -126,6 +128,34 @@ class FilamentSettingsScreenTest {
         compose.runOnIdle { assertNull(studio.filamentPreset(0)); assertEquals(emptySet(), studio.changedFilamentSettings(0)) }
         text("PLA").performClick(); text("Warm PLA").performClick()
         compose.runOnIdle { assertEquals("Warm PLA", studio.filamentPreset(0)?.name); assertEquals(setOf("nozzle_temperature"), studio.changedFilamentSettings(0)) }
+    }
+
+    @Test fun aSwitchThatDiffersBetweenNozzlesShowsBothAndSelectsNeither() {
+        val name = "Bambu Lab X1 Carbon 0.4 nozzle"
+        val two = files.toMutableMap().apply {
+            put("profiles/BBL/machine/x1c.json", getValue("profiles/BBL/machine/x1c.json")
+                .replace(""""extruder_type":["Direct Drive"]""", """"extruder_type":["Direct Drive","Direct Drive"]""")
+                .replace(""""extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow"]""", """"extruder_variant_list":["Direct Drive Standard,Direct Drive High Flow","Direct Drive Standard,Direct Drive High Flow"]""")
+                .replace(""""nozzle_diameter":["0.4"]""", """"nozzle_diameter":["0.4","0.4"]"""))
+            put("profiles/BBL/filament/pla.json", getValue("profiles/BBL/filament/pla.json").replace("\"fan_min_speed\"", "\"enable_pressure_advance\":[\"0\",\"1\"],\"fan_min_speed\""))
+        }
+        val s = loadedStudio(StudioTestHost(two), name)
+        s.chooseNozzleFlow(1, "High Flow")
+        assertEquals(listOf("0", "1"), s.filamentShown(0, "enable_pressure_advance"))
+        nav.go(StudioScreen.Filament(0)); show(s)
+        text("Off / On").assertExists()
+        text("Enable pressure advance").performClick()
+        // Two choices, not one switch for both nozzles; nothing is written until one is picked.
+        text("Off").assertExists(); compose.runOnIdle { assertEquals(emptySet(), s.changedFilamentSettings(0)) }
+        text("On").performClick()
+        compose.runOnIdle { assertEquals(listOf("1"), s.filamentShown(0, "enable_pressure_advance")) }
+    }
+
+    @Test fun aNoticeSitsUnderTheOtherBanners() {
+        studio.notice = "First notice"; StudioSession.notice = "Second notice"
+        show()
+        val first = text("First notice").getUnclippedBoundsInRoot(); val second = text("Second notice").getUnclippedBoundsInRoot()
+        assertTrue(second.top >= first.bottom, "$first $second")
     }
 
     @Test fun aPresetIsDeletedOnlyAfterAskingAndItsSettingsStay() {
