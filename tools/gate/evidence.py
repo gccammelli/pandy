@@ -6,7 +6,8 @@
   evidence.py phone  PR --serial SERIAL             build the test app, install it, slice with both engines through the add-on
   evidence.py same                                  whether the shared files are the same in all three repositories
 
-Run it in a clean checkout of the pull request's newest commit. The phone test prints nothing and contacts no printer.
+Run it in a clean checkout of the pull request's newest commit. For someone else's, run main's copy on it
+(tools/gate/README.md): its own copy would run with your account before anything is checked. The phone test prints nothing and contacts no printer.
 """
 import json
 import sys

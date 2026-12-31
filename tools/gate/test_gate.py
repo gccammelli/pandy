@@ -232,6 +232,7 @@ class ReleaseTest(unittest.TestCase):
         for name, needs in (("android", "needs: merged-through-the-gate"), ("ios", "needs: merged-through-the-gate"), ("release", "needs: [merged-through-the-gate, android, ios]")):
             self.assertIn(needs, jobs[name])
             self.assertIn("needs.merged-through-the-gate.result == 'success'", jobs[name])
+        self.assertIn("if: ${{ !cancelled() && needs.android.result == 'success' }}", jobs["coverage"], "or it is skipped with the check for tags, on every pull request")
         self.assertEqual(["release"], [name for name, job in jobs.items() if "contents: write" in job])
         self.assertEqual(["android"], [name for name, job in jobs.items() if "KEYSTORE" in job])
 

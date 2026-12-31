@@ -191,6 +191,8 @@ jobs:
 
   coverage:
     needs: android
+    # Said outright: by itself a job is skipped when one further up was, and merged-through-the-gate is on everything but a tag.
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
