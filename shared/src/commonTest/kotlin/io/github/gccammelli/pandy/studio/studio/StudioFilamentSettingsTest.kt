@@ -2,6 +2,8 @@
 // Copyright (c) Giancarlo Cammelli
 package io.github.gccammelli.pandy.studio.studio
 
+import kotlin.test.assertFailsWith
+import io.github.gccammelli.pandy.studio.slicer.offersFilament
 import io.github.gccammelli.pandy.studio.Platform
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.slicer.EngineChoice
@@ -347,6 +349,31 @@ class StudioFilamentSettingsTest {
         }
     }
 
+    /** The rules that keep a setting out, asked directly: the pages never list most of these. */
+    @Test fun settingsThatCouldHarmOrDoNothingAreRefusedByName() {
+        profiles["pandy/schema.json"] = schema.dropLast(1) + ""","chamber_temperatures":{"type":"coInts","label":"Chamber temperature"},"first_x_layer_optional_fan_speed":{"type":"coInts","label":"Fan"},
+            "post_process":{"type":"coStrings"},"required_nozzle_HRC":{"type":"coInts","label":"Hardness"},"additional_fan_full_speed_layer":{"type":"coInts","label":"Layer"}}"""
+        studio {
+            setFilament(0, choice(abs))
+            val s = schema!!; val f = filaments[0].first
+            fun offered(key: String) = s.offersFilament(key, f, printer)
+            assertFalse(offered("post_process")); assertFalse(offered("required_nozzle_HRC")); assertFalse(offered("first_x_layer_optional_fan_speed"), "no second fan in this preset")
+            assertTrue(offered("chamber_temperature"), "an engine that declares the old name reads both")
+            assertTrue(s.offersFilament("additional_fan_full_speed_layer", f, null), "without a printer preset, nothing says the fan is missing")
+            val bad = SliceJob(ByteArray(0), "P", "Q", listOf(abs), filamentOverrides = listOf(mapOf("post_process" to Setting.One("x"))))
+            assertEquals("Blocked slicer option in job.", assertFailsWith<IllegalArgumentException> { bad.resolvedFiles(library!!) }.message)
+        }
+    }
+
+    /** An add-on that doesn't say which settings there are offers none, and nothing can be changed by name. */
+    @Test fun withoutTheAddOnsListOfSettingsNothingIsOfferedOrChanged() {
+        profiles.remove("pandy/schema.json")
+        studio {
+            setFilamentSetting(0, "nozzle_temperature", "230"); assertEquals(emptyList(), sent()); assertEquals(emptyList(), filamentPages(0))
+            assertEquals(listOf("220"), filamentShown(0, "nozzle_temperature")); assertEquals(emptyList(), filamentShown(0, "enable_pressure_advance"))
+        }
+    }
+
     /** A printer preset that doesn't name its extruders' kind has direct drives, as every Bambu printer does. */
     @Test fun aPrinterThatDoesNotNameItsExtrudersHasDirectDrives() {
         profiles["profiles/BBL/machine/x1c.json"] = machine(x1c, 1).replace("\"extruder_type\":[\"Direct Drive\"],", "")
@@ -388,6 +415,7 @@ class StudioFilamentSettingsTest {
         val other = printers.flatMap { it.nozzles }.first { it.name == mini }; val first = printers.flatMap { it.nozzles }.first { it.name == x1c }
         choosePrinter(other); setFilamentSetting(0, "nozzle_temperature", "200"); saveFilamentPreset(0, "Mine")
         choosePrinter(first); notice = null; setFilamentSetting(0, "nozzle_temperature", "230"); saveFilamentPreset(0, "Mine")
+        choosePrinter(other); assertNull(notice, "nothing unsaved, so nothing to tell"); choosePrinter(first)
         setFilamentSetting(0, "nozzle_temperature", "235"); choosePrinter(other)
         assertEquals(listOf("200"), filamentShown(0, "nozzle_temperature")); assertTrue("Unsaved" in notice!! && "Mine" in notice!!, notice)
     }

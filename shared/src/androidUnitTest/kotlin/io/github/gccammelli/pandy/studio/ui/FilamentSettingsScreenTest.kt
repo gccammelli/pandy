@@ -4,6 +4,7 @@ package io.github.gccammelli.pandy.studio.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -21,6 +22,9 @@ import io.github.gccammelli.pandy.MainThreadStateRule
 import io.github.gccammelli.pandy.studio.LocalPlatform
 import io.github.gccammelli.pandy.studio.slicer.EngineDesktop
 import io.github.gccammelli.pandy.studio.studio.Studio
+import io.github.gccammelli.pandy.studio.model.Shapes
+import io.github.gccammelli.pandy.studio.slicer.Setting
+import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.ui.AppTheme
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -152,10 +156,43 @@ class FilamentSettingsScreenTest {
     }
 
     @Test fun aNoticeSitsUnderTheOtherBanners() {
+        // Three cubes on the same spot, printed one after another: the plate says why it can't, and notices go below.
+        repeat(3) { studio.addSample("cube", Shapes.box(10f, 10f, 10f)) }
+        studio.set("print_sequence", Setting.One("by object"))
         studio.notice = "First notice"; StudioSession.notice = "Second notice"
         show()
+        val why = compose.onNodeWithText("Printing one object after another", substring = true).assert(hasText("more)", substring = true)).getUnclippedBoundsInRoot()
         val first = text("First notice").getUnclippedBoundsInRoot(); val second = text("Second notice").getUnclippedBoundsInRoot()
-        assertTrue(second.top >= first.bottom, "$first $second")
+        assertTrue(first.top >= why.bottom && second.top >= first.bottom, "$why $first $second")
+    }
+
+    @Test fun thePlateShortensALongPresetNameAndItsBannersSayAndCloseWhatTheyAreAbout() {
+        studio.setFilamentSetting(0, "fan_min_speed", "80"); studio.saveFilamentPreset(0, "A rather long preset name")
+        studio.addSample("cube", Shapes.box(10f, 10f, 10f)); studio.addSample("cube", Shapes.box(10f, 10f, 10f))
+        studio.set("print_sequence", Setting.One("by object"))
+        show()
+        text("A rather long pre…").assertExists()
+        // Two cubes on one spot are one problem; two cubes off the bed are counted.
+        compose.onNodeWithText("Printing one object after another", substring = true).assertExists()
+        compose.onNodeWithText("more)", substring = true).assertDoesNotExist()
+        compose.runOnIdle { studio.scene.objects.forEach { it.x = 900f }; studio.scene.touch() }
+        text("2 objects are outside the printable area").assertExists()
+        compose.runOnIdle { studio.state = SliceState.Failed("It did not work") }
+        text("It did not work").assertExists()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        text("It did not work").assertDoesNotExist()
+    }
+
+    @Test fun settingsAreFoundByWhatTheyDoAndAPageForNoFilamentGoesBack() {
+        nav.go(StudioScreen.Filament(0))
+        show()
+        field().performTextReplacement("after the first layer")
+        text("Results").assertExists(); text("220 °C").assertExists()
+        field().performTextReplacement("fan_min")
+        text("60 %").assertExists()
+        compose.runOnIdle { nav.go(StudioScreen.Filament(7)) }
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(StudioScreen.Filament(0), nav.stack.last()) }
     }
 
     @Test fun aPresetIsDeletedOnlyAfterAskingAndItsSettingsStay() {
