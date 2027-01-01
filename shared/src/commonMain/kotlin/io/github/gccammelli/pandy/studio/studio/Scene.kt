@@ -77,7 +77,7 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
      */
     var layers: io.github.gccammelli.pandy.studio.layers.LayerHeights
         get() = ownLayers.let { if (it.imported != null && (it.adaptive != null || !rotation.upright)) it.copy(imported = null) else it }
-        set(value) { ownLayers = if (!rotation.upright && value.imported == null) value.copy(imported = ownLayers.imported) else value }
+        set(value) { ownLayers = if (value.imported == null && layers.imported == null) value.copy(imported = ownLayers.imported) else value }
 
     /** Back to uniform layers, without the file's profile too. */
     fun resetLayers() { ownLayers = io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM }

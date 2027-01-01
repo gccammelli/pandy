@@ -58,7 +58,7 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
         o.face(Orient.scaled(normal, o.scale)); changed()
     }
 
-    /** Turns object [id], or every object of the plate being edited, the way it prints best; several are then arranged, as they may no longer fit where they stood. */
+    /** Turns object [id], or every object of the plate being edited, the way it prints best; the plate is then arranged if objects may no longer fit where they stood. */
     fun auto(id: Long? = null) {
         val targets = scene.objects.filter { id == null || it.id == id }.ifEmpty { return }
         val plate = scene.plates[scene.current]
@@ -85,9 +85,11 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
             val turned = untouched.mapNotNull { i -> ways[i]?.let { targets[i] to it } }
             turned.forEach { (o, down) -> o.face(down) }
             // The whole plate is arranged even when nothing had to turn: that is what was asked for. A single object
-            // stays where it is, unless it no longer fits there.
-            val arranged = id == null && (scene.objects.size > 1 || scene.outside().isNotEmpty())
+            // stays where it is, unless it no longer fits there: turned on request, it makes the plate be arranged too.
+            val out = scene.outside()
+            val arranged = if (id == null) scene.objects.size > 1 || out.isNotEmpty() else turned.any { it.first in out }
             if (arranged) studio.arrange()
+            if (arranged && id != null && scene.objects.size > 1) say("Arranged the plate, because ${targets[0].name} no longer fit where it stood.")
             if (turned.isNotEmpty() || arranged) changed()
             if (turned.isEmpty() && untouched.size == targets.size)
                 say(if (targets.size == 1) "${targets[0].name} already stands the way it prints best." else "Every object already stands the way it prints best.")

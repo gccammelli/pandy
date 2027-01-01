@@ -9,6 +9,8 @@ import io.github.gccammelli.pandy.studio.layers.LayerShapes
 import io.github.gccammelli.pandy.studio.model.Axis
 import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
+import io.github.gccammelli.pandy.studio.model.Orient
+import io.github.gccammelli.pandy.studio.model.D3
 import io.github.gccammelli.pandy.studio.model.Shapes
 import io.github.gccammelli.pandy.studio.model.Vec3
 import io.github.gccammelli.pandy.studio.slicer.Setting
@@ -174,6 +176,19 @@ class OrienterTest {
         o.x = s.scene.bed.originX + s.scene.bed.width; s.orienter.auto(); s.done(); assertTrue(s.scene.outside().isEmpty())
     }
 
+    @Test fun aSelectedObjectThatNoLongerFitsMakesThePlateBeArranged() = studio { s ->
+        val a = s.put("A", mushroom); val b = s.put("B", mushroom)
+        a.x = s.scene.bed.originX + s.scene.bed.width
+        s.orienter.auto(a.id); s.done()
+        assertTrue(s.scene.outside().isEmpty()); assertTrue("Arranged" in s.notice.orEmpty()); assertEquals(0f, b.rotX)
+    }
+
+    @Test fun aModelWoundInwardsIsTurnedLikeOneWoundOutwards() {
+        val inwards = Mesh(mushroom.positions, IntArray(mushroom.indices.size) { mushroom.indices[if (it % 3 == 0) it else if (it % 3 == 1) it + 1 else it - 1] })
+        val scale = Vec3(1f, 1f, 1f)
+        assertEquals(Orient.best(mushroom, scale, D3.DOWN, 30.0), Orient.best(inwards, scale, D3.DOWN, 30.0))
+    }
+
     @Test fun aMirroredModelStillFacesOutwards() {
         fun volume(m: Mesh) = (0 until m.triangleCount).sumOf { t ->
             val (a, b, c) = (0..2).map { k -> val i = m.indices[t * 3 + k] * 3; io.github.gccammelli.pandy.studio.model.D3(m.positions[i].toDouble(), m.positions[i + 1].toDouble(), m.positions[i + 2].toDouble()) }
@@ -259,6 +274,9 @@ class OrienterTest {
         o.rotX = 90f; assertEquals(LayerHeights(ranges = fromFile.ranges), o.layers); val twin = o.copy(2); assertEquals(o.layers, twin.layers)
         twin.rotX = 0f; assertEquals(fromFile, twin.layers, "the copy has the profile too")
         o.rotX = 0f; assertEquals(fromFile, o.layers, "back on its feet it has them again")
+        // Adaptive chosen while tipped, turned off only once it stands again.
+        o.rotX = 90f; o.layers = o.layers.copy(adaptive = io.github.gccammelli.pandy.studio.layers.Adaptive())
+        o.rotX = 0f; o.layers = o.layers.copy(adaptive = null); assertEquals(fromFile, o.layers)
         assertEquals(fromFile, PlateObject.of(3, SceneObject("box", Shapes.box(10f, 10f, 10f), Mat4.identity(), fromFile)).also { it.rotX = 180f; it.rotY = 180f }.layers)
     }
 

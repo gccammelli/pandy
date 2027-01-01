@@ -63,6 +63,8 @@ object Orient {
         }
         val steep = cos(supportAngle.coerceIn(0.0, 90.0) * PI / 180)
         val overhang = DoubleArray(n); val support = DoubleArray(n); val contact = DoubleArray(n)
+        // Some files wind every triangle inwards: which side is out then comes from the sign of the volume.
+        val out = if (volume(mesh, check) < 0) -1 else 1
         for (t in 0 until mesh.triangleCount) {
             if (t % 16384 == 0) check()
             val a = ix[t * 3] * 3; val b = ix[t * 3 + 1] * 3; val c = ix[t * 3 + 2] * 3
@@ -75,7 +77,7 @@ object Orient {
             val twice = sqrt(nx * nx + ny * ny + nz * nz)
             if (twice == 0.0) continue
             for (i in 0 until n) {
-                val facing = nx * dx[i] + ny * dy[i] + nz * dz[i] // twice the area seen from the bed
+                val facing = out * (nx * dx[i] + ny * dy[i] + nz * dz[i]) // twice the area seen from the bed
                 if (facing <= steep * twice || facing <= 0) continue
                 val ha = bottom[i] - (ax * dx[i] + ay * dy[i] + az * dz[i])
                 val hb = bottom[i] - (bx * dx[i] + by * dy[i] + bz * dz[i])
@@ -86,5 +88,20 @@ object Orient {
         }
         val area = size * size
         return directions.indices.map { Way(directions[it], overhang[it] / area, support[it] / area / size, contact[it] / area, (bottom[it] - top[it]) / size) }
+    }
+
+    /** Six times what [mesh] holds, negative when its triangles face inwards; measured from its first corner. */
+    private fun volume(mesh: Mesh, check: () -> Unit): Double {
+        val p = mesh.positions; val ix = mesh.indices
+        var sum = 0.0
+        for (t in 0 until mesh.triangleCount) {
+            if (t % 16384 == 0) check()
+            fun at(k: Int, axis: Int) = (p[ix[t * 3 + k] * 3 + axis] - p[axis]).toDouble()
+            val ax = at(0, 0); val ay = at(0, 1); val az = at(0, 2)
+            val bx = at(1, 0); val by = at(1, 1); val bz = at(1, 2)
+            val cx = at(2, 0); val cy = at(2, 1); val cz = at(2, 2)
+            sum += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)
+        }
+        return sum
     }
 }

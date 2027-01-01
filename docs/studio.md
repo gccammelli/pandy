@@ -133,7 +133,8 @@ slicer** again.
   * **Auto orient** turns it the way it prints with the least support and a good footing. It counts surfaces flatter than
     the process's support threshold angle (30° when the slicer chooses it). This is Pandy's own reckoning, the same with
     both engines, and not always the side Bambu Studio or OrcaSlicer would choose. An object that already stands well
-    stays as it is. With no object selected, **Auto orient** does every object on the plate and then arranges them.
+    stays as it is. With no object selected, **Auto orient** does every object on the plate and then arranges them. A selected object stays where it is; if it no longer
+    fits there, the plate is arranged and Studio says so.
   * The object stays in the same place on the plate, with its lowest point on it. Adaptive layers are worked out again;
     a layer height profile that came with a file no longer fits once the object is tipped, so it isn't used until the
     object stands as it did. Arrange leaves room for a turned object's whole width and depth, and objects are checked
