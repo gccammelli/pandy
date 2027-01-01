@@ -535,6 +535,9 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                                 if (!acceptsWarnings(plan.warnings)) { step = Step.Ready; return@launch }
                                 step = Step.Starting
                                 refreshPrinter()
+                                // A spool swapped while the question was open was never shown.
+                                val after = requireReady(Repo.state.value.printer())
+                                if (mapping.orEmpty().any { it >= 0 && loaded(livePrinter, it) != loaded(after, it) }) changed()
                             }
                             RackStart(needs, plan.warnings)
                         }

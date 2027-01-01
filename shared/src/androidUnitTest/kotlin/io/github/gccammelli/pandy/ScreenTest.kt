@@ -1761,7 +1761,7 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
-    @Test fun cancellingTheHotendWarningLeavesThePrintSheetReady() {
+    @Test fun theHotendWarningCanBeCancelledAndASpoolSwappedUnderItStopsThePrint() {
         val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
         val keys = listOf("demo", "mode", "lan_printers", "lan_serial", "lan_ip", "lan_model", "lan_name")
         val before = keys.associateWith { store.settings.getString(it) }
@@ -1785,10 +1785,12 @@ class ScreenTest {
                 } } }
             }
         }.toString()
+        var now = report
+        val published = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val link = object : LanLink {
             private var told: (String) -> Unit = {}
-            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { told = onMessage; onConnected(); onMessage(report); kotlinx.coroutines.awaitCancellation() }
-            override fun publish(payload: String) { if ("pushall" in payload) told(report) } // asked again, it answers again
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { told = onMessage; onConnected(); onMessage(now); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) { published += payload; if ("pushall" in payload) told(now) } // asked again, it answers again
             override fun close() {}
         }
         val sliced = zipStored(listOf(
@@ -1829,6 +1831,15 @@ class ScreenTest {
             compose.onNodeWithText("Check before printing:").assertDoesNotExist()
             compose.onNodeWithText("Waiting for you…").assertDoesNotExist()
             compose.onNodeWithText("Print current plate", substring = false).assertIsEnabled()
+
+            // Again, and the slot gets another spool while the question is open.
+            compose.onNodeWithText("Print current plate", substring = false).performClick()
+            compose.onNodeWithText("Start", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); compose.onAllNodesWithText("Check before printing:").fetchSemanticsNodes().isNotEmpty() }
+            now = report.replace("FFFFFFFF", "FF0000FF")
+            compose.onNodeWithText("Print", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); messages.any { "selected filament has changed" in it } }
+            assertTrue(published.none { "project_file" in it })
         } finally {
             Repo.stop()
             (backendField.get(Repo) as? DirectPrinter)?.stop()
