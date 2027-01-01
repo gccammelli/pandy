@@ -294,6 +294,9 @@ class PlateScreenTest {
         text("Turn").performClick(); compose.runOnIdle { assertEquals(-12.5f, o.rotZ) }; text("-12.5°").assertExists()
         text("-12.5°").performClick(); compose.onNodeWithContentDescription("Turn the other way").performClick(); compose.onNodeWithTag("angle").performImeAction() // the keyboard's own Done
         compose.runOnIdle { assertEquals(12.5f, o.rotZ) }; text("12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("−12.5"); text("Turn").performClick()
+        // A typed minus sign is taken off by the sign button, like the keyboard's hyphen.
+        text("-12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("−30"); compose.onNodeWithContentDescription("Turn the other way").performClick()
+        text("30").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
         text("-12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("-"); text("Turn").assertIsNotEnabled()
         compose.onNodeWithTag("angle").performImeAction(); compose.runOnIdle { assertEquals(12.5f, -o.rotZ) } // nothing to turn by yet
         compose.onNodeWithTag("angle").performTextReplacement("-999"); text("Turn").assertIsNotEnabled()

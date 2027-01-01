@@ -164,7 +164,11 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
 class PlacedModel(val name: String, val mesh: Mesh, val bounds: Box, val layers: io.github.gccammelli.pandy.studio.layers.LayerHeights) {
     companion object {
         fun of(obj: SceneObject): PlacedModel {
-            val world = obj.mesh.transformed(obj.transform)
+            val moved = obj.mesh.transformed(obj.transform)
+            // A mirroring turns every triangle inside out: its corners go the other way round again, so it still faces outwards.
+            val m = obj.transform.m
+            val mirrored = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]) < 0
+            val world = if (!mirrored) moved else Mesh(moved.positions, IntArray(moved.indices.size) { moved.indices[if (it % 3 == 0) it else if (it % 3 == 1) it + 1 else it - 1] })
             val b = world.bounds()
             return PlacedModel(obj.name, world.transformed(Mat4.translation(-b.center.x, -b.center.y, -b.min.z)), b, obj.layers)
         }
@@ -236,7 +240,11 @@ class Scene {
     val offeredSides get() = offered?.takeIf { it.target.id == selected && it.target in objects && mode == ViewMode.PREPARE }
     private var nextId = 1L
 
-    fun touch() { version++ }
+    fun touch() {
+        // Sides offered on an object that is gone must not keep its mesh in memory.
+        offered?.let { o -> if (plates.none { o.target in it.objects }) offered = null }
+        version++
+    }
     fun newId() = nextId++
     val selection get() = objects.firstOrNull { it.id == selected }
 

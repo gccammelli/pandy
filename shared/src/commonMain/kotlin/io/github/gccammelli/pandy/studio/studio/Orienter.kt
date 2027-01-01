@@ -79,11 +79,14 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
             if (studio.state is SliceState.Running) return@run
             // The plate itself, not its number: once it is removed, the next one takes that.
             if (id == null && scene.plates.getOrNull(scene.current) !== plate) { say("Auto orient stopped, because you went to another plate."); return@run }
-            val untouched = targets.indices.filter { targets[it] in scene.allObjects && shape(targets[it]) == before[it] }
+            // An object moved to another plate meanwhile is no longer part of "the whole plate"; one asked for by name still counts.
+            val wanted = if (id == null) plate.objects else scene.allObjects
+            val untouched = targets.indices.filter { targets[it] in wanted && shape(targets[it]) == before[it] }
             val turned = untouched.mapNotNull { i -> ways[i]?.let { targets[i] to it } }
             turned.forEach { (o, down) -> o.face(down) }
-            // The whole plate is arranged even when nothing had to turn: that is what was asked for.
-            val arranged = id == null && scene.objects.size > 1
+            // The whole plate is arranged even when nothing had to turn: that is what was asked for. A single object
+            // stays where it is, unless it no longer fits there.
+            val arranged = id == null && (scene.objects.size > 1 || scene.outside().isNotEmpty())
             if (arranged) studio.arrange()
             if (turned.isNotEmpty() || arranged) changed()
             if (turned.isEmpty() && untouched.size == targets.size)

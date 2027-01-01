@@ -162,6 +162,29 @@ class OrienterTest {
         assertEquals(30f to 40f, other.x to other.y); assertEquals(0f, a.rotX); assertEquals("Auto orient stopped, because you went to another plate.", s.notice)
     }
 
+    @Test fun anObjectMovedToAnotherPlateMeanwhileIsLeftAsItIs() = studio { s ->
+        val a = s.put("A", mushroom); val b = s.put("B", mushroom); s.addPlate(); s.selectPlate(0)
+        s.orienter.auto(); s.scene.moveToPlate(a.id, 1); s.done()
+        assertEquals(0f, a.rotX); assertEquals(180f, kotlin.math.abs(b.rotX))
+    }
+
+    @Test fun aSingleObjectThatNoLongerFitsIsMovedBack() = studio { s ->
+        val o = s.put("box", Shapes.box(20f, 20f, 5f)); val at = o.x to o.y
+        s.orienter.auto(); s.done(); assertEquals(at, o.x to o.y)
+        o.x = s.scene.bed.originX + s.scene.bed.width; s.orienter.auto(); s.done(); assertTrue(s.scene.outside().isEmpty())
+    }
+
+    @Test fun aMirroredModelStillFacesOutwards() {
+        fun volume(m: Mesh) = (0 until m.triangleCount).sumOf { t ->
+            val (a, b, c) = (0..2).map { k -> val i = m.indices[t * 3 + k] * 3; io.github.gccammelli.pandy.studio.model.D3(m.positions[i].toDouble(), m.positions[i + 1].toDouble(), m.positions[i + 2].toDouble()) }
+            a.dot(b.cross(c)) / 6
+        }
+        val plain = PlateObject.of(1, SceneObject("wedge", Shapes.gear(), Mat4.identity()))
+        val mirrored = PlateObject.of(2, SceneObject("wedge", Shapes.gear(), Mat4.scale(-1f, 1f, 1f)))
+        assertEquals(volume(plain.mesh), volume(mirrored.mesh), volume(plain.mesh) * 1e-3)
+        assertTrue(volume(mirrored.mesh) > 0)
+    }
+
     @Test fun autoOrientingThePlateArrangesItEvenWhenNothingTurns() = studio { s ->
         val a = s.put("A", Shapes.box(20f, 20f, 5f)); val b = s.put("B", Shapes.box(20f, 20f, 5f))
         a.x = 100f; a.y = 100f; b.x = 100f; b.y = 100f
@@ -233,7 +256,8 @@ class OrienterTest {
         val fromFile = LayerHeights(ranges = listOf(HeightRange(0.0, 2.0, 0.1)), imported = listOf(0.0, 0.2, 10.0, 0.1))
         val o = PlateObject.of(1, SceneObject("box", Shapes.box(10f, 10f, 10f), Mat4.identity(), fromFile))
         o.rotZ = 33f; assertEquals(fromFile, o.layers)
-        o.rotX = 90f; assertEquals(LayerHeights(ranges = fromFile.ranges), o.layers); assertEquals(o.layers, o.copy(2).layers)
+        o.rotX = 90f; assertEquals(LayerHeights(ranges = fromFile.ranges), o.layers); val twin = o.copy(2); assertEquals(o.layers, twin.layers)
+        twin.rotX = 0f; assertEquals(fromFile, twin.layers, "the copy has the profile too")
         o.rotX = 0f; assertEquals(fromFile, o.layers, "back on its feet it has them again")
         assertEquals(fromFile, PlateObject.of(3, SceneObject("box", Shapes.box(10f, 10f, 10f), Mat4.identity(), fromFile)).also { it.rotX = 180f; it.rotY = 180f }.layers)
     }

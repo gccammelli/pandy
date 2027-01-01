@@ -126,7 +126,6 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
                     else -> {}
                 }
             }
-            studio.orienter.busy?.let { Working(it, Modifier.align(Alignment.Center)) { studio.orienter.cancel() } }
         }
         // Bottom panel.
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)).background(C.Card).navigationBarsPadding().locked(slicing)) {
@@ -142,6 +141,9 @@ fun PlateScreen(studio: Studio, nav: StudioNav, p: io.github.gccammelli.pandy.Pr
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
             SlicingCard(state, Modifier) { studio.cancel() }
         }
+    }
+    studio.orienter.busy?.let {
+        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) { Working(it, Modifier) { studio.orienter.cancel() } }
     }
     when (sheet) {
         "printer" -> PrinterSheet(studio) { sheet = null }
@@ -403,7 +405,7 @@ private fun AngleSheet(axis: Axis, angle: Float, onDismiss: () -> Unit, onAngle:
     fun set() { value?.let { onAngle(kotlin.math.round(it * 10) / 10) } }
     Sheet(onDismiss, "Turn about $axis", confirm = "Turn", confirmEnabled = value != null, onConfirm = ::set) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(C.Fill).clickable { text = if (text.startsWith("-")) text.drop(1) else "-$text" }
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(C.Fill).clickable { text = if (text.startsWith("-") || text.startsWith("−")) text.drop(1) else "-$text" }
                 .semantics { contentDescription = "Turn the other way" }, contentAlignment = Alignment.Center) { T("±", 20.sp) }
             Spacer(Modifier.width(8.dp))
             OutlinedTextField(text, { t -> text = t.filter { it.isDigit() || it in "-−.," }.take(6) }, Modifier.weight(1f).testTag("angle"), singleLine = true, isError = value == null,
