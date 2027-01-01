@@ -1,9 +1,18 @@
 package io.github.gccammelli.pandy.ui
 
+import androidx.compose.ui.platform.LocalWindowInfo
+import io.github.gccammelli.pandy.PrintEventType
+import io.github.gccammelli.pandy.isRack
+import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.slotLabel
 import io.github.gccammelli.pandy.externalSpool
 import io.github.gccammelli.pandy.externalBadge
-import io.github.gccammelli.pandy.H3C_PRINT_BLOCK
+import io.github.gccammelli.pandy.RACK_FILE_BLOCK
+import io.github.gccammelli.pandy.RACK_HA_BLOCK
+import io.github.gccammelli.pandy.RACK_SENSOR
+import io.github.gccammelli.pandy.RackPlan
+import io.github.gccammelli.pandy.RackStart
+import io.github.gccammelli.pandy.rackPlan
 import io.github.gccammelli.pandy.PrintFileCheck
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -217,13 +226,29 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     val filaments = info?.filaments.orEmpty()
     val mapping = info?.let { autoMapping(p, it.filaments) }
     val missingMapping = filaments.isNotEmpty() && mapping == null
-    val canSend = p.model != "H3C" && infoLoaded && info != null && !busy && !p.printing && !missingMapping
+    // An H3C or P3C: the printer's own copy of the file says what it needs from the hotends, or it isn't printed.
+    val toolRack = isToolRack(p.model)
+    val direct = p.get(RACK_SENSOR) != null
+    val rackFile by produceState<Pair<Boolean, Repo.RackFile?>>(false to null, p.serial, f.path, info, toolRack, direct, p.printing, p.online) {
+        value = false to null
+        // Not while it prints: it needs its file service itself.
+        if (toolRack && direct && info != null && !p.printing) value = true to Repo.rackFile(p.serial, f, info.plate)
+    }
+    // Reprint has no spool picker: the matched spools, laid out by the project's filament numbers.
+    val rackMapping = rackFile.second?.job?.let { job ->
+        List(job.count) { slot -> filaments.indexOfFirst { it["id"]?.toIntOrNull() == slot + 1 }.let { i -> if (i < 0) -1 else mapping?.getOrNull(i) ?: -1 } }
+    }
+    val rackNow = if (!toolRack || info == null) null else if (!direct) RackPlan.Refused(RACK_HA_BLOCK)
+        else if (p.printing) RackPlan.Refused("The printer is busy") // the file isn't read while it prints
+        else if (!rackFile.first) RackPlan.Refused("Reading what this file needs from the hotends…")
+        else rackFile.second?.let { rackPlan(p, it.job, rackMapping) } ?: RackPlan.Refused(RACK_FILE_BLOCK)
+    val canSend = rackNow !is RackPlan.Refused && infoLoaded && info != null && !busy && !p.printing && !missingMapping
     // Checked while the sheet is open, so that Send seldom has to wait. Closing the sheet stops it. Not while the printer
     // prints: nothing can be sent then, and it needs its file service itself.
     // All of it is about this printer and this file: with another one, nothing found, asked or waited for holds any more.
     var check by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) }
     LaunchedEffect(p.serial, f.path, info, p.printing) {
-        if (info != null && p.model != "H3C" && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
+        if (info != null && !p.printing && check == null) check = Repo.checkPrint(p.serial, f, info.plate)
     }
     val drawn = check // what this drawing of the sheet says; a tap can come when the check has got further
     val problems = (drawn as? PrintFileCheck.Problems)?.reasons
@@ -233,14 +258,21 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     var slow by remember { mutableStateOf(false) }
     var asked by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) } // what "Print this file anyway?" is about
     var declined by remember(p.serial, f.path, info) { mutableStateOf(false) } // that question was answered with Cancel
+    // The hotend warnings on the sheet when Send was tapped: one that appears while the file is checked was never read.
+    var seen by remember(p.serial, f.path, info) { mutableStateOf(emptyList<String>()) }
     /** [accepted]: the reasons the person has just said yes to, remembered once the print has really been sent. */
     fun send(accepted: List<String>? = null) {
         if (!busy && p.printing) err("The printer is busy")
         if (busy || !canSend || info == null) return // a second tap can arrive before the button redraws as disabled
+        // Taken now: what the sheet shows is what was agreed to.
+        val rack = (rackNow as? RackPlan.Ready)?.let { plan -> rackFile.second?.let { it to RackStart(it.job, plan.warnings) } }
+        val trays = if (rack != null) rackMapping else mapping
+        if (rack != null && !seen.containsAll(rack.second.accepted)) { err("The printer has a new warning about this print. Read it and tap Send again."); return }
         busy = true
         Repo.act({ err(it); busy = false }) {
-            val path = needHa().ensureOnPrinter(p.serial, f)
-            startPrint(p, path, info.plate, mapping, timelapse, leveling, flow)
+            // For the hotend rack, print the very copy that was read.
+            val path = rack?.first?.path ?: needHa().ensureOnPrinter(p.serial, f)
+            startPrint(p, path, info.plate, trays, timelapse, leveling, flow, rack = rack?.second)
             accepted?.let { Repo.acceptPrint(p.serial, f, info.plate, it) }
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { busy = false; close(); Nav.stack.clear(); Nav.tab = 1 }
         }
@@ -288,7 +320,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         dismissButton = { TextButton(onClick = { waiting = false }) { T("Cancel", color = C.Sub) } },
     )
     Sheet(sheet, close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
-        if (canSend && !waiting) decide()
+        if (canSend && !waiting) { seen = (rackNow as? RackPlan.Ready)?.warnings.orEmpty(); decide() }
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(C.Fill)) { HaImage(f.thumbUrl, Modifier.fillMaxSize().padding(4.dp)) }
@@ -303,11 +335,12 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
                 Icon(Icons.Outlined.Share, "Share", tint = C.Text, modifier = Modifier.size(20.dp))
             }
         }
-        if (p.model == "H3C") T(H3C_PRINT_BLOCK, 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
-        else if (!infoLoaded) T("Reading print settings…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
+        if (rackNow is RackPlan.Refused) T(rackNow.reason, 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
+        else if (rackNow is RackPlan.Ready) rackNow.warnings.forEach { T(it, 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp)) }
+        if (!infoLoaded) T("Reading print settings…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
         else if (info == null) T("Print settings could not be read, so this print is disabled.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
         else if (missingMapping) T("Load matching filament before sending this print.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
-        if (p.model != "H3C" && info != null) {
+        if (info != null) {
             if (check == null && !p.printing) T("Checking this file for collisions…", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (check == PrintFileCheck.Unknown) T("Pandy couldn't check this file for collisions.", 13.sp, C.Sub, modifier = Modifier.padding(top = 12.dp))
             else if (problems != null) T(if (accepted) "Pandy found a possible problem in this file. You chose to print it anyway before." else "Pandy found a possible problem in this file.", 13.sp, C.Orange, modifier = Modifier.padding(top = 12.dp))
@@ -335,7 +368,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
                         val s = match?.second
                         val slot = a?.slotForTrayId(t)
                         SpoolDot(Color(s?.color ?: 0xFFDDDDDD))
-                        Spacer(Modifier.width(8.dp)); T(if (a?.model == "AMS 3H") "Tool ${slot?.plus(1)} ${s?.type.orEmpty()}" else if (a?.isSingleSlot() == true) "HT ${s?.type.orEmpty()}" else "${if (a != null && slot != null) a.slotLabel(slot) else ""} ${s?.type.orEmpty()}", 13.sp)
+                        Spacer(Modifier.width(8.dp)); T(if (a?.isRack == true) "Tool ${slot?.plus(1)} ${s?.type.orEmpty()}" else if (a?.isSingleSlot() == true) "HT ${s?.type.orEmpty()}" else "${if (a != null && slot != null) a.slotLabel(slot) else ""} ${s?.type.orEmpty()}", 13.sp)
                     }
                 }
             }
@@ -438,6 +471,37 @@ fun FilesScreen(p: Printer) {
 // ---------- Settings ----------
 
 @Composable
+private fun NotificationSettings() {
+    val pl = LocalPlatform.current
+    var notify by remember { mutableStateOf(Repo.notify) }
+    Gap(16.dp)
+    T("Notifications", 13.sp, C.Sub, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
+    Group {
+        ToggleRow("Print notifications", notify) {
+            notify = it
+            Repo.setNotify(it)
+            if (it) pl.requestNotifications()
+            pl.watchInBackground(it)
+        }
+        if (notify) {
+            listOf(PrintEventType.FINISH to "Print finished", PrintEventType.FAILED to "Print failed", PrintEventType.ATTENTION to "Needs attention").forEach { (type, label) ->
+                var on by remember { mutableStateOf(Repo.alertOn(type)) }
+                ToggleRow(label, on) { on = it; Repo.setAlertOn(type, it) }
+            }
+            // Read again when Pandy gets the focus back, as after a visit to the system's settings.
+            val focused = LocalWindowInfo.current.isWindowFocused
+            val shown = remember(focused) { pl.printerStatusShown() }
+            NavRow("Printer status", value = if (shown) "On" else "Off") { pl.openPrinterStatusSettings() }
+        }
+    }
+    T(
+        if (notify) "Pandy stays connected in the background to send these. The ongoing printer status can be turned off in Android's settings; alerts keep working."
+        else "Tells you when a print finishes, fails or needs attention.",
+        12.sp, C.Sub, lh = 17.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
 fun SettingsScreen() {
     val pl = LocalPlatform.current
     var timelapseDefault by remember { mutableStateOf(Repo.timelapseDefault) }
@@ -465,17 +529,8 @@ fun SettingsScreen() {
                     Repo.filamentPricePerKg?.let { "$it ${Repo.filamentCurrency}/kg" } ?: "Not set"
                 }
                 NavRow("Default filament cost", value = costLabel) { showCostSheet = true }
-                if (pl.canNotify && !Repo.demo) {
-                    var notify by remember { mutableStateOf(Repo.notify) }
-                    ToggleRow("Print notifications", notify) {
-                        notify = it
-                        Repo.setNotify(it)
-                        if (it) pl.requestNotifications()
-                        pl.watchInBackground(it)
-                    }
-                }
             }
-            if (pl.canNotify && !Repo.demo) T("Tells you when a print finishes, fails or needs attention. Pandy stays connected in the background, with a small ongoing notification.", 12.sp, C.Sub, lh = 17.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp))
+            if (pl.canNotify && !Repo.demo) NotificationSettings()
             Gap(16.dp)
             T("Help and feedback", 13.sp, C.Sub, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
             Group {

@@ -18,7 +18,8 @@ fun SliceJob.pluginRequest(): String = buildJsonObject {
         values.filterKeys { it !in BLOCKED_OPTIONS }.mapValues { it.value.json }
     )
     put("process_overrides", settings(processOverrides))
-    put("filament_overrides", settings(filamentOverrides))
+    // One object for all filaments where it says everything: an older plugin takes no list with one for each.
+    put("filament_overrides", if (filamentOverrides.distinct().size > 1) JsonArray(filamentOverrides.map(::settings)) else settings(filamentOverrides.firstOrNull().orEmpty()))
     put("printer_includes", settings(printerIncludes))
     // Only when set: a plugin up to 0.1.4 refuses the field rather than slicing for the wrong nozzles.
     nozzleVolumeTypes?.let { put("nozzle_volume_type", JsonArray(it.map(::JsonPrimitive))) }

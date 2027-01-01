@@ -49,6 +49,16 @@ Phone ──▶ Home Assistant ──▶ Pandy Slicer add-on ──sliced file (
 for model prints** enter its address with port **8737** (for example `slicer.local:8737`) and the token if you set
 one. **Save** checks it answers. An address entered here is used instead of the add-on.
 
+### OrcaSlicer
+
+A Pandy Slicer (1.8.1 or newer) that also has OrcaSlicer offers both under **Me › Settings › Slicer for model prints**. Bambu Studio is
+the default. The Print sheet names the slicer in use.
+
+* Pandy prints only what the chosen slicer made. With a Pandy Slicer that no longer offers OrcaSlicer, or doesn't say that
+  OrcaSlicer sliced the plate, nothing prints: choose Bambu Studio there yourself.
+* Designer settings OrcaSlicer has no setting for appear as warnings, and Pandy asks before it prints.
+* The phone plugin prints models with Bambu Studio whichever is chosen for Pandy Slicer.
+
 ## Print a model
 
 1. **Models** tab (tap it again, or press and hold it, to switch between MakerWorld, Thingiverse, Printables and Cults3D; on Cults3D use its own Download, see

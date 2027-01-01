@@ -214,6 +214,9 @@ object Repo {
     /** The slicer plugin on the phone is used unless it was turned off (see [usesPhoneSlicer]). */
     val phoneSlicerPreferred get() = store.settings.getString("slicer_backend") != "server"
     fun preferPhoneSlicer(phone: Boolean) = store.settings.putString("slicer_backend", if (phone) null else "server")
+    /** The slicer Pandy Slicer (the server) is asked to use. The phone plugin prints with Bambu Studio whatever this says. */
+    val slicerEngine get() = store.settings.getString("slicer_engine") ?: DEFAULT_ENGINE
+    fun setSlicerEngine(id: String) = store.settings.putString("slicer_engine", id.takeIf { it != DEFAULT_ENGINE })
 
     /** Checks what the printer [serial] would print for [f]: see [checkWhatPrints]. */
     suspend fun checkPrint(serial: String, f: CachedFile, plate: Int): PrintFileCheck {
@@ -221,6 +224,21 @@ object Repo {
         // While the printer doesn't answer directly, looking for its copy would only cost time.
         val direct = directBackend?.takeIf { it !== x && it.config.serial == serial && (ha as? PreferPrimaryBackend)?.usingPrimary == true }
         return checkWhatPrints(x, direct, f, plate)
+    }
+
+    /** A print file on an H3C or P3C: what it needs from the hotends, and where the copy that was read is. */
+    data class RackFile(val job: RackJob, val path: String)
+
+    /**
+     * Reads [plate] of the copy of [f] that is on the printer [serial]. Null when the printer isn't connected directly,
+     * has no such copy, or the file doesn't say: it is then not printed.
+     */
+    suspend fun rackFile(serial: String, f: CachedFile, plate: Int): RackFile? {
+        val direct = directBackend?.takeIf { it.config.serial == serial } ?: ha as? DirectPrinter ?: return null
+        return try {
+            val there = direct.copyOnPrinter(f) ?: return null
+            direct.rackJob(there, plate)?.let { RackFile(it, there.printerPath) }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
 
     /** Whether the person already chose to print [plate] of [f] on the printer [serial] in spite of [reasons]. Anything else asks again. */
@@ -325,6 +343,14 @@ object Repo {
     /** Print alerts, and the background connection that makes them possible. On unless the user turned it off. */
     val notify get() = store.settings.getString("notify") != "false"
     fun setNotify(value: Boolean) = store.settings.putString("notify", value.toString())
+    /** Whether alerts of this kind are wanted, while [notify] is on. On unless the user turned them off. */
+    fun alertOn(type: PrintEventType) = readSetting(alertKey(type)) != "false"
+    fun setAlertOn(type: PrintEventType, on: Boolean) = writeSetting(alertKey(type), on.toString())
+    private fun alertKey(type: PrintEventType) = "notify_" + when (type) {
+        PrintEventType.FINISH -> "finish"
+        PrintEventType.FAILED -> "failed"
+        PrintEventType.PAUSED, PrintEventType.ATTENTION -> "attention"
+    }
     /** Pandy should stay connected with the screen off, to send alerts. */
     val watching get() = notifier != null && notify && connected && !demo
 
@@ -440,7 +466,7 @@ object Repo {
         for (p in now) {
             // Followed also while nothing is shown: what was on the screen is not news afterwards.
             val event = alerts.next(before?.firstOrNull { it.serial == p.serial }, p) ?: continue
-            if (demo || !notify) continue
+            if (demo || !notify || !alertOn(event.type)) continue
             remember(PastAlert(Clock.System.now().toEpochMilliseconds(), p.serial, event.title, event.text))
             if (!visible) notifier?.showEvent(event)
         }
@@ -525,7 +551,7 @@ fun Printer.move(axis: String, mm: Int, err: (String) -> Unit) = Repo.act(err) {
 /** [extrude] true pushes filament out, false pulls it back. */
 fun Printer.extrude(extrude: Boolean, err: (String) -> Unit) = Repo.act(err) {
     // The command can't name a tool, and Bambu Studio may have swapped it since the temperature shown was read.
-    if (model == "H3C") throw ApiException(H3C_TOOL_BLOCK)
+    if (isToolRack(model)) throw ApiException(H3C_TOOL_BLOCK)
     bambu("extrude_retract", this@extrude, buildJsonObject { put("type", if (extrude) "Extrude" else "Retract"); put("force", false) })
 }
 

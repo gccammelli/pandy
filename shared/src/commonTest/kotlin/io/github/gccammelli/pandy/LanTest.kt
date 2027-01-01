@@ -62,7 +62,7 @@ class LanTest {
             Triple("O1S","093123","H2S"), Triple("N6","20P123","X2D"), Triple("C13","03W123","X1E"),
             Triple("C11","01S123","P1P"), Triple("C12","01P123","P1S"),
             Triple("BL-P001","00M123","X1C"), Triple("BL-P002","00W123","X1"),
-            Triple("O1E","239123","H2D Pro"), Triple("O1C","31B123","H2C"), Triple("O1C2","31B123","H2C"), Triple("N9","26A123","A2L"),
+            Triple("O1E","239123","H2D Pro"), Triple("O1C","31B123","H2C"), Triple("O1C2","31B123","H2C"), Triple("N9","26A123","A2L"), Triple("N11","331123","P3C"),
         )) {
             assertEquals(expected, modelName(code))
             assertEquals(expected, modelName(null,serial))

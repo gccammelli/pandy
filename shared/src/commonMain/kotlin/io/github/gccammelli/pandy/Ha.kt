@@ -41,7 +41,10 @@ const val DONATE_URL = "https://buymeacoffee.com/cammelli"
 /** A setup guide in Pandy's repository ("docs/slicer.md"). */
 fun guide(path: String) = "$REPO_URL/blob/main/$path"
 
-class ApiException(message: String) : Exception(message)
+open class ApiException(message: String) : Exception(message)
+
+/** A print Pandy refused to send: it says nothing about the connection. */
+class PrintRefused(message: String) : ApiException(message)
 
 /** What the user sees when the printer takes commands only from Bambu's own apps (Developer Mode off). */
 const val CONTROL_BLOCKED = "Your printer only takes commands from Bambu's own apps right now. Use Bambu Handy, or turn on LAN Only mode and Developer Mode on the printer to use Pandy."
@@ -240,15 +243,20 @@ internal class PreferPrimaryBackend(
     }
 
     override suspend fun post(path: String, body: String): String {
-        if (onFallback) return fallback.post(path, body)
+        // A print for the hotend rack is the direct connection's alone: Home Assistant would drop its mapping and print unchecked.
+        val rack = path.endsWith("/bambu_lab/print_project_file") && "rack" in json.parseToJsonElement(body).jsonObject
+        if (onFallback) {
+            if (rack) throw PrintRefused(RACK_DROPPED)
+            return fallback.post(path, body)
+        }
         return try {
             primary.post(path, body)
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
-            if (e.message == DirectPrinter.NEEDS_HA) fallback.post(path, body)
+            if (e.message == DirectPrinter.NEEDS_HA && !rack) fallback.post(path, body)
             // An entity or device the printer doesn't have, or a command Pandy won't send the H3C, says nothing about the connection: no fall back.
-            else if (e.message == DirectPrinter.UNKNOWN_CONTROL || e.message == H3C_TOOL_BLOCK) throw e
+            else if (e is PrintRefused || e.message == DirectPrinter.UNKNOWN_CONTROL || e.message == H3C_TOOL_BLOCK) throw e
             else { useFallback(); throw e }
         } catch (e: Exception) {
             useFallback(); throw e // Retrying a printer command could send it twice.
@@ -297,7 +305,7 @@ data class PrinterInfo(val haId: String, val serial: String, val name: String, v
                        /** The name given to the printer in Pandy (Settings › Device Name); it wins over the printer's own. */
                        val customName: String? = null)
 
-/** One AMS: [trays] are the tray sensors' entity ids by slot (1–4, 1–9 for AMS 3H, one for AMS HT). */
+/** One AMS: [trays] are the tray sensors' entity ids by slot (1–4, 1–9 for AMS 3H, 1–7 for AMS 3P, one for AMS HT). */
 data class AmsInfo(val haId: String, val index: Int, val model: String, val ids: Map<String, String>, val trays: Map<Int, String>, val protocolId: Int? = null)
 
 /** A spool in an AMS slot or on the external holder, from the tray sensor's attributes. */
@@ -376,7 +384,7 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
             val isAms2 = !isHt && (rawModel.contains("2 Pro", true) || rawModel.contains("N3F", true) || rawModel.contains("AMS 2", true) ||
                 hw.contains("N3F", true) || name.contains("2 Pro", true) || hasDrying)
             val model = when {
-                rawModel == "AMS 3H" -> rawModel
+                rawModel == "AMS 3H" || rawModel == "AMS 3P" -> rawModel
                 isHt -> "AMS HT"
                 isAms2 -> "AMS 2 Pro"
                 else -> rawModel
@@ -384,7 +392,7 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
             val singleSlot = isHt
             if (protocolId != null && protocolId >= 128) nextHt = maxOf(nextHt, protocolId + 1)
             AmsInfo(c.s("id")!!, i + 1, model, keyed(c.s("id")), trays,
-                protocolId ?: if (singleSlot) { while (nextHt in numbered) nextHt++; nextHt++ } else if (model == "AMS 3H") null else free.next())
+                protocolId ?: if (singleSlot) { while (nextHt in numbered) nextHt++; nextHt++ } else if (model == "AMS 3H" || model == "AMS 3P") null else free.next())
         }
         val extChildren = children.filter { c -> byDevice[c.s("id")].orEmpty().any { it.s("translation_key") == "external_spool" } }
             .sortedBy { c ->
@@ -403,7 +411,7 @@ fun printersFrom(devs: JsonArray, ents: JsonArray): List<PrinterInfo> {
                 .mapNotNull { it.s("entity_id") }
         }.sortedBy { id -> if (id.contains("spool2", ignoreCase = true) || id.contains("spool_2", ignoreCase = true) || id.contains("external_2", ignoreCase = true) || id.contains("ext2", ignoreCase = true)) 1 else 0 }
         val serial = p.a("identifiers")!!.map { it.jsonArray }.first { (it[0] as JsonPrimitive).content == "bambu_lab" }[1].let { (it as JsonPrimitive).content }
-        val model = if (modelName(p.s("model"), serial) == "H3C") "H3C" else p.s("model").orEmpty()
+        val model = modelName(p.s("model"), serial).takeIf(::isToolRack) ?: p.s("model").orEmpty()
         PrinterInfo(p.s("id")!!, serial, p.s("name_by_user") ?: p.s("name") ?: serial, model, p.s("sw_version"), keyed(p.s("id"), serial), ams, ext, extDev, extDevices.ifEmpty { listOfNotNull(extDev) })
     }
 }
@@ -741,15 +749,40 @@ suspend fun HaBackend.ensureOnPrinter(serial: String, f: CachedFile): String {
     return if (st?.s("status") == "use_legacy_path") st.s("detail")!!.trimStart('/') else f.printerPath
 }
 
-/** Starts a print file that is on the printer. [amsMapping]: the AMS tray (0-based, AMS 1 = 0–3) for each filament. */
-suspend fun HaBackend.startPrint(p: Printer, path: String, plate: Int, amsMapping: List<Int>?, timelapse: Boolean, bedLeveling: Boolean, flowCali: Boolean, bedType: String = "auto") {
-    if (p.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
+/** What an H3C or P3C print is checked with: the file's needs, and the warnings the person has accepted. */
+data class RackStart(val job: RackJob, val accepted: List<String> = emptyList())
+
+/** Whether [p]'s commands go straight to the printer, not through Home Assistant. */
+private fun HaBackend.isDirect() = this is DirectPrinter || (this as? PreferPrimaryBackend)?.usingPrimary == true
+
+/** [rackPlan] for [p] with [amsMapping] (the tray by project filament), as the printer is now. */
+fun rackPlan(p: Printer, job: RackJob, amsMapping: List<Int>?): RackPlan {
+    val report = p.get(RACK_SENSOR)?.attrs ?: return RackPlan.Refused(RACK_HA_BLOCK)
+    return rackPlan(report, p.model, job, job.filaments.map { amsMapping?.getOrNull(it.id - 1) ?: -1 })
+}
+
+/**
+ * Starts a print file that is on the printer. [amsMapping]: the AMS tray (0-based, AMS 1 = 0–3) for each filament.
+ * An H3C or P3C also needs [rack], and takes the print only from a direct connection.
+ */
+suspend fun HaBackend.startPrint(p: Printer, path: String, plate: Int, amsMapping: List<Int>?, timelapse: Boolean, bedLeveling: Boolean, flowCali: Boolean, bedType: String = "auto",
+                                 rack: RackStart? = null) {
+    if (isToolRack(p.model)) {
+        if (!isDirect()) throw PrintRefused(RACK_HA_BLOCK)
+        if (rack == null) throw PrintRefused(RACK_FILE_BLOCK)
+    }
     bambu("print_project_file", p, buildJsonObject {
         put("filepath", path); put("plate", plate); put("timelapse", timelapse); put("bed_leveling", bedLeveling)
-        put("flow_cali", flowCali); if (this@startPrint is DirectPrinter || (this@startPrint as? PreferPrimaryBackend)?.usingPrimary == true) put("bed_type", bedType); put("vibration_cali", false); put("layer_inspect", true)
+        put("flow_cali", flowCali); if (isDirect()) put("bed_type", bedType); put("vibration_cali", false); put("layer_inspect", true)
         val useAms = amsMapping?.any(::isAmsTrayId) == true
         put("use_ams", useAms)
         if (useAms) put("ams_mapping", amsMapping!!.joinToString(","))
+        if (isToolRack(p.model) && rack != null) {
+            // The printer's connection makes the command's mapping itself, from what the printer reports then.
+            put("rack", rack.job.toJson())
+            put("rack_trays", rack.job.filaments.joinToString(",") { "${amsMapping?.getOrNull(it.id - 1) ?: -1}" })
+            put("rack_accepted", JsonArray(rack.accepted.map(::JsonPrimitive)))
+        }
     })
 }
 
@@ -788,14 +821,18 @@ val AmsInfo.maxDryingTemp: Int
 
 /** The absolute tray ID used by the printer protocol: standard AMS 0–103, AMS HT 128–135. */
 fun AmsInfo.isSingleSlot() = isHt || protocolId?.let { it >= 128 } == true
-fun AmsInfo.slotCount() = when { model == "AMS 3H" -> 9; isSingleSlot() -> 1; else -> 4 }
-fun AmsInfo.isAms2Pro() = model != "AMS 3H" && !isSingleSlot() && !model.contains("Lite", ignoreCase = true) && (
+/** The built-in AMS of an H3C (3H) or P3C (3P): slot k feeds hotend k. */
+val AmsInfo.isRack get() = model == "AMS 3H" || model == "AMS 3P"
+// Home Assistant doesn't give the unit's number: these are the ones the printers report.
+private val AmsInfo.rackUnitId get() = protocolId?.takeIf { it in 32..127 } ?: if (model == "AMS 3P") 33 else 32
+fun AmsInfo.slotCount() = when { model == "AMS 3H" -> 9; model == "AMS 3P" -> 7; isSingleSlot() -> 1; else -> 4 }
+fun AmsInfo.isAms2Pro() = !isRack && !isSingleSlot() && !model.contains("Lite", ignoreCase = true) && (
     model.contains("2 Pro", ignoreCase = true) || model.contains("N3F", ignoreCase = true) || model.contains("AMS 2", ignoreCase = true) ||
     ids.containsKey("binary_sensor.drying") || ids.containsKey("sensor.remaining_drying_time") || ids.containsKey("sensor.drying_target_temp") ||
     ids.keys.any { it.contains("drying") }
 )
 fun AmsInfo.supportsDrying() = isAms2Pro() || isHt || isSingleSlot()
-fun AmsInfo.displayName() = if (model == "AMS 3H") model else if (isSingleSlot()) "AMS HT" else "AMS ${letter()}"
+fun AmsInfo.displayName() = if (isRack) model else if (isSingleSlot()) "AMS HT" else "AMS ${letter()}"
 fun AmsInfo.modelBadge(): String? = when {
     isAms2Pro() -> "AMS 2 Pro"
     model.contains("Lite", ignoreCase = true) -> "AMS Lite"
@@ -811,20 +848,20 @@ fun AmsInfo.amsId(): Int = protocolId?.takeIf { !isSingleSlot() || it >= 128 } ?
 fun AmsInfo.trayId(slot: Int): Int {
     require(slot in 0 until slotCount())
     // Encoded source, not the four-slot project-file mapping (32 * 4 would collide with AMS HT).
-    if (model == "AMS 3H") return (32 shl 8) + slot
+    if (isRack) return (rackUnitId shl 8) + slot
     return if (isSingleSlot()) amsId() else amsId() * 4 + slot
 }
 
 /** Returns this AMS's physical slot for an absolute tray ID, or null when it belongs elsewhere. */
 fun AmsInfo.slotForTrayId(id: Int): Int? {
-    if (model == "AMS 3H") return (id - (32 shl 8)).takeIf { it in 0..8 }
+    if (isRack) return (id - (rackUnitId shl 8)).takeIf { it in 0 until slotCount() }
     return if (isSingleSlot()) id.takeIf { it == amsId() }?.let { 0 }
     else id.takeIf { it in amsId() * 4 until (amsId() + 1) * 4 }?.minus(amsId() * 4)
 }
 
-fun isAmsTrayId(id: Int) = id in 0..103 || id in 128..135
+fun isAmsTrayId(id: Int) = id in 0..103 || id in 128..135 || isRackTray(id)
 
-fun AmsInfo.slotLabel(slot: Int) = when { model == "AMS 3H" -> "Tool ${slot + 1}"; isSingleSlot() -> "HT ${letter()}"; else -> "${letter()}${slot + 1}" }
+fun AmsInfo.slotLabel(slot: Int) = when { isRack -> "Tool ${slot + 1}"; isSingleSlot() -> "HT ${letter()}"; else -> "${letter()}${slot + 1}" }
 
 /** The spool currently feeding the toolhead (from AMS or external holder). */
 fun Printer.activeSpool(): Pair<String, Spool>? {
@@ -888,9 +925,9 @@ fun Printer.unmatchedFallbackTray(): Int = when {
 }
 
 /** [index] is the holder ([Spool.slot]), not a position in [Printer.external], which skips holders that do not report. */
-fun Printer.externalBadge(index: Int): String = if (model == "H3C") "Ext ${index + 1}" else if (info.external.size > 1) "Ext ${index + 1}" else "Ext"
+fun Printer.externalBadge(index: Int): String = if (isToolRack(model)) "Ext ${index + 1}" else if (info.external.size > 1) "Ext ${index + 1}" else "Ext"
 fun Printer.externalTitle(index: Int): String =
-    if (model == "H3C") "Tool ${index + 1} external input" else if (info.external.size > 1) "External Spool ${index + 1} (${if (index == 0) "Left / Main" else "Right / Aux"})" else "External Spool"
+    if (isToolRack(model)) "Tool ${index + 1} external input" else if (info.external.size > 1) "External Spool ${index + 1} (${if (index == 0) "Left / Main" else "Right / Aux"})" else "External Spool"
 
 /**
  * Whether an AMS is known to feed the nozzle on [side] ("left" or "right"). Only an explicit left/right (or a track
@@ -953,10 +990,12 @@ fun autoMapping(p: Printer, filaments: List<Map<String, String>>): List<Int>? {
     val trays = p.ams.flatMap { (a, spools) -> spools.mapIndexedNotNull { i, s -> s?.takeIf { it.known }?.let { a.trayId(i) to it } } } +
         p.external.mapNotNull { s -> if (s.known) s.externalTray to s else null }
     if (trays.isEmpty() || filaments.isEmpty()) return null
+    val taken = mutableSetOf<Int>()
     val mapped = filaments.map { f ->
         val want = hexColor(f["color"])
-        val sameType = trays.holding(f["type"])
-        sameType.minByOrNull { colorDistance(it.second.color, want) }?.first ?: -1
+        // On an H3C or P3C two filaments on one slot are two on one hotend.
+        val sameType = trays.holding(f["type"]).let { all -> if (isToolRack(p.model)) all.filter { it.first !in taken } else all }
+        sameType.minByOrNull { colorDistance(it.second.color, want) }?.first?.also(taken::add) ?: -1
     }
     return mapped.takeIf { it.all { slot -> slot >= 0 } }
 }

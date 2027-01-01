@@ -1,0 +1,5 @@
+Choose OrcaSlicer or Bambu Studio on Pandy Slicer (server 1.8.1 or later).
+
+Start prints on the H3C and P3C over a direct connection. Never tried on a real H3C or P3C.
+
+Notifications settings: turn finished, failed and needs attention on or off, and reach Android's switch for the printer status.

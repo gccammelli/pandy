@@ -95,9 +95,9 @@ internal fun spoolsConfirmed(info: JsonObject?, requested: List<SpoolProfile?>):
 }
 
 /** What happens to the [found] filaments when the slicer can slice for the loaded spools; [several]: the plate prints more than one filament. */
-fun replacementText(found: List<MaterialMismatch>, several: Boolean, label: (Int) -> String): String =
+fun replacementText(found: List<MaterialMismatch>, several: Boolean, slicer: String = "Bambu Studio", label: (Int) -> String): String =
     found.distinctBy { it.slicedFor to it.tray }.joinToString(" ") { "${label(it.tray)} holds ${it.loaded}; the model was prepared for ${it.slicedFor}." } +
-        " Pandy slices it with Bambu Studio's ${names(found.map { it.loaded })} settings for this printer: temperatures, cooling and flow. The designer's ${names(found.map { it.slicedFor })} settings are not used." +
+        " Pandy slices it with $slicer's ${names(found.map { it.loaded })} settings for this printer: temperatures, cooling and flow. The designer's ${names(found.map { it.slicedFor })} settings are not used." +
         if (several) " This plate prints several filaments: check that these materials hold together." else ""
 
 /** "PETG", or "PETG and ABS". */
