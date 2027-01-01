@@ -29,11 +29,13 @@ internal const val RACK_SENSOR = "sensor.rack_state"
 
 /**
  * "AMS 3H" or "AMS 3P" when [unit] of a report is a built-in AMS, else null. As Bambu Studio, by the type in the low four
- * bits of its "info" (6 or 7); a report without it goes by the unit numbers 32 and 33.
+ * bits of its "info" (6 or 7); a report without it goes by the unit numbers 32 and 33. An "info" that can't be read
+ * says nothing, and so gives null.
  */
 internal fun rackAmsModel(unit: JsonObject): String? {
-    val info = (unit["info"] as? JsonPrimitive)?.content?.removePrefix("0x")?.removePrefix("0X")?.toLongOrNull(16)
-    return when (info?.let { (it and 15).toInt() } ?: when (unit.text("id")) { "32" -> 6; "33" -> 7; else -> null }) {
+    val type = if ("info" !in unit) when (unit.text("id")) { "32" -> 6; "33" -> 7; else -> null }
+        else (unit.text("info")?.removePrefix("0x")?.removePrefix("0X")?.toLongOrNull(16) ?: return null).let { (it and 15).toInt() }
+    return when (type) {
         6 -> "AMS 3H"
         7 -> "AMS 3P"
         else -> null

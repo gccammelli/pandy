@@ -113,6 +113,13 @@ class RackTest {
             assertEquals("AMS 3P", rackAmsModel(buildJsonObject { put("id", "40"); put("info", info) }), info)
     }
 
+    @Test fun anAmsTypeThatCannotBeReadIsNotGuessedFromTheUnitNumber() {
+        for (unit in listOf("32", "33"))
+            for (info in listOf(JsonPrimitive(""), JsonPrimitive("zz"), JsonPrimitive("0x"), JsonNull, JsonArray(emptyList())))
+                assertNull(rackAmsModel(buildJsonObject { put("id", unit); put("info", info) }), "$unit $info")
+        refused(plan(report(info = "zz")), "isn't one of this printer's")
+    }
+
     @Test fun aPhoneSlicedPlateIsReadByItsNumberInTheSlicedFile() = runBlocking<Unit> {
         // The model's plate 2, sliced into a file of its own where it is plate 1.
         val output = file("H3C")
