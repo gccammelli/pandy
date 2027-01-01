@@ -299,7 +299,8 @@ class StudioTabTest {
         }
         show { StudioTab(printer) }
         fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
-        val screens = listOf(StudioScreen.Home to "What are you printing?", StudioScreen.Plate to "Slice", StudioScreen.Settings() to "Print settings", StudioScreen.About to "About the engine")
+        val screens = listOf(StudioScreen.Home to "What are you printing?", StudioScreen.Plate to "Slice", StudioScreen.Settings() to "Print settings",
+            StudioScreen.Filament(0) to "Filament settings", StudioScreen.About to "About the engine")
         for ((screen, text) in screens) {
             compose.runOnIdle { if (screen != StudioScreen.Home) StudioSession.nav.go(screen) }
             compose.mainClock.advanceTimeBy(1000)

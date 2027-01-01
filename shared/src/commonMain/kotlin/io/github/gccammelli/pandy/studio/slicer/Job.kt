@@ -21,7 +21,8 @@ data class SliceJob(
     val process: String,
     val filaments: List<String>,
     val processOverrides: Map<String, Setting> = emptyMap(),
-    val filamentOverrides: Map<String, Setting> = emptyMap(),
+    /** The user's changes to each filament's preset, in [filaments] order; empty when none is changed. */
+    val filamentOverrides: List<Map<String, Setting>> = emptyList(),
     /** The printer preset's include templates (PresetLibrary.includes): its start and end G-code. */
     val printerIncludes: Map<String, Setting> = emptyMap(),
     /**
@@ -40,6 +41,7 @@ data class SliceJob(
     val filamentMap: List<Int>? = null,
 ) {
     init {
+        require(filamentOverrides.isEmpty() || filamentOverrides.size == filaments.size) { "Invalid filament settings." }
         require(filamentColors == null || filamentColors.size == filaments.size && filamentColors.all(COLOR::matches)) { "Invalid filament colors." }
         require(filamentMap == null || filamentMap.size == filaments.size && filamentMap.all { it in 1..MAX_EXTRUDERS }) { "Invalid filament map." }
         nozzleVolumeTypes?.let { t ->
@@ -64,7 +66,7 @@ data class SliceJob(
                 put("type", "filament"); put("name", name); put("from", "User"); put("inherits", f)
                 put("filament_settings_id", JsonArray(listOf(JsonPrimitive(name))))
                 put("compatible_printers", JsonArray(listOf(JsonPrimitive(printer))))
-            } + filamentOverrides.filterKeys { it !in BLOCKED_OPTIONS }.mapValues { it.value.json }))
+            } + filamentOverrides.getOrNull(i).orEmpty().filterKeys { it !in BLOCKED_OPTIONS }.mapValues { it.value.json }))
         }
         return out
     }
@@ -84,7 +86,7 @@ data class SliceJob(
 
     /** The CLI does not reliably resolve system inheritance for externally loaded presets. */
     fun resolvedFiles(library: PresetLibrary): Map<String, ByteArray> {
-        require((processOverrides.keys + filamentOverrides.keys + printerIncludes.keys).none { it in BLOCKED_OPTIONS }) {
+        require((processOverrides.keys + filamentOverrides.flatMap { it.keys } + printerIncludes.keys).none { it in BLOCKED_OPTIONS }) {
             "Blocked slicer option in job."
         }
         checkNozzles(library)

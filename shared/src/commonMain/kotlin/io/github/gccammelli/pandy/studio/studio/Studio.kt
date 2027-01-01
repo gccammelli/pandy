@@ -20,14 +20,27 @@ import io.github.gccammelli.pandy.studio.layers.LayerLimits
 import io.github.gccammelli.pandy.studio.layers.LayerPlanner
 import io.github.gccammelli.pandy.studio.layers.PlateLayers
 import io.github.gccammelli.pandy.studio.model.Mat4
+import io.github.gccammelli.pandy.studio.slicer.ANY_NOZZLE
+import io.github.gccammelli.pandy.studio.slicer.FilamentChanges
+import io.github.gccammelli.pandy.studio.slicer.FilamentPreset
+import io.github.gccammelli.pandy.studio.slicer.FilamentPresets
+import io.github.gccammelli.pandy.studio.slicer.OptionDef
 import io.github.gccammelli.pandy.studio.slicer.Preset
 import io.github.gccammelli.pandy.studio.slicer.PresetLibrary
 import io.github.gccammelli.pandy.studio.slicer.PrinterModel
 import io.github.gccammelli.pandy.studio.slicer.Safety
+import io.github.gccammelli.pandy.studio.slicer.SettingsPage
 import io.github.gccammelli.pandy.studio.slicer.Setting
 import io.github.gccammelli.pandy.studio.slicer.SliceJob
 import io.github.gccammelli.pandy.studio.slicer.SliceRun
 import io.github.gccammelli.pandy.studio.slicer.SlicedFilament
+import io.github.gccammelli.pandy.studio.slicer.changedValue
+import io.github.gccammelli.pandy.studio.slicer.filamentOption
+import io.github.gccammelli.pandy.studio.slicer.filamentPages
+import io.github.gccammelli.pandy.studio.slicer.nozzleVariants
+import io.github.gccammelli.pandy.studio.slicer.offersFilament
+import io.github.gccammelli.pandy.studio.slicer.perNozzle
+import io.github.gccammelli.pandy.studio.slicer.sameValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +93,13 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     private val fromSpools = mutableStateMapOf<Int, FromSpool>()
     /** The nozzle the user chose for a filament slot on a two-nozzle printer ("left", "right"). */
     private val chosenNozzles = mutableStateMapOf<Int, String>()
+    /** A filament slot's changed settings, and the name of the user's preset they were taken from or saved as. */
+    private data class Tuned(val changes: FilamentChanges, val preset: String? = null)
+    private val tuned = mutableStateMapOf<Int, Tuned>()
+    /** The user's filament presets for this engine, for every printer; null when they can't be read ([saveFilamentPreset]). */
+    private var filamentPresets by mutableStateOf<List<FilamentPreset>?>(emptyList())
+    /** Something the user should know that isn't about the slice: changed settings that no longer apply. */
+    var notice by mutableStateOf<String?>(null)
     /** The user's process changes over the selected process preset, as Bambu Studio marks them modified. */
     val overrides = mutableStateMapOf<String, Setting>()
     var state by mutableStateOf<SliceState>(SliceState.Idle)
@@ -120,7 +140,10 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         library = null; schema = null; engine = null; printer = null; process = null
         scene.bed = Bed() // the previous printer's bed must not stay if the new engine fails to load
         printers = emptyList(); processes = emptyList(); filamentChoices = emptyList()
-        overrides.clear(); filaments.clear(); fromSpools.clear(); chosenNozzles.clear(); syncColors()
+        val changed = tuned.filterValues { it.changes.isNotEmpty() }.keys.sorted().mapNotNull { i -> filamentIn(i)?.let { tuned[i]?.preset ?: shortName(it) } }.distinct()
+        notice = if (changed.isEmpty()) null else "The changed filament settings (${changed.joinToString(", ")}) are not carried over to another slicer. " +
+            "Your saved presets stay with the slicer they were made for."
+        overrides.clear(); filaments.clear(); fromSpools.clear(); chosenNozzles.clear(); tuned.clear(); syncColors()
         scene.allObjects.forEach { it.filament = 0 }
         return load(preferred, preferRequested = true)
     }
@@ -156,6 +179,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             schema = loadedSchema
             library = lib
             printers = loadedPrinters
+            filamentPresets = FilamentPresets.read(platform.loadSetting(FILAMENT_PRESETS))
             plate = BuildPlate.values().firstOrNull { it.slicerName == platform.loadSetting("plate") } ?: BuildPlate.TEXTURED_PEI
             val saved = platform.loadSetting("printer")
             val requested = printers.flatMap { it.nozzles }.firstOrNull { it.name == preferredPrinter }
@@ -196,6 +220,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         process = processes.firstOrNull { it.name == p.string("default_print_profile") } ?: processes.firstOrNull { it.name.startsWith("0.20mm Standard") } ?: processes.firstOrNull()
         filamentChoices = lib.filaments(p.name).sortedWith(compareBy({ !it.name.startsWith("Bambu") }, { it.name }))
         val default = (p["default_filament_profile"] as? Setting.Many)?.values?.firstOrNull() ?: p.string("default_filament_profile")
+        val before = filaments.map { it.first }
         val keep = filaments.map { (f, c) -> (filamentChoices.firstOrNull { it.name.substringBefore(" @") == f.name.substringBefore(" @") } ?: f) to c }
         filaments.clear()
         if (keep.isNotEmpty() && keep.all { (f, _) -> f in filamentChoices }) filaments.addAll(keep)
@@ -209,6 +234,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             fromSpools.clear()
             (filamentChoices.firstOrNull { it.name == default } ?: filamentChoices.firstOrNull())?.let { filaments.add(it to colorOf(it)) }
         }
+        dropForeignSettings(before)
         syncColors(); invalidate()
     }
 
@@ -362,12 +388,232 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
 
     fun choosePlate(p: BuildPlate) { plate = p; platform.saveSetting("plate", p.slicerName); invalidate() }
 
-    fun incompatibleFilaments(plate: BuildPlate): List<Preset> = filaments.map { it.first }.distinctBy { it.name }
-        .filter { it.string(plate.temperatureKey) == "0" }
+    fun incompatibleFilaments(plate: BuildPlate): List<Preset> = filaments.indices.filter { filamentValue(it, plate.temperatureKey)?.first?.toDoubleOrNull() == 0.0 }
+        .map { filaments[it].first }.distinctBy { it.name }
+
+    // ---------- A filament's own settings ----------
+
+    private val engineId: String? get() = engine?.id
+    private fun filamentIn(slot: Int): Preset? = filaments.getOrNull(slot)?.first
+    private fun changesOf(slot: Int): FilamentChanges = tuned[slot]?.changes ?: emptyMap()
+    private fun perNozzle(f: Preset, key: String): Boolean = perNozzle(f, key, engineId)
+    private fun offers(f: Preset, key: String): Boolean = schema?.offersFilament(key, f, printer) == true
+    private fun changed(f: Preset, key: String, change: Map<String, String>): Setting = changedValue(f, key, change, engineId)
+
+    /** Filament [slot]'s value of [key] as the slice will use it: the user's change over the slicer's preset. */
+    fun filamentValue(slot: Int, key: String): Setting? {
+        val f = filamentIn(slot) ?: return null
+        val change = changesOf(slot)[key] ?: return f[key]
+        return changed(f, key, change)
+    }
+
+    /** The nozzle variants ("Direct Drive High Flow") filament [slot] is printed with; empty when its preset doesn't tell them apart. */
+    private fun variantsInUse(slot: Int, f: Preset): Set<String> {
+        val p = printer ?: return emptySet()
+        val own = nozzleVariants(f)
+        if (own.isEmpty()) return emptySet()
+        val kinds = list(p, "extruder_type")
+        val nozzle = filamentMap()?.getOrNull(slot)?.minus(1)
+        val used = nozzleFlow().mapIndexedNotNull { i, type -> if (nozzle == null || nozzle == i) "${kinds.getOrElse(i) { "Direct Drive" }} $type" else null }
+        // A nozzle the preset has nothing for is sliced with its first values.
+        return used.mapTo(LinkedHashSet()) { v -> if (v in own) v else own.first() }
+    }
+
+    /** "High Flow", "Standard and High Flow": the nozzles whose values of [key] filament [slot] shows and changes; null when it has one value for all. */
+    fun filamentNozzles(slot: Int, key: String): String? {
+        val f = filamentIn(slot) ?: return null
+        return if (perNozzle(f, key)) variantsInUse(slot, f).joinToString(" and ") { it.removePrefix("Direct Drive ") } else null
+    }
+
+    private fun inUse(slot: Int, key: String, value: Setting?): List<String> {
+        val f = filamentIn(slot) ?: return emptyList()
+        val v = value ?: schema?.get(key)?.defaultSetting ?: return emptyList()
+        if (v !is Setting.Many || !perNozzle(f, key)) return listOfNotNull(v.first)
+        val variants = nozzleVariants(f); val used = variantsInUse(slot, f)
+        return v.values.filterIndexed { i, _ -> variants[i] in used }.distinct()
+    }
+
+    /** What the slice uses for [key] of filament [slot] on the nozzles in use: one value, two where the nozzles differ, none when nobody says. */
+    fun filamentShown(slot: Int, key: String): List<String> = inUse(slot, key, filamentValue(slot, key))
+
+    /** The same without the user's changes. */
+    fun filamentUnchanged(slot: Int, key: String): List<String> = inUse(slot, key, filamentIn(slot)?.get(key))
+
+    /** Whether filament [slot]'s preset names [key], rather than leaving it to the engine. */
+    fun filamentNamed(slot: Int, key: String): Boolean = filamentIn(slot)?.get(key) != null
+
+    /** The settings of filament [slot] that the user changed for the nozzles in use. */
+    fun changedFilamentSettings(slot: Int): Set<String> {
+        val f = filamentIn(slot) ?: return emptySet()
+        val used = variantsInUse(slot, f) + ANY_NOZZLE
+        return changesOf(slot).filter { (key, change) -> !perNozzle(f, key) || change.keys.any { it in used } }.keys
+    }
+
+    /** The pages of settings for filament [slot]. */
+    fun filamentPages(slot: Int): List<SettingsPage> {
+        val s = schema ?: return emptyList()
+        val f = filamentIn(slot) ?: return emptyList()
+        return s.filamentPages(f, printer, plate.temperatureKey)
+    }
+
+    fun filamentOption(key: String): OptionDef? = schema?.filamentOption(key)
+
+    /** Changes [key] of filament [slot] to [value] for the nozzles in use. A value that is the preset's own is no change. */
+    fun setFilamentSetting(slot: Int, key: String, value: String) {
+        val f = filamentIn(slot) ?: return
+        if (!offers(f, key)) return
+        if (!perNozzle(f, key)) {
+            val same = filamentUnchanged(slot, key).any { sameValue(it, value) }
+            return retune(slot, key, if (same) emptyMap() else mapOf(ANY_NOZZLE to value))
+        }
+        // The other nozzles keep what they have, and so do nozzles that only another version of the preset knows.
+        val unknown = changesOf(slot)[key].orEmpty() - nozzleVariants(f) - ANY_NOZZLE
+        val own = (f[key] as Setting.Many).values; val used = variantsInUse(slot, f)
+        val now = (filamentValue(slot, key) as Setting.Many).values
+        retune(slot, key, unknown + nozzleVariants(f).mapIndexed { i, v -> v to if (v in used) value else now[i] }.filterIndexed { i, (_, new) -> !sameValue(new, own[i]) }.toMap())
+    }
+
+    /** Puts [key] of filament [slot] back to the slicer's preset, for the nozzles in use. */
+    fun resetFilamentSetting(slot: Int, key: String) {
+        val f = filamentIn(slot) ?: return
+        val change = changesOf(slot)[key] ?: return
+        // A value for all nozzles, or for one the preset no longer tells apart, goes as a whole.
+        retune(slot, key, if (!perNozzle(f, key) || ANY_NOZZLE in change) emptyMap() else change - variantsInUse(slot, f))
+    }
+
+    private fun retune(slot: Int, key: String, change: Map<String, String>) {
+        val now = tuned[slot] ?: Tuned(emptyMap())
+        val changes = if (change.isEmpty()) now.changes - key else now.changes + (key to change)
+        if (changes.isEmpty() && now.preset == null) tuned.remove(slot) else tuned[slot] = now.copy(changes = changes)
+        invalidate()
+    }
+
+    /** Filament [slot] as the slicer's preset has it. */
+    fun resetFilament(slot: Int) { if (tuned.remove(slot) != null) invalidate() }
+
+    /** The user's preset filament [slot] uses, or null. */
+    fun filamentPreset(slot: Int): FilamentPreset? {
+        val base = filamentIn(slot)?.name ?: return null
+        val name = tuned[slot]?.preset ?: return null
+        return savedPresets.firstOrNull { it.name == name && it.base == base }
+    }
+
+    /** Whether filament [slot] has changes that no preset of the user's holds. */
+    fun filamentUnsaved(slot: Int): Boolean = changesOf(slot) != filamentPreset(slot)?.changes.orEmpty()
+
+    private val savedPresets: List<FilamentPreset> get() = filamentPresets ?: emptyList()
+
+    /** The user's filament presets for the chosen printer. */
+    fun filamentPresets(): List<FilamentPreset> = savedPresets.filter { p -> filamentChoices.any { it.name == p.base } }
+
+    /** How many of the user's filament presets are for other printers or nozzle sizes. */
+    val otherFilamentPresets: Int get() = savedPresets.size - filamentPresets().size
+
+    /** Why filament [slot]'s settings can't be saved as [name], or null. */
+    fun presetNameProblem(slot: Int, name: String): String? {
+        val base = filamentIn(slot)?.name ?: return "There is no such filament."
+        val n = name.trim()
+        return when {
+            filamentPresets == null -> "Your saved filament presets can't be read, so nothing is saved over them."
+            n.isEmpty() -> "Give the preset a name."
+            n.length > FilamentPresets.MAX_NAME -> "Use at most ${FilamentPresets.MAX_NAME} characters."
+            savedPresets.any { it.base == base && it.name.equals(n, ignoreCase = true) } -> "You already have a preset with this name."
+            else -> null
+        }
+    }
+
+    /** Saves filament [slot]'s settings as a new preset [name], which the slot then uses. False when the name won't do ([presetNameProblem]). */
+    fun saveFilamentPreset(slot: Int, name: String): Boolean {
+        if (presetNameProblem(slot, name) != null) return false
+        val preset = FilamentPreset(name.trim(), filaments[slot].first.name, changesOf(slot))
+        keep(savedPresets + preset)
+        tuned[slot] = Tuned(preset.changes, preset.name)
+        return true
+    }
+
+    /** Saves filament [slot]'s settings in the preset it uses. Other filaments that use it as it was follow. */
+    fun updateFilamentPreset(slot: Int) {
+        val old = filamentPreset(slot) ?: return
+        val new = old.copy(changes = changesOf(slot))
+        if (new == old) return
+        val others = tuned.keys.filter { filamentPreset(it) == old && !filamentUnsaved(it) }
+        keep(savedPresets - old + new)
+        others.forEach { tuned[it] = Tuned(new.changes, new.name) }
+        if (others.isNotEmpty()) invalidate()
+    }
+
+    /** Deletes the preset filament [slot] uses. Filaments that use it keep its settings, as changes nobody saved. */
+    fun deleteFilamentPreset(slot: Int) {
+        val old = filamentPreset(slot) ?: return
+        val users = tuned.keys.filter { filamentPreset(it) == old }
+        keep(savedPresets - old)
+        users.forEach { i ->
+            val changes = changesOf(i)
+            if (changes.isEmpty()) tuned.remove(i) else tuned[i] = Tuned(changes)
+        }
+    }
+
+    private fun keep(presets: List<FilamentPreset>) {
+        val sorted = presets.sortedBy { it.name.lowercase() }
+        filamentPresets = sorted
+        platform.saveSetting(FILAMENT_PRESETS, FilamentPresets.write(sorted))
+    }
+
+    /** Prints filament [slot] with the user's preset [p]. A slot that has its base already keeps its spool. */
+    fun chooseFilamentPreset(slot: Int, p: FilamentPreset, color: String? = null) {
+        val base = filamentChoices.firstOrNull { it.name == p.base } ?: return
+        val at = slot.coerceAtMost(filaments.size)
+        if (filamentIn(at)?.name != base.name) setFilament(at, base, color ?: colorOf(base))
+        else if (tuned[at]?.preset == p.name) return // it is in use: picking it again must not undo what was changed since
+        tuned[at] = Tuned(p.changes, p.name)
+        invalidate()
+    }
+
+    /**
+     * After a change of printer or nozzle size, [before] being the filaments until then: changes made to a preset only fit
+     * that one, so a slot that got another preset loses them, and the user is told. A preset the user saved under the same
+     * name for the new one takes over.
+     */
+    private fun dropForeignSettings(before: List<Preset>) {
+        val lost = ArrayList<String>()
+        val replaced = ArrayList<String>()
+        before.forEachIndexed { slot, was ->
+            val now = filamentIn(slot)?.name
+            val old = tuned[slot]
+            if (old == null || now == was.name) return@forEachIndexed
+            tuned.remove(slot)
+            val same = savedPresets.firstOrNull { it.name == old.preset && it.base == now }
+            if (same != null) {
+                tuned[slot] = Tuned(same.changes, same.name)
+                // Changes made since the preset was saved go with the old one, and the one taking over doesn't have them.
+                if (savedPresets.any { it.name == old.preset && it.base == was.name && it.changes != old.changes }) replaced += same.name
+            } else if (old.changes.isNotEmpty()) lost += old.preset ?: shortName(was)
+        }
+        val said = listOfNotNull(
+            lost.takeIf { it.isNotEmpty() }?.let { "The changed filament settings (${it.distinct().joinToString(", ")}) were for the other printer or nozzle. This one uses the slicer's own." },
+            replaced.takeIf { it.isNotEmpty() }?.let { "Unsaved filament changes were for the other printer or nozzle. Your saved ${it.distinct().joinToString(", ")} for this one is used." })
+        if (said.isNotEmpty()) notice = said.joinToString(" ")
+    }
+
+    /**
+     * What is unusual about [value] for [key] of filament [slot], or null: a nozzle temperature outside the range the
+     * slicer's preset gives for the material. Bambu Studio warns about it too, and slices it.
+     */
+    fun filamentCaution(slot: Int, key: String, value: String): String? {
+        if (key != "nozzle_temperature" && key != "nozzle_temperature_initial_layer") return null
+        val f = filamentIn(slot) ?: return null
+        val t = value.trim().toDoubleOrNull() ?: return null
+        val (low, high) = listOf("low", "high").mapNotNull { f.string("nozzle_temperature_range_$it")?.toDoubleOrNull() }.takeIf { it.size == 2 } ?: return null
+        if (high <= low || t in low..high) return null
+        return "${shortName(f)} is made for ${low.toInt()} to ${high.toInt()} °C. " + if (t < low) "Colder, it may not melt and can clog the nozzle." else "Hotter, it can burn and clog the nozzle."
+    }
 
     /** [from]: the loaded spool it was picked from, which the print sheet then offers first. */
     fun setFilament(slot: Int, preset: Preset, color: String = colorOf(preset), from: SpoolSource? = null) {
         val at = slot.coerceAtMost(filaments.size)
+        // The same filament keeps the changes made to it, so picking it again loses nothing. Picking it from the list
+        // while one of the user's presets is in use goes back to the slicer's own.
+        if (filamentIn(at)?.name != preset.name || from == null && tuned[at]?.preset != null) tuned.remove(at)
         if (at < filaments.size) filaments[at] = preset to color else filaments.add(preset to color)
         if (from != null) fromSpools[at] = FromSpool(from, shortName(preset), color) else fromSpools.remove(at)
         chosenNozzles.remove(at).takeIf { from == null }?.let { chosenNozzles[at] = it } // a spool brings its own nozzle
@@ -426,7 +672,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
     fun removeFilament(slot: Int) {
         if (filaments.size <= 1) return
         filaments.removeAt(slot)
-        closeGap(fromSpools, slot); closeGap(chosenNozzles, slot)
+        closeGap(fromSpools, slot); closeGap(chosenNozzles, slot); closeGap(tuned, slot)
         // Settings that name a filament by its number follow it too; one that named this filament is back to its default.
         for (key in FILAMENT_NUMBERS) {
             val number = overrides[key]?.first?.toIntOrNull() ?: continue
@@ -583,8 +829,14 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             // One filament needs neither, and a plugin that doesn't know them still slices it.
             filamentColors = if (filaments.size > 1) filaments.map { (_, color) -> color.take(7).takeIf(HEX::matches) ?: "#808080" } else null,
             filamentMap = filamentMap(),
+            filamentOverrides = filamentOverrides(),
             printerIncludes = library?.includes(p.name).orEmpty())
     }
+
+    /** Each filament's changes as the slicer takes them; empty when nothing is changed. */
+    private fun filamentOverrides(): List<Map<String, Setting>> = filaments.mapIndexed { i, (f, _) ->
+        changesOf(i).filterKeys { offers(f, it) }.mapValues { (key, change) -> changed(f, key, change) }
+    }.takeIf { all -> all.any { it.isNotEmpty() } }.orEmpty()
 
     /** A setting as the slice will see it: the process's (with the user's changes), else the printer's. */
     private fun option(key: String): String? = value(key)?.first ?: printer?.string(key)
@@ -658,7 +910,7 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
             val organic = option("support_style") == "tree_organic" || engine?.id == "orca" && (option("support_style") ?: "default") == "default"
             if ((option("enable_support") == "1" || (option("raft_layers")?.toIntOrNull() ?: 0) > 0) && option("support_type")?.startsWith("tree") == true && organic)
                 errors += "Variable layer heights don't work with organic tree supports: choose another support style, or uniform layers."
-            if (engine?.id == "orca" && filaments.any { (f, _) -> f.string("filament_shrinkage_compensation_z")?.removeSuffix("%")?.toDoubleOrNull()?.let { it != 100.0 } == true })
+            if (engineId == "orca" && filaments.indices.any { !sameValue(filamentValue(it, "filament_shrinkage_compensation_z")?.first?.removeSuffix("%") ?: "100", "100") })
                 errors += "Variable layer heights don't work with a filament's Z shrinkage compensation: set it to 100% or use uniform layers."
             if (plan.shared && option("independent_support_layer_height") == "1" && option("enable_support") == "1")
                 errors += "The prime tower needs supports on the objects' layers: turn off independent support layer height."
@@ -790,6 +1042,8 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
                 val message = refusal[0]?.let(::withLabel) ?: e.message ?: e.toString()
                 val oldPlugin = "Unsupported editor job field" in message
                 state = if (oldPlugin && job.filamentColors != null) SliceState.Failed(OLD_PLUGIN_FILAMENTS, pluginUpdate = true)
+                    // A plugin that takes several filaments, but not settings for each.
+                    else if (job.filamentOverrides.distinct().size > 1 && "Invalid settings" in message) SliceState.Failed(OLD_PLUGIN_FILAMENT_SETTINGS, pluginUpdate = true)
                     else if (oldPlugin && requested != null) SliceState.Failed(oldPluginNozzles(requested), pluginUpdate = true)
                     else SliceState.Failed(message)
                 return@launch
@@ -848,6 +1102,13 @@ class Studio(private var platform: Platform, private val scope: CoroutineScope) 
         /** What a plugin that predates several filaments means when it refuses such a job. */
         const val OLD_PLUGIN_FILAMENTS = "This version of the Pandy slicer plugin only slices plates with one filament. " +
             "Update the Pandy slicer plugin and slice again, or remove the other filaments."
+
+        /** What a plugin that takes no settings for each filament means when it refuses such a job. */
+        const val OLD_PLUGIN_FILAMENT_SETTINGS = "This version of the Pandy slicer plugin can't change the settings of single filaments on a plate with several. " +
+            "Update the Pandy slicer plugin and slice again."
+
+        /** Where the user's filament presets are kept, for each engine. */
+        private const val FILAMENT_PRESETS = "filament_presets"
 
         private val HEX = Regex("#[0-9A-Fa-f]{6}")
 
