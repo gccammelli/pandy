@@ -1849,6 +1849,82 @@ class ScreenTest {
         }
     }
 
+    @Test fun aReprintNeverAcceptsAHotendWarningThatAppearedAfterSendWasTapped() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val keys = listOf("demo", "mode", "lan_printers", "lan_serial", "lan_ip", "lan_model", "lan_name")
+        val before = keys.associateWith { store.settings.getString(it) }
+        val backendField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val previousBackend = backendField.get(Repo)
+        val serial = "32XTEST00000000"
+        fun report(hotend: String) = buildJsonObject {
+            putJsonObject("print") {
+                put("command", "push_status"); put("msg", 0); put("gcode_state", "IDLE")
+                putJsonObject("device") {
+                    putJsonObject("holder") { put("info2", 16355); put("stat", 0) }
+                    putJsonObject("nozzle") {
+                        put("state", 0); put("hc", 511); put("exist", 511 shl 16)
+                        putJsonArray("info") { repeat(9) { k -> addJsonObject { put("addr_id", k); put("id", 16 + k); put("diameter", 0.4); put("type", hotend); put("stat", 0); put("snow", 65535) } } }
+                    }
+                }
+                putJsonObject("ams") { putJsonArray("ams") { addJsonObject {
+                    put("id", "32"); put("info", "240002006")
+                    putJsonArray("tray") { repeat(9) { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA-CF"); put("tray_color", "303030FF") } } }
+                } } }
+            }
+        }.toString()
+        var now = report("HS01") // hardened: nothing to say about carbon fibre
+        val published = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        var tell: (String) -> Unit = {}
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { tell = onMessage; onConnected(); onMessage(now); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) { published += payload }
+            override fun close() {}
+        }
+        // The plate's G-code comes first and is long, so that only the collision check reads the file's start.
+        val bytes = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(
+            "Metadata/plate_1.gcode" to ("G28\nG29\n" + ";padding\n".repeat(20_000)).encodeToByteArray(),
+            "Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA-CF"],"required_nozzle_HRC":["40"]}""".encodeToByteArray(),
+            "Metadata/slice_info.config" to """<config><plate><metadata key="index" value="1"/><filament id="1" type="PLA-CF" color="#303030" group_id="0" nozzle_diameter="0.40" volume_type="Standard"/></plate></config>""".encodeToByteArray()), deflate = false)
+        val checked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) = if (dir == "/cache") listOf(FileEntry("a.gcode.3mf", bytes.size.toLong(), "", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int): ByteArray {
+                if (offset < 20) checked.await()
+                return bytes.copyOfRange(offset.toInt(), minOf(bytes.size, offset.toInt() + length))
+            }
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = error("nothing is written")
+        }
+        try {
+            Repo.setSetting("demo", "false"); Repo.setSetting("mode", "lan"); Repo.setSetting("lan_printers", "[]"); Repo.setSetting("lan_serial", null)
+            Repo.saveLan(LanConfig("127.0.0.1", serial, "code", "H3C", "Rack"))
+            backendField.set(Repo, null)
+            Repo.switchDirectPrinter(serial) { DirectPrinter(it, false, { link }, { storage }) }
+            compose.waitUntil(10_000) { Repo.state.value.let { it.live && it.printer()?.model == "H3C" } }
+            val file = CachedFile("a.gcode.3mf", "$serial/prints/cache/a.gcode.3mf", bytes.size.toLong(), "", null)
+            val shown = androidx.compose.runtime.mutableStateOf(Repo.state.value.printer()!!)
+            show("Print") { ReprintSheet(shown.value, file, {}) }
+            compose.waitUntil(10_000) { compose.waitForIdle(); runCatching { compose.onNodeWithText("Send").assertIsEnabled() }.isSuccess }
+            compose.onNodeWithText("Send").performClick()
+            now = report("HS00"); tell(now) // stainless: carbon fibre wears it
+            compose.waitUntil(10_000) { Repo.state.value.printer()?.get(RACK_SENSOR)?.attrs.toString().contains("HS00") }
+            compose.runOnIdle { shown.value = Repo.state.value.printer()!! }
+            compose.waitForIdle()
+            checked.complete(Unit)
+            compose.waitUntil(10_000) { compose.waitForIdle(); messages.any { "new warning" in it } }
+            assertTrue(published.none { "project_file" in it })
+            // Read and tapped again, it goes.
+            compose.onNodeWithText("Send").performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); published.any { "project_file" in it } }
+        } finally {
+            checked.complete(Unit)
+            Repo.stop()
+            (backendField.get(Repo) as? DirectPrinter)?.stop()
+            backendField.set(Repo, previousBackend)
+            before.forEach { (key, value) -> store.settings.putString(key, value) }
+            store.secrets.set("lan_code_$serial", null)
+        }
+    }
+
     /** The printer's own storage; [onWrite] gets every uploaded file. */
     private fun printerStorageFor(onWrite: (String, ByteArray) -> Unit): (LanConfig) -> PrinterStorage = { c ->
         assertEquals("127.0.0.1",c.ip)

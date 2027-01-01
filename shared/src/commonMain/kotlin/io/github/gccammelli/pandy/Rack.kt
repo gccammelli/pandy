@@ -87,10 +87,10 @@ fun rackJob(projectSettings: String, sliceInfo: String, plate: Int): RackJob? {
     fun list(key: String) = (settings[key] as? JsonArray)?.map { (it as? JsonPrimitive)?.content.orEmpty() }
     val count = list("filament_type")?.size ?: return null
     val hardness = list("required_nozzle_HRC") ?: return null
-    val block = Regex("""<plate>(.*?)</plate>""", RegexOption.DOT_MATCHES_ALL).findAll(sliceInfo).map { it.groupValues[1] }
-        .singleOrNull { Regex("""key="index"\s+value="$plate"""").containsMatchIn(it) } ?: return null
-    val filaments = Regex("""<filament\s([^>]*?)/?>""").findAll(block).toList().map { m ->
-        val a = Regex("""(\w+)="([^"]*)"""").findAll(m.groupValues[1]).associate { it.groupValues[1] to it.groupValues[2] }
+    // The file comes from the printer's storage: every scan here goes once through it, however it is broken.
+    val block = plateBlocks(sliceInfo).singleOrNull { Regex("""key="index"\s+value="$plate"""").containsMatchIn(it) } ?: return null
+    val filaments = Regex("""<filament\s([^<>]*)>""").findAll(block).toList().map { m ->
+        val a = Regex("""\b(\w+)="([^"]*)"""").findAll(m.groupValues[1]).associate { it.groupValues[1] to it.groupValues[2] }
         val id = a["id"]?.toIntOrNull()?.takeIf { it in 1..count } ?: return null
         RackFilament(id, a["type"]?.takeIf { it.isNotBlank() } ?: return null, a["nozzle_diameter"]?.toDoubleOrNull() ?: return null,
             a["volume_type"]?.takeIf { it.isNotBlank() } ?: return null, hardness.getOrNull(id - 1)?.toIntOrNull()?.takeIf { it >= 0 } ?: return null,
@@ -99,6 +99,19 @@ fun rackJob(projectSettings: String, sliceInfo: String, plate: Int): RackJob? {
     }
     if (filaments.isEmpty() || filaments.map { it.id }.distinct().size != filaments.size) return null
     return RackJob(model, count, filaments)
+}
+
+/** What stands between each "<plate>" of [xml] and the next "</plate>". */
+private fun plateBlocks(xml: String): List<String> {
+    val found = mutableListOf<String>()
+    var from = 0
+    while (true) {
+        val open = xml.indexOf("<plate>", from)
+        val close = if (open < 0) -1 else xml.indexOf("</plate>", open)
+        if (close < 0) return found
+        found += xml.substring(open + "<plate>".length, close)
+        from = close + "</plate>".length
+    }
 }
 
 /** [rackJob] of a whole sliced file of [size] bytes, of which [fetch] reads a part. */

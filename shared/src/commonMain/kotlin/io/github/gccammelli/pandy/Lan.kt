@@ -1086,6 +1086,8 @@ class DirectPrinter(
         /** Counts its reports that say what the printer is doing; many only bring a temperature. */
         val told = MutableStateFlow(0L)
         val ready get() = setUp && heard
+        /** What this connection alone has reported: a hotend rack print is checked against nothing older. */
+        @kotlin.concurrent.Volatile var fresh = JsonObject(emptyMap())
         /** True once it is [ready], false when it ended without, or why it failed: always answered, for whoever waits for it. */
         val answer = CompletableDeferred<Boolean>()
     }
@@ -1128,6 +1130,7 @@ class DirectPrinter(
                     val msg = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return@run
                     if (msg.o("print") == null && msg.o("info") == null) return@run
                     report = mergeReport(report, msg, isToolRack(config.model))
+                    if (isToolRack(config.model)) attempt.fresh = mergeReport(attempt.fresh, msg, true)
                     lastReport = Clock.System.now().toEpochMilliseconds()
                     // Counted before it makes the connection ready: whoever asks from then on must not take this report for a new one.
                     if (msg.o("print")?.jobState() != null) attempt.told.update { it + 1 }
@@ -1255,8 +1258,10 @@ class DirectPrinter(
     private fun rackCommand(d: JsonObject): RackPlan.Ready {
         val job = d.o("rack")?.let(RackJob::fromJson) ?: throw PrintRefused(RACK_FILE_BLOCK)
         val trays = d.s("rack_trays").orEmpty().split(',').map { it.trim().toIntOrNull() ?: -1 }
-        val print = report.o("print")?.takeIf { ready } ?: throw PrintRefused("Pandy doesn't know yet what the printer is doing. Try again in a moment.")
-        return when (val plan = rackPlan(rackReport(print, print.o("device") ?: report.o("device")), config.model, job, trays)) {
+        // Not the merged [report]: after a reconnect that still holds what the rack was before.
+        val told = current.value?.takeIf { it.ready }?.fresh
+        val print = told?.o("print") ?: throw PrintRefused("Pandy doesn't know yet what the printer is doing. Try again in a moment.")
+        return when (val plan = rackPlan(rackReport(print, print.o("device") ?: told.o("device")), config.model, job, trays)) {
             is RackPlan.Refused -> throw PrintRefused(plan.reason)
             is RackPlan.Ready -> {
                 val accepted = d.a("rack_accepted").orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }

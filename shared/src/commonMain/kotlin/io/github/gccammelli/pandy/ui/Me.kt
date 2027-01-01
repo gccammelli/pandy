@@ -256,6 +256,8 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     var slow by remember { mutableStateOf(false) }
     var asked by remember(p.serial, f.path, info) { mutableStateOf<PrintFileCheck?>(null) } // what "Print this file anyway?" is about
     var declined by remember(p.serial, f.path, info) { mutableStateOf(false) } // that question was answered with Cancel
+    // The hotend warnings on the sheet when Send was tapped: one that appears while the file is checked was never read.
+    var seen by remember(p.serial, f.path, info) { mutableStateOf(emptyList<String>()) }
     /** [accepted]: the reasons the person has just said yes to, remembered once the print has really been sent. */
     fun send(accepted: List<String>? = null) {
         if (!busy && p.printing) err("The printer is busy")
@@ -263,6 +265,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         // Taken now: what the sheet shows is what was agreed to.
         val rack = (rackNow as? RackPlan.Ready)?.let { plan -> rackFile.second?.let { it to RackStart(it.job, plan.warnings) } }
         val trays = if (rack != null) rackMapping else mapping
+        if (rack != null && !seen.containsAll(rack.second.accepted)) { err("The printer has a new warning about this print. Read it and tap Send again."); return }
         busy = true
         Repo.act({ err(it); busy = false }) {
             // For the hotend rack, print the very copy that was read.
@@ -315,7 +318,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
         dismissButton = { TextButton(onClick = { waiting = false }) { T("Cancel", color = C.Sub) } },
     )
     Sheet(sheet, close, "Print", centeredTitle = true, confirm = if (busy) "Sending…" else if (waiting) "Checking…" else "Send", confirmEnabled = canSend && !waiting, onConfirm = {
-        if (canSend && !waiting) decide()
+        if (canSend && !waiting) { seen = (rackNow as? RackPlan.Ready)?.warnings.orEmpty(); decide() }
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)).background(C.Fill)) { HaImage(f.thumbUrl, Modifier.fillMaxSize().padding(4.dp)) }

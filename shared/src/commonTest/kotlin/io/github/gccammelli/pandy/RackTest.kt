@@ -409,6 +409,41 @@ class RackTest {
         assertEquals(1, handed.size)
     }
 
+    @Test fun aReconnectedPrinterIsNotPrintedOnByWhatItSaidBefore() = runBlocking<Unit> {
+        var connections = 0
+        var drop = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val sent = mutableListOf<String>()
+        val first = message(report())
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) {
+                onConnected()
+                // The first connection says everything; the next only that it is there.
+                if (connections++ == 0) { onMessage(first); drop.await(); error("dropped") }
+                onMessage("""{"print":{"command":"push_status","msg":1,"gcode_state":"FINISH"}}""")
+                awaitCancellation()
+            }
+            override fun publish(payload: String) { sent += payload }
+            override fun close() {}
+        }
+        val direct = DirectPrinter(LanConfig("192.0.2.5", "32XTEST00000000", "", "H3C"), true, { link })
+        try {
+            val p = direct.printer("H3C")
+            drop.complete(Unit)
+            withTimeout(10_000) { while (connections < 2 || !direct.ready) delay(20) }
+            val refusal = assertFailsWith<PrintRefused> { direct.startPrint(p, "cache/a.3mf", 1, listOf(slot(1), -1, slot(2)), false, true, false, rack = RackStart(job)) }
+            assertTrue("state yet" in refusal.message.orEmpty(), refusal.message)
+            assertTrue(sent.none { "project_file" in it })
+        } finally { direct.stop() }
+    }
+
+    @Test fun aBrokenFileIsReadInOnePass() {
+        val started = kotlin.time.TimeSource.Monotonic.markNow()
+        for (broken in listOf("<plate>".repeat(200_000), "<plate>" + """<metadata key="index" value="1"/>""" + "<filament ".repeat(200_000) + "</plate>",
+            """<plate><metadata key="index" value="1"/><filament """ + "a".repeat(1_000_000) + "></plate>"))
+            assertNull(rackJob(settings(), broken, 1))
+        assertTrue(started.elapsedNow().inWholeSeconds < 20, "${started.elapsedNow()}")
+    }
+
     @Test fun otherPrintersAreSentAsBefore() = runBlocking<Unit> {
         val link = Link("""{"print":{"command":"push_status","msg":0,"gcode_state":"FINISH"}}""")
         val direct = DirectPrinter(LanConfig("192.0.2.1", "TEST123", "", "X1C"), true, { link })
