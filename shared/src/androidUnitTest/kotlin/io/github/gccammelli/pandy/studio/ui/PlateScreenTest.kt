@@ -284,6 +284,7 @@ class PlateScreenTest {
         text("Rotate").performClick(); text("0°").assertExists()
         fun slide(to: Float) = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performSemanticsAction(SemanticsActions.SetProgress) { it(to) }
         slide(33.4f); text("33°").assertExists(); compose.runOnIdle { assertEquals(33f, o.rotZ) }
+        slide(-0.4f); text("0°").assertExists(); text("-0°").assertDoesNotExist()
         slide(-20f); compose.runOnIdle { assertEquals(-20f, o.rotZ) }
         text("+45° Z").performClick(); compose.runOnIdle { assertEquals(25f, o.rotZ) }
         evidence("rotate")

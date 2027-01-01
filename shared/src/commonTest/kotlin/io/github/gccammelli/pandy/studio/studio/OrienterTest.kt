@@ -97,6 +97,8 @@ class OrienterTest {
         s.orienter.cancel(); assertNull(s.scene.offeredSides)
         s.orienter.offerSides(o.id); s.done(); s.slice(); assertNull(s.scene.offeredSides, "slicing ends it")
         while (s.state is SliceState.Running) yield()
+        // Gone from the plate while it still counts as selected.
+        s.scene.selected = o.id; s.orienter.offerSides(o.id); s.done(); s.scene.objects.remove(o); assertNull(s.scene.offeredSides); s.scene.objects.add(o)
         s.orienter.offerSides(o.id); s.done(); s.scene.remove(o.id); assertNull(s.scene.offeredSides)
         // Deselected before they were ready.
         s.scene.selected = other.id; s.orienter.offerSides(other.id); s.scene.selected = null; s.done(); s.scene.selected = other.id; assertNull(s.scene.offeredSides)
@@ -153,6 +155,13 @@ class OrienterTest {
         s.selectPlate(0); s.orienter.auto(a.id); s.selectPlate(1); s.done(); assertEquals(180f, kotlin.math.abs(a.rotX))
     }
 
+    @Test fun removingThePlateStopsAutoOrientingItAndLeavesTheNextOneAlone() = studio { s ->
+        val a = s.put("A", mushroom); s.addPlate(); val other = s.put("Other", Shapes.box(20f, 20f, 5f)); s.put("More", Shapes.box(20f, 20f, 5f))
+        other.x = 30f; other.y = 40f; s.selectPlate(0)
+        s.orienter.auto(); s.removePlate(0); s.done()
+        assertEquals(30f to 40f, other.x to other.y); assertEquals(0f, a.rotX); assertEquals("Auto orient stopped, because you went to another plate.", s.notice)
+    }
+
     @Test fun autoOrientingThePlateArrangesItEvenWhenNothingTurns() = studio { s ->
         val a = s.put("A", Shapes.box(20f, 20f, 5f)); val b = s.put("B", Shapes.box(20f, 20f, 5f))
         a.x = 100f; a.y = 100f; b.x = 100f; b.y = 100f
@@ -166,6 +175,9 @@ class OrienterTest {
         val range = listOf(HeightRange(0.0, 2.0, 0.1))
         o.rotX = 90f; s.setLayers(o.id, o.layers.copy(ranges = range)); s.shareLayers(o.id); s.setLayers(o.id, o.layers.copy(ranges = emptyList()))
         o.rotX = 0f; assertEquals(fromFile, o.layers)
+        // A profile given while tipped is the one that counts.
+        val newer = LayerHeights(imported = listOf(0.0, 0.1, 10.0, 0.2))
+        o.rotX = 90f; o.layers = newer; o.rotX = 0f; assertEquals(newer, o.layers); o.layers = fromFile
         o.rotX = 90f; s.resetLayers(o.id); o.rotX = 0f; assertEquals(LayerHeights.UNIFORM, o.layers)
         s.resetLayers(99)
         // Adaptive chosen while tipped is what counts once it stands again.

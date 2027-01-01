@@ -330,4 +330,14 @@ class ViewportTest {
         visible.value = false; compose.waitForIdle()
         assertNull(find(compose.activity.window.decorView))
     }
+
+    @Test fun aTapOnALockedPlateLaysNothingDown() {
+        val o = plateObject(); scene.add(o); scene.selected = o.id
+        var chosen = 0
+        val side = io.github.gccammelli.pandy.studio.model.FlatSide(io.github.gccammelli.pandy.studio.model.D3(0.0, 0.0, 1.0), 1.0, emptyList())
+        scene.offerSides(OfferedSides(o, listOf(side).filter { it.corners.isNotEmpty() }) { chosen++ })
+        val v = show(); compose.runOnIdle { locked.value = true }; compose.waitForIdle()
+        compose.runOnIdle { v.dispatchTouchEvent(ev(MotionEvent.ACTION_DOWN, 10f to 10f)); v.dispatchTouchEvent(ev(MotionEvent.ACTION_UP, 10f to 10f)) }
+        assertEquals(0, chosen)
+    }
 }

@@ -364,7 +364,7 @@ private fun TurnPanel(studio: Studio, o: PlateObject, onDone: () -> Unit) {
     var typing by remember { mutableStateOf(false) }
     fun turnTo(degrees: Float) {
         if (studio.state is SliceState.Running) return // a finger already on the slider when the plate locked, or an arrow key
-        angle = if (degrees > 180f) degrees - 360f else if (degrees < -180f) degrees + 360f else degrees
+        angle = (if (degrees > 180f) degrees - 360f else if (degrees < -180f) degrees + 360f else degrees) + 0f // never "-0"
         studio.orienter.turn(o.id, axis, angle, from)
     }
     Gap(10.dp)

@@ -61,7 +61,7 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
     /** Turns object [id], or every object of the plate being edited, the way it prints best; several are then arranged, as they may no longer fit where they stood. */
     fun auto(id: Long? = null) {
         val targets = scene.objects.filter { id == null || it.id == id }.ifEmpty { return }
-        val plate = scene.current
+        val plate = scene.plates[scene.current]
         // What each object is like now: one that is turned or resized while this works keeps what was done to it.
         fun shape(o: PlateObject) = listOf(o.rotX, o.rotY, o.rotZ, o.scale)
         val before = targets.map(::shape)
@@ -77,7 +77,8 @@ class Orienter(private val studio: Studio, private val scope: CoroutineScope) {
                 }.firstOrNull()
             }
             if (studio.state is SliceState.Running) return@run
-            if (id == null && scene.current != plate) { say("Auto orient stopped, because you went to another plate."); return@run }
+            // The plate itself, not its number: once it is removed, the next one takes that.
+            if (id == null && scene.plates.getOrNull(scene.current) !== plate) { say("Auto orient stopped, because you went to another plate."); return@run }
             val untouched = targets.indices.filter { targets[it] in scene.allObjects && shape(targets[it]) == before[it] }
             val turned = untouched.mapNotNull { i -> ways[i]?.let { targets[i] to it } }
             turned.forEach { (o, down) -> o.face(down) }
