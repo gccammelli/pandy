@@ -49,6 +49,11 @@ import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.studio.studio.ViewMode
 import io.github.gccammelli.pandy.ui.AppTheme
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -57,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -508,6 +514,27 @@ class PlateScreenTest {
         assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
         text("Cancel").performClick()
         compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun findingTheBestWayUpCanBeCancelledOnASmallPhoneHeldSideways() {
+        // Work that never gets its turn again once held, so the card stays up.
+        var held = false
+        val main = Dispatchers.Main
+        val scope = CoroutineScope(SupervisorJob() + object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { if (!held) main.dispatch(context, block) }
+        })
+        val busy = loadedStudio(host, scope = scope)
+        busy.addSample("Mochi", Shapes.box(20f, 20f, 20f))
+        show(busy)
+        held = true
+        compose.runOnIdle { busy.orienter.auto() }
+        compose.waitForMain { count("Finding the best way up") > 0 } // it shows after a moment, not for quick work
+        text("Finding the best way up").assertIsDisplayed()
+        val cancel = text("Cancel").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
+        text("Cancel").performClick()
+        compose.runOnIdle { assertNull(busy.orienter.busy) }
+        scope.cancel()
     }
 
     @Test fun aNoticeFromOpeningFilesCanBeDismissed() {

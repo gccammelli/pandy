@@ -15,8 +15,7 @@ import kotlin.test.fail
 internal fun mainScope() = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 /** A Studio whose profiles have finished loading, on [printer] if one is given. Call it on the test's main thread. */
-internal fun loadedStudio(host: Platform, printer: String? = null): Studio {
-    val scope = mainScope()
+internal fun loadedStudio(host: Platform, printer: String? = null, scope: CoroutineScope = mainScope()): Studio {
     try {
         val studio = Studio(host, scope)
         val loading = studio.load(printer, preferRequested = printer != null)
