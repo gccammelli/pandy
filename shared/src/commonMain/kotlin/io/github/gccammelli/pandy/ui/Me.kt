@@ -1,5 +1,7 @@
 package io.github.gccammelli.pandy.ui
 
+import androidx.compose.ui.platform.LocalWindowInfo
+import io.github.gccammelli.pandy.PrintEventType
 import io.github.gccammelli.pandy.isRack
 import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.slotLabel
@@ -469,6 +471,37 @@ fun FilesScreen(p: Printer) {
 // ---------- Settings ----------
 
 @Composable
+private fun NotificationSettings() {
+    val pl = LocalPlatform.current
+    var notify by remember { mutableStateOf(Repo.notify) }
+    Gap(16.dp)
+    T("Notifications", 13.sp, C.Sub, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
+    Group {
+        ToggleRow("Print notifications", notify) {
+            notify = it
+            Repo.setNotify(it)
+            if (it) pl.requestNotifications()
+            pl.watchInBackground(it)
+        }
+        if (notify) {
+            listOf(PrintEventType.FINISH to "Print finished", PrintEventType.FAILED to "Print failed", PrintEventType.ATTENTION to "Needs attention").forEach { (type, label) ->
+                var on by remember { mutableStateOf(Repo.alertOn(type)) }
+                ToggleRow(label, on) { on = it; Repo.setAlertOn(type, it) }
+            }
+            // Read again when Pandy gets the focus back, as after a visit to the system's settings.
+            val focused = LocalWindowInfo.current.isWindowFocused
+            val shown = remember(focused) { pl.printerStatusShown() }
+            NavRow("Printer status", value = if (shown) "On" else "Off") { pl.openPrinterStatusSettings() }
+        }
+    }
+    T(
+        if (notify) "Pandy stays connected in the background to send these. The ongoing printer status can be turned off in Android's settings; alerts keep working."
+        else "Tells you when a print finishes, fails or needs attention.",
+        12.sp, C.Sub, lh = 17.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+    )
+}
+
+@Composable
 fun SettingsScreen() {
     val pl = LocalPlatform.current
     var timelapseDefault by remember { mutableStateOf(Repo.timelapseDefault) }
@@ -496,17 +529,8 @@ fun SettingsScreen() {
                     Repo.filamentPricePerKg?.let { "$it ${Repo.filamentCurrency}/kg" } ?: "Not set"
                 }
                 NavRow("Default filament cost", value = costLabel) { showCostSheet = true }
-                if (pl.canNotify && !Repo.demo) {
-                    var notify by remember { mutableStateOf(Repo.notify) }
-                    ToggleRow("Print notifications", notify) {
-                        notify = it
-                        Repo.setNotify(it)
-                        if (it) pl.requestNotifications()
-                        pl.watchInBackground(it)
-                    }
-                }
             }
-            if (pl.canNotify && !Repo.demo) T("Tells you when a print finishes, fails or needs attention. Pandy stays connected in the background, with a small ongoing notification.", 12.sp, C.Sub, lh = 17.sp, modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp))
+            if (pl.canNotify && !Repo.demo) NotificationSettings()
             Gap(16.dp)
             T("Help and feedback", 13.sp, C.Sub, modifier = Modifier.padding(start = 6.dp, bottom = 6.dp))
             Group {

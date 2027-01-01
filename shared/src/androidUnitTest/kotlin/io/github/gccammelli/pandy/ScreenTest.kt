@@ -254,9 +254,47 @@ class ScreenTest {
         compose.onAllNodes(isToggleable()).onLast().performClick()
         org.junit.Assert.assertTrue(Repo.notify)
         assertEquals(1,notificationRequests); assertEquals(listOf(true),backgroundWatching)
-        compose.onAllNodes(isToggleable()).onLast().performClick()
+        // The three kinds of alert are now listed under it.
+        masterToggle().performScrollTo().performClick()
         org.junit.Assert.assertFalse(Repo.notify)
         assertEquals(listOf(true,false),backgroundWatching)
+    }
+
+    private fun masterToggle() = compose.onAllNodes(isToggleable()).let { it[it.fetchSemanticsNodes().size - 4] }
+
+    @Test fun eachKindOfAlertCanBeTurnedOffAndThePrinterStatusIsAndroidsSetting() {
+        val store=Repo::class.java.getDeclaredField("store").apply { isAccessible=true }.get(Repo) as PlatformStorage
+        val keys=listOf("demo","notify","notify_finish","notify_failed","notify_attention")
+        val before=keys.associateWith { store.settings.getString(it) }
+        restorePrintSettings={ before.forEach { (key,value) -> store.settings.putString(key,value) } }
+        store.settings.putString("demo","false"); Repo.setNotify(true)
+        var shown=true; var opened=0
+        val phone=object : PlatformUi by platform {
+            override fun printerStatusShown()=shown
+            override fun openPrinterStatusSettings() { opened++ }
+        }
+        val focused=androidx.compose.runtime.mutableStateOf(true)
+        val window=object : androidx.compose.ui.platform.WindowInfo { override val isWindowFocused get()=focused.value }
+        compose.setContent { CompositionLocalProvider(LocalPlatform provides phone, androidx.compose.ui.platform.LocalWindowInfo provides window) { AppTheme { SettingsScreen() } } }
+        compose.waitForIdle()
+        val kinds=listOf("Print finished" to PrintEventType.FINISH,"Print failed" to PrintEventType.FAILED,"Needs attention" to PrintEventType.ATTENTION)
+        kinds.forEachIndexed { index,(label,type) ->
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+            val toggle=compose.onAllNodes(isToggleable()).let { it[it.fetchSemanticsNodes().size - 3 + index] }
+            toggle.assertIsOn().performClick()
+            toggle.assertIsOff()
+            org.junit.Assert.assertFalse(Repo.alertOn(type))
+        }
+        compose.onNodeWithText("On").assertExists()
+        compose.onNodeWithText("Printer status").performScrollTo().performClick()
+        assertEquals(1,opened)
+        // Blocked in Android's settings, then back in Pandy.
+        compose.runOnIdle { shown=false; focused.value=false }
+        compose.runOnIdle { focused.value=true }
+        compose.onNodeWithText("Off").assertExists()
+        masterToggle().performScrollTo().performClick()
+        compose.onNodeWithText("Print finished").assertDoesNotExist()
+        compose.onNodeWithText("Printer status").assertDoesNotExist()
     }
 
     @Test fun unavailableDemoPrinterCanBeRetriedAndLoaded() {
@@ -5894,6 +5932,7 @@ class ScreenTest {
         compose.setContent { CompositionLocalProvider(LocalPlatform provides iosLike) { AppTheme { SettingsScreen() } } }
         compose.waitForIdle()
         compose.onNodeWithText("Print notifications").assertDoesNotExist()
+        compose.onNodeWithText("Printer status").assertDoesNotExist()
     }
 
     @Test fun reprintingShowsHowEachFilamentMapsAcrossPrinterSetupsAndMissingMatches() {

@@ -83,6 +83,56 @@ class RepositoryLiveTest {
         } finally { Repo.stop(); Repo.notifier = before; Repo.visible = false }
     }
 
+    @Test fun aKindOfAlertTurnedOffIsNeitherSentNorListed() = runTest {
+        val demo = FakeHomeAssistant()
+        val sent = mutableListOf<String>()
+        val before = Repo.notifier
+        try {
+            val info = demo.printers().single()
+            init(demo)
+            Repo.notifier = object : Notifier {
+                override fun show(key: String, title: String, text: String) { sent += title }
+            }
+            Repo.visible = false
+            val alert = Repo::class.java.getDeclaredMethod("alert").apply { isAccessible = true }
+            fun read(status: String, message: String? = null) {
+                val states = buildMap {
+                    put(info.ids.getValue("sensor.print_status"), Entity(info.ids.getValue("sensor.print_status"), status, JsonObject(emptyMap())))
+                    val hms = info.ids.getValue("binary_sensor.hms_errors")
+                    put(hms, Entity(hms, if (message == null) "off" else "on", json.parseToJsonElement(
+                        if (message == null) "{}" else """{"Count":"1","1-Code":"HMS_0300_8004","1-Error":"$message"}""") as JsonObject))
+                }
+                Repo.state.value = Repo.state.value.copy(printers = listOf(Printer(info, states)))
+                alert.invoke(Repo)
+            }
+            fun each() {
+                read("running"); read("finish")
+                read("running"); read("failed")
+                read("running"); read("pause", "Filament ran out"); read("running")
+            }
+            fun titles() = sent.map { it.substringAfter(' ') }.also { sent.clear() }
+            val all = listOf("finished", "failed", "needs attention").size
+            val kinds = listOf(PrintEventType.FINISH, PrintEventType.FAILED, PrintEventType.ATTENTION)
+            kinds.forEach { assertEquals(true, Repo.alertOn(it), "on until turned off: $it") }
+            each()
+            assertEquals(all, titles().size)
+            for (muted in kinds) {
+                Repo.setSetting("past_alerts", null)
+                Repo.setAlertOn(muted, false)
+                each()
+                assertEquals(all - 1, titles().size, "muted $muted")
+                assertEquals(all - 1, Repo.pastAlerts.size, "muted $muted")
+                Repo.setAlertOn(muted, true)
+            }
+            // A message that arrived while its kind was off is old news when it is turned on again.
+            Repo.setAlertOn(PrintEventType.ATTENTION, false)
+            read("running"); read("pause", "Nozzle clogged")
+            Repo.setAlertOn(PrintEventType.ATTENTION, true)
+            read("pause", "Nozzle clogged")
+            assertEquals(emptyList(), sent)
+        } finally { Repo.stop(); Repo.notifier = before; Repo.visible = false }
+    }
+
     @Test fun aReadingPublishedButNotYetToldIsNotPassedOver() = runTest {
         val demo = FakeHomeAssistant()
         val sent = java.util.concurrent.CopyOnWriteArrayList<String>()

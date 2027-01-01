@@ -78,6 +78,10 @@ interface PlatformUi {
     fun requestNotifications() {}
     /** Starts or stops the background connection to match the setting. */
     fun watchInBackground(on: Boolean) {}
+    /** Whether the system shows the ongoing printer status notification of the background connection. */
+    fun printerStatusShown(): Boolean = false
+    /** Opens the system's settings for that notification, the only place it can be turned off. */
+    fun openPrinterStatusSettings() {}
 }
 
 /**

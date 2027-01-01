@@ -14,6 +14,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.gccammelli.pandy.ui.printer
@@ -41,7 +42,21 @@ private fun Context.notifications() = getSystemService(NotificationManager::clas
         enableVibration(true)
     }
     nm.createNotificationChannel(critical)
-    nm.createNotificationChannel(NotificationChannel(WATCH, "Background connection", NotificationManager.IMPORTANCE_LOW))
+    nm.createNotificationChannel(NotificationChannel(WATCH, "Printer status", NotificationManager.IMPORTANCE_LOW))
+}
+
+/** Whether the ongoing notification of [WatchService] appears: the user can block its channel and keep the alerts. */
+fun Context.printerStatusShown(): Boolean {
+    val nm = notifications()
+    return nm.areNotificationsEnabled() && nm.getNotificationChannel(WATCH).importance != NotificationManager.IMPORTANCE_NONE
+}
+
+/** Android's settings for that channel. The channels are made first, so that there is one to show. */
+fun Context.printerStatusSettings(): Intent {
+    notifications()
+    return Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        .putExtra(Settings.EXTRA_CHANNEL_ID, WATCH)
 }
 
 private fun Context.openPandy() = PendingIntent.getActivity(
