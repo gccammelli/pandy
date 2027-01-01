@@ -1,0 +1,7 @@
+Add-on 0.1.16: slice a project for the loaded spool with Bambu Studio's settings.
+
+Studio: several filaments per plate, filament settings and presets.
+
+P3C added: status and camera; start prints from Bambu Studio. Untested on a real P3C.
+
+More prime tower collisions refused. Fixes for X2D and P2S uploads and repeated printer messages.
