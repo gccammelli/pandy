@@ -242,6 +242,22 @@ class RackTest {
         refused(plan(JsonObject(report() - "ams")), "isn't one of this printer's")
     }
 
+    @Test fun anUnsetGroupIsNoGroupAndRefuses() {
+        assertNull(rackJob(settings(), sliceInfo(listOf(-1, 1, 0)), 1))
+        assertNull(rackJob(settings(), sliceInfo(listOf(-1, -1, -1)), 1))
+        val unset = job.copy(filaments = job.filaments.map { it.copy(group = -1) })
+        assertNull(RackJob.fromJson(unset.toJson()))
+    }
+
+    @Test fun aHotendOnTheToolheadIsCheckedAsTheOthersAre() {
+        // Mounted, a hotend reports id 0, and bit 0 of "exist"; its address stays.
+        fun mounted(exist: Int, size: Double = 0.4) = report(exist = exist, nozzle = { k -> { if (k == 1) { put("id", 0); put("diameter", size) } } })
+        val all = (0..8).filter { it != 1 }.fold(1) { bits, k -> bits or (1 shl (16 + k)) }
+        assertEquals(listOf(32 to 1, 255 to 255, 32 to 2), ready(plan(mounted(all))).mapping2)
+        refused(plan(mounted(all, 0.6)), "Hotend 2 is 0.6 mm")
+        refused(plan(mounted(all - 1)), "lost track of hotend 2")
+    }
+
     @Test fun warningsAreBambuStudios() {
         val soft = ready(plan(report(nozzle = { _ -> { put("type", "HS00"); put("stat", 1) } })))
         assertEquals(1, soft.warnings.count { "harder on a nozzle" in it })

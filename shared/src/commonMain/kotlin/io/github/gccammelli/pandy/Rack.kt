@@ -68,7 +68,7 @@ data class RackJob(val model: String, val count: Int, val filaments: List<RackFi
             val filaments = (o["filaments"] as? JsonArray)?.map { e ->
                 val f = e as? JsonObject ?: return null
                 RackFilament(f.int("id") ?: return null, f.text("type") ?: return null, f.text("diameter")?.toDoubleOrNull() ?: return null,
-                    f.text("flow") ?: return null, f.int("hardness")?.takeIf { it >= 0 } ?: return null, f.int("group") ?: return null)
+                    f.text("flow") ?: return null, f.int("hardness")?.takeIf { it >= 0 } ?: return null, f.int("group")?.takeIf { it >= 0 } ?: return null)
             } ?: return null
             return RackJob(o.text("model") ?: return null, o.int("count") ?: return null, filaments)
         }
@@ -92,7 +92,8 @@ fun rackJob(projectSettings: String, sliceInfo: String, plate: Int): RackJob? {
         val id = a["id"]?.toIntOrNull()?.takeIf { it in 1..count } ?: return null
         RackFilament(id, a["type"]?.takeIf { it.isNotBlank() } ?: return null, a["nozzle_diameter"]?.toDoubleOrNull() ?: return null,
             a["volume_type"]?.takeIf { it.isNotBlank() } ?: return null, hardness.getOrNull(id - 1)?.toIntOrNull()?.takeIf { it >= 0 } ?: return null,
-            a["group_id"]?.toIntOrNull() ?: return null)
+            // -1 is Bambu Studio's "not set": two of those would pass for one group, and miss a purge.
+            a["group_id"]?.toIntOrNull()?.takeIf { it >= 0 } ?: return null)
     }
     if (filaments.isEmpty() || filaments.map { it.id }.distinct().size != filaments.size) return null
     return RackJob(model, count, filaments)
