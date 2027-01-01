@@ -214,6 +214,9 @@ object Repo {
     /** The slicer plugin on the phone is used unless it was turned off (see [usesPhoneSlicer]). */
     val phoneSlicerPreferred get() = store.settings.getString("slicer_backend") != "server"
     fun preferPhoneSlicer(phone: Boolean) = store.settings.putString("slicer_backend", if (phone) null else "server")
+    /** The slicer Pandy Slicer (the server) is asked to use. The phone plugin prints with Bambu Studio whatever this says. */
+    val slicerEngine get() = store.settings.getString("slicer_engine") ?: DEFAULT_ENGINE
+    fun setSlicerEngine(id: String) = store.settings.putString("slicer_engine", id.takeIf { it != DEFAULT_ENGINE })
 
     /** Checks what the printer [serial] would print for [f]: see [checkWhatPrints]. */
     suspend fun checkPrint(serial: String, f: CachedFile, plate: Int): PrintFileCheck {
