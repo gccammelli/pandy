@@ -15,18 +15,19 @@ internal fun Printer.canLoad(spool: Spool) = !isToolRack(model) && !printing && 
 internal fun Printer.externalPickerLabel(spool: Spool) =
     if (isToolRack(model) || info.external.size > 1) "External spool ${spool.slot + 1}" else "External spool"
 
+/** A tool rack reached through Home Assistant, which can't start a print on it: only a direct connection has its rack's state. */
+internal val Printer.rackWithoutDirect get() = isToolRack(model) && get(RACK_SENSOR) == null
+
 /** For Print on a model site's page. */
 internal fun availabilityForPrint(p: Printer?) = when {
     p == null -> PrinterAvailability.None
-    !isToolRack(p.model) && p.online && !p.controlBlocked -> PrinterAvailability.Ready
+    !p.rackWithoutDirect && p.online && !p.controlBlocked -> PrinterAvailability.Ready
     else -> PrinterAvailability.Unavailable
 }
 
 /** Whether [current], read anew, is still the printer [serial] and can take a print from the sheet. */
 internal fun stillReady(current: Printer?, serial: String) =
-    current != null && !isToolRack(current.model) && current.serial == serial && current.online && !current.printing && !current.controlBlocked
-
-internal const val H3C_PRINT_BLOCK = "Use Bambu Studio to start prints on the H3C and P3C."
+    current != null && !current.rackWithoutDirect && current.serial == serial && current.online && !current.printing && !current.controlBlocked
 
 /** The refusal of a command for the PrintTools or spools: the rack takes none of the four-slot AMS's. */
 internal const val H3C_TOOL_BLOCK = "Use Bambu Studio for PrintTool and spool commands on the H3C and P3C"
@@ -51,7 +52,7 @@ data class PrintTool(val number: Int, val mounted: Boolean, val diameter: String
         return when {
             value.emptyInput() -> "Empty"
             external -> "Ext ${256 - unit}"
-            unit == 32 && slot in 0..8 -> "Slot ${slot + 1}"
+            isRackTray(value) -> "Slot ${slot + 1}"
             unit in 128..135 -> "HT ${unit - 127}"
             unit in 0..25 && slot in 0..3 -> "${'A' + unit}${slot + 1}"
             else -> "Unknown"

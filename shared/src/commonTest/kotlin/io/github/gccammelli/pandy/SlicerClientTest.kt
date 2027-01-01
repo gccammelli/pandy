@@ -121,13 +121,29 @@ class SlicerClientTest {
         }
     }
 
-    @Test fun h3cStopsBeforeSlicingOrUploading() = runTest {
-        HttpClient(MockEngine { error("Unexpected slicer request") }).use { http ->
-            val client = SlicerClient("slicer.local", "", http = http, storageFactory = { error("Unexpected upload") })
-            val error = assertFailsWith<ApiException> {
-                client.sliceAndUpload(byteArrayOf(1), 1, "model.3mf", printer.copy(model = "H3C"))
+    @Test fun theHotendRackIsNeverSlicedWithOrcaSlicer() = runTest {
+        // Also when the Docker or add-on slicer offers it: it has no H3C or P3C profiles.
+        for (model in listOf("H3C", "P3C")) for (client in listOf<(HttpClient) -> SlicerClient>(
+            { SlicerClient("slicer.local", null, http = it, storageFactory = { error("Unexpected upload") }) },
+            { SlicerClient(null, null, Supervisor("https://ha.example"), it, { error("Unexpected upload") }) })) {
+            HttpClient(MockEngine { error("Unexpected slicer request") }).use { http ->
+                val error = assertFailsWith<ApiException> { client(http).sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer.copy(model = model), engine = "orca") }
+                assertTrue("OrcaSlicer has no profiles" in error.message.orEmpty(), error.message)
             }
-            assertEquals(H3C_PRINT_BLOCK, error.message)
+        }
+    }
+
+    @Test fun theHotendRacksFileComesBackToBeReadEvenThroughSecureIngress() = runTest {
+        val storage = Storage()
+        HttpClient(MockEngine { request ->
+            assertNull(request.url.parameters["upload"]); assertNull(request.headers["X-Printer-Code"])
+            respond(slicedFile(2), headers = headersOf("Content-Disposition", "attachment; filename=\"r.gcode.3mf\""))
+        }).use { http ->
+            val client = SlicerClient(null, null, Supervisor("https://ha.example"), http, { storage })
+            var asked = 0
+            val (path) = client.sliceAndUpload(byteArrayOf(9), 2, "a.3mf", printer.copy(model = "H3C"), onRackJob = { assertNull(it); asked++ })
+            assertEquals("ftp:///cache/r.gcode.3mf", path)
+            assertEquals(1, asked) // a file that doesn't say what it needs is refused at the print
         }
     }
 

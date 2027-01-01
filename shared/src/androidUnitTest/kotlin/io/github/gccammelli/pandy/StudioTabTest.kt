@@ -954,9 +954,9 @@ class StudioTabTest {
     }
 
     @Test fun theStudioPrintSheetRefusesAToolRackWithoutAskingForItsAccessCode() = withoutDemo {
-        val rack = h3cPrinter().let { Printer(it.info.copy(model = "P3C"), emptyMap()) }
+        val rack = h3cPrinter(direct = false).let { Printer(it.info.copy(model = "P3C"), emptyMap()) }
         show { StudioPrintSheet(StudioPrint(byteArrayOf(1), "Cube.gcode.3mf", "Bambu Lab P3C 0.4 nozzle", oneFilament), rack) {} }
-        compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
+        compose.onNodeWithText(RACK_HA_BLOCK).assertExists()
         compose.onNodeWithText("Printer access code").assertDoesNotExist()
     }
 

@@ -18,13 +18,13 @@ import io.github.gccammelli.pandy.*
 private val secondary: Color
     @Composable get() = C.Text.copy(alpha = .72f)
 
-/** The AMS 3H has four rear positions, centred between the five front positions. */
+/** The AMS 3H has four rear positions, centred between the five front positions; the 3P has three and four. */
 @Composable
 internal fun RackSlots(p: Printer, a: AmsInfo, trays: List<Spool?>, select: ((Spool) -> Unit)? = null) {
     val tools = p.printTools
     val active = tools.singleOrNull { it.mounted }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        T("AMS 3H", 16.sp, weight = FontWeight.Bold)
+        T(a.model, 16.sp, weight = FontWeight.Bold)
         Spacer(Modifier.weight(1f))
         active?.let { T("Tool ${it.number} mounted", 13.sp, C.Accent, FontWeight.Medium) }
     }
@@ -32,7 +32,7 @@ internal fun RackSlots(p: Printer, a: AmsInfo, trays: List<Spool?>, select: ((Sp
     for (rear in listOf(true, false)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (rear) Spacer(Modifier.weight(0.47f))
-            for (number in (if (rear) 2..8 else 1..9) step 2) {
+            for (number in (if (rear) 2..a.slotCount() else 1..a.slotCount()) step 2) {
                 val stored = trays.getOrNull(number - 1)
                 val bypass = if (stored?.empty == true && tools.any { it.number == number && it.external && it.source?.ushr(8) == 256 - number })
                     p.externalSpool(256 - number) else null
@@ -94,7 +94,7 @@ internal fun RackSlots(p: Printer, a: AmsInfo, trays: List<Spool?>, select: ((Sp
 internal fun ToolTable(p: Printer) {
     val tools = p.printTools
     if (tools.isEmpty()) return
-    val rack = p.ams.firstOrNull { it.first.model == "AMS 3H" }?.second
+    val rack = p.ams.firstOrNull { it.first.isRack }
     Card {
         Row(verticalAlignment = Alignment.CenterVertically) {
             T("PrintTools", 16.sp, weight = FontWeight.Bold)
@@ -106,7 +106,7 @@ internal fun ToolTable(p: Printer) {
             val text = if (tool.mounted) C.Accent else C.Text
             val spool = when {
                 tool.external -> p.externalSpool(tool.source!! ushr 8)
-                tool.source?.ushr(8) == 32 -> rack?.getOrNull(tool.source and 255)
+                tool.source != null && isRackTray(tool.source) -> rack?.second?.getOrNull(tool.source and 255)
                 else -> null
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
