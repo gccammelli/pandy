@@ -30,7 +30,8 @@ internal fun h3cStatus(): JsonObject = json.parseToJsonElement("""
         {"id":24,"addr_id":8,"temp":43,"diameter":0.6,"type":"HS01","snow":8200}]}}}}
 """).jsonObject
 
-internal fun h3cPrinter(status: JsonObject = h3cStatus()): Printer {
+/** [direct]: as Pandy reaches it itself; Home Assistant has no rack sensor. */
+internal fun h3cPrinter(status: JsonObject = h3cStatus(), direct: Boolean = true): Printer {
     val config = LanConfig("192.0.2.5", "32XTEST00000000", "", "H3C")
     val rows = lanEntities(config, status, true)
     val devices = buildJsonArray {
@@ -47,5 +48,6 @@ internal fun h3cPrinter(status: JsonObject = h3cStatus()): Printer {
             put("translation_key", row.key); put("unique_id", "TEST_${row.uid}")
         }
     }
-    return Printer(printersFrom(devices, entities).single(), rows.associate { it.second.id to it.second })
+    val info = printersFrom(devices, entities).single()
+    return Printer(if (direct) info else info.copy(ids = info.ids - RACK_SENSOR), rows.associate { it.second.id to it.second })
 }

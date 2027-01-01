@@ -128,7 +128,7 @@ class UploadFallbackTest {
     }
 
     @Test fun onlyThePrintersKnownToNeedItUseTheFtpAddress() {
-        assertEquals(listOf("P2S", "X2D"), listOf("X1C", "X1", "X1E", "P1P", "P1S", "P2S", "A1", "A1 mini", "A2L", "H2S", "H2D", "H2D Pro", "H2C", "X2D", "H3C", "Bambu printer").filter(::hasUsbStorage))
+        assertEquals(listOf("P2S", "X2D", "H3C", "P3C"), listOf("X1C", "X1", "X1E", "P1P", "P1S", "P2S", "A1", "A1 mini", "A2L", "H2S", "H2D", "H2D Pro", "H2C", "X2D", "H3C", "P3C", "Bambu printer").filter(::hasUsbStorage))
     }
 
     @Test fun missingCacheIsCreatedWithMkdAndRetriedOn553() = runBlocking<Unit> {

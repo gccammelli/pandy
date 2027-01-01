@@ -70,6 +70,7 @@ class MaterialsTest {
         assertEquals(null, spoolProfiles(odd, 1, materialMismatches(odd, listOf("PLA"), listOf(254))))
         val text = "Ext holds PETG; the model was prepared for PLA. Pandy slices it with Bambu Studio's PETG settings for this printer: temperatures, cooling and flow. The designer's PLA settings are not used."
         assertEquals(text, replacementText(found, false) { "Ext" })
+        assertEquals(text.replace("Bambu Studio's", "OrcaSlicer's"), replacementText(found, false, "OrcaSlicer") { "Ext" })
         assertEquals("$text This plate prints several filaments: check that these materials hold together.", replacementText(found, true) { "Ext" })
     }
 

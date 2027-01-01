@@ -414,17 +414,26 @@ class ScreenTest {
     @Test fun h3cPrintSheetSaysWhereToPrintInstead() {
         homeAssistantMode()
         val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
-        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle)))
+        Repo.state.value = st.copy(printers = listOf(h3cPrinter(idle, direct = false)))
         prepareModel(stlBytes(), name = "a.stl")
         compose.onNodeWithText("Next").performClick()
-        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText(RACK_HA_BLOCK).performScrollTo().assertExists()
         compose.onNodeWithText("Print current plate").assertIsNotEnabled()
         assertTrue(commands.none { "print_project_file" in it.first })
     }
 
-    @Test fun h3cReprintSaysWhereToPrintInstead() {
+    @Test fun h3cReprintSaysThePrinterIsBusyWhileItPrints() {
         show("Print") { ReprintSheet(h3cPrinter(), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
-        compose.onNodeWithText(H3C_PRINT_BLOCK).assertExists()
+        compose.onNodeWithText("The printer is busy").assertExists()
+        compose.onNodeWithText("Reading what this file needs", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Send").performClick()
+        compose.waitForIdle()
+        assertTrue(commands.none { "print_project_file" in it.first })
+    }
+
+    @Test fun h3cReprintSaysWhereToPrintInstead() {
+        show("Print") { ReprintSheet(h3cPrinter(direct = false), CachedFile("Test.3mf", "TEST/prints/cache/Test.3mf", 10, "", null), {}) }
+        compose.onNodeWithText(RACK_HA_BLOCK).assertExists()
         compose.onNodeWithText("Send").performClick()
         compose.waitForIdle()
         assertTrue(commands.none { "print_project_file" in it.first })
@@ -1752,6 +1761,170 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    @Test fun theHotendWarningCanBeCancelledAndASpoolSwappedUnderItStopsThePrint() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val keys = listOf("demo", "mode", "lan_printers", "lan_serial", "lan_ip", "lan_model", "lan_name")
+        val before = keys.associateWith { store.settings.getString(it) }
+        val backendField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val previousBackend = backendField.get(Repo)
+        val serial = "32XTEST00000000"
+        // A directly connected H3C whose hotends haven't been confirmed, which is a warning.
+        val report = buildJsonObject {
+            putJsonObject("print") {
+                put("command", "push_status"); put("msg", 0); put("gcode_state", "IDLE")
+                putJsonObject("device") {
+                    putJsonObject("holder") { put("info2", 16355); put("stat", 0) }
+                    putJsonObject("nozzle") {
+                        put("state", 0); put("hc", 511); put("exist", 511 shl 16)
+                        putJsonArray("info") { repeat(9) { k -> addJsonObject { put("addr_id", k); put("id", 16 + k); put("diameter", 0.4); put("type", "HS01"); put("stat", 1); put("snow", 65535) } } }
+                    }
+                }
+                putJsonObject("ams") { putJsonArray("ams") { addJsonObject {
+                    put("id", "32"); put("info", "240002006")
+                    putJsonArray("tray") { repeat(9) { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA"); put("tray_color", "FFFFFFFF") } } }
+                } } }
+            }
+        }.toString()
+        var now = report
+        val published = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val link = object : LanLink {
+            private var told: (String) -> Unit = {}
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { told = onMessage; onConnected(); onMessage(now); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) { published += payload; if ("pushall" in payload) told(now) } // asked again, it answers again
+            override fun close() {}
+        }
+        val sliced = zipStored(listOf(
+            "Metadata/plate_1.gcode" to "G28\nG29\n".encodeToByteArray(),
+            "Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA"],"required_nozzle_HRC":["3"]}""".encodeToByteArray(),
+            "Metadata/slice_info.config" to """<config><plate><metadata key="index" value="1"/><filament id="1" type="PLA" group_id="0" nozzle_diameter="0.40" volume_type="Standard"/></plate></config>""".encodeToByteArray()))
+        val ui = object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = true
+            override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?): PhoneSlicerResponse {
+                if (action == "CAPABILITIES_V1") return PhoneSlicerResponse("""{"version":1,"settings":[{"group":"Strength","key":"wall_loops","label":"Wall loops","type":"integer","min":1,"max":20}]}""")
+                val asked = json.parseToJsonElement(request).jsonObject
+                return PhoneSlicerResponse(buildJsonObject {
+                    put("version", 1); put("source_plate", asked.getValue("plate")); put("printer", asked.getValue("printer")); put("bed_type", asked.getValue("bed_type"))
+                    put("project_preserved", true); put("output_plate", 1); put("applied_settings", JsonObject(emptyMap()))
+                    put("filaments", json.parseToJsonElement("""[{"id":1,"type":"PLA","color":"#FFFFFF"}]"""))
+                }.toString(), sliced)
+            }
+        }
+        try {
+            Repo.setSetting("demo", "false"); Repo.setSetting("mode", "lan"); Repo.setSetting("lan_printers", "[]"); Repo.setSetting("lan_serial", null)
+            Repo.saveLan(LanConfig("127.0.0.1", serial, "code", "H3C", "Rack"))
+            backendField.set(Repo, null)
+            Repo.switchDirectPrinter(serial) { DirectPrinter(it, false, { link }) }
+            compose.waitUntil(10_000) { Repo.state.value.let { it.live && it.printer()?.model == "H3C" } }
+            val download = WebDownload(null, "Test model.3mf", null, modelBytes(mapOf("Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA"],"filament_colour":["#FFFFFF"]}""".encodeToByteArray())), true)
+            compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
+                PrintModelSheet(download, {}, slicerClient = null, storage = printerStorageFor { _, _ -> })
+            } } }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Next").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); runCatching { compose.onNodeWithText("Print current plate", substring = false).assertIsEnabled() }.isSuccess }
+            compose.onNodeWithText("Print current plate", substring = false).performClick()
+            compose.onNodeWithText("Start", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); compose.onAllNodesWithText("Check before printing:").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Cancel", substring = false).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Check before printing:").assertDoesNotExist()
+            compose.onNodeWithText("Waiting for you…").assertDoesNotExist()
+            compose.onNodeWithText("Print current plate", substring = false).assertIsEnabled()
+
+            // Again, and the slot gets another spool while the question is open.
+            compose.onNodeWithText("Print current plate", substring = false).performClick()
+            compose.onNodeWithText("Start", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); compose.onAllNodesWithText("Check before printing:").fetchSemanticsNodes().isNotEmpty() }
+            now = report.replace("FFFFFFFF", "FF0000FF")
+            compose.onNodeWithText("Print", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); messages.any { "selected filament has changed" in it } }
+            assertTrue(published.none { "project_file" in it })
+        } finally {
+            Repo.stop()
+            (backendField.get(Repo) as? DirectPrinter)?.stop()
+            backendField.set(Repo, previousBackend)
+            before.forEach { (key, value) -> store.settings.putString(key, value) }
+            store.secrets.set("lan_code_$serial", null)
+        }
+    }
+
+    @Test fun aReprintNeverAcceptsAHotendWarningThatAppearedAfterSendWasTapped() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val keys = listOf("demo", "mode", "lan_printers", "lan_serial", "lan_ip", "lan_model", "lan_name")
+        val before = keys.associateWith { store.settings.getString(it) }
+        val backendField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val previousBackend = backendField.get(Repo)
+        val serial = "32XTEST00000000"
+        fun report(hotend: String) = buildJsonObject {
+            putJsonObject("print") {
+                put("command", "push_status"); put("msg", 0); put("gcode_state", "IDLE")
+                putJsonObject("device") {
+                    putJsonObject("holder") { put("info2", 16355); put("stat", 0) }
+                    putJsonObject("nozzle") {
+                        put("state", 0); put("hc", 511); put("exist", 511 shl 16)
+                        putJsonArray("info") { repeat(9) { k -> addJsonObject { put("addr_id", k); put("id", 16 + k); put("diameter", 0.4); put("type", hotend); put("stat", 0); put("snow", 65535) } } }
+                    }
+                }
+                putJsonObject("ams") { putJsonArray("ams") { addJsonObject {
+                    put("id", "32"); put("info", "240002006")
+                    putJsonArray("tray") { repeat(9) { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA-CF"); put("tray_color", "303030FF") } } }
+                } } }
+            }
+        }.toString()
+        var now = report("HS01") // hardened: nothing to say about carbon fibre
+        val published = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        var tell: (String) -> Unit = {}
+        val link = object : LanLink {
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { tell = onMessage; onConnected(); onMessage(now); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) { published += payload }
+            override fun close() {}
+        }
+        // The plate's G-code comes first and is long, so that only the collision check reads the file's start.
+        val bytes = io.github.gccammelli.pandy.studio.io.Zip.write(listOf(
+            "Metadata/plate_1.gcode" to ("G28\nG29\n" + ";padding\n".repeat(20_000)).encodeToByteArray(),
+            "Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA-CF"],"required_nozzle_HRC":["40"]}""".encodeToByteArray(),
+            "Metadata/slice_info.config" to """<config><plate><metadata key="index" value="1"/><filament id="1" type="PLA-CF" color="#303030" group_id="0" nozzle_diameter="0.40" volume_type="Standard"/></plate></config>""".encodeToByteArray()), deflate = false)
+        val checked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val storage = object : PrinterStorage {
+            override suspend fun list(dir: String) = if (dir == "/cache") listOf(FileEntry("a.gcode.3mf", bytes.size.toLong(), "", false)) else emptyList()
+            override suspend fun read(path: String, offset: Long, length: Int): ByteArray {
+                if (offset < 20) checked.await()
+                return bytes.copyOfRange(offset.toInt(), minOf(bytes.size, offset.toInt() + length))
+            }
+            override suspend fun write(path: String, data: ByteArray, progress: (Float) -> Unit) = error("nothing is written")
+        }
+        try {
+            Repo.setSetting("demo", "false"); Repo.setSetting("mode", "lan"); Repo.setSetting("lan_printers", "[]"); Repo.setSetting("lan_serial", null)
+            Repo.saveLan(LanConfig("127.0.0.1", serial, "code", "H3C", "Rack"))
+            backendField.set(Repo, null)
+            Repo.switchDirectPrinter(serial) { DirectPrinter(it, false, { link }, { storage }) }
+            compose.waitUntil(10_000) { Repo.state.value.let { it.live && it.printer()?.model == "H3C" } }
+            val file = CachedFile("a.gcode.3mf", "$serial/prints/cache/a.gcode.3mf", bytes.size.toLong(), "", null)
+            val shown = androidx.compose.runtime.mutableStateOf(Repo.state.value.printer()!!)
+            show("Print") { ReprintSheet(shown.value, file, {}) }
+            compose.waitUntil(10_000) { compose.waitForIdle(); runCatching { compose.onNodeWithText("Send").assertIsEnabled() }.isSuccess }
+            compose.onNodeWithText("Send").performClick()
+            now = report("HS00"); tell(now) // stainless: carbon fibre wears it
+            compose.waitUntil(10_000) { Repo.state.value.printer()?.get(RACK_SENSOR)?.attrs.toString().contains("HS00") }
+            compose.runOnIdle { shown.value = Repo.state.value.printer()!! }
+            compose.waitForIdle()
+            checked.complete(Unit)
+            compose.waitUntil(10_000) { compose.waitForIdle(); messages.any { "new warning" in it } }
+            assertTrue(published.none { "project_file" in it })
+            // Read and tapped again, it goes.
+            compose.onNodeWithText("Send").performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); published.any { "project_file" in it } }
+        } finally {
+            checked.complete(Unit)
+            Repo.stop()
+            (backendField.get(Repo) as? DirectPrinter)?.stop()
+            backendField.set(Repo, previousBackend)
+            before.forEach { (key, value) -> store.settings.putString(key, value) }
+            store.secrets.set("lan_code_$serial", null)
+        }
+    }
+
     /** The printer's own storage; [onWrite] gets every uploaded file. */
     private fun printerStorageFor(onWrite: (String, ByteArray) -> Unit): (LanConfig) -> PrinterStorage = { c ->
         assertEquals("127.0.0.1",c.ip)
@@ -2238,10 +2411,10 @@ class ScreenTest {
     @Test fun aToolRackIsNotOfferedTheSlicerPluginToPrintWith() {
         homeAssistantMode()
         val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
-        Repo.state.value=st.copy(printers=listOf(h3cPrinter(idle)))
+        Repo.state.value=st.copy(printers=listOf(h3cPrinter(idle, direct = false)))
         prepareModel(stlBytes(),name="a.stl",ui=phoneWithStudio(pluginInstalled=false))
         compose.onNodeWithText("Next").performClick()
-        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText(RACK_HA_BLOCK).performScrollTo().assertExists()
         compose.onNodeWithText("Get the slicer").assertDoesNotExist()
     }
 
@@ -3437,6 +3610,87 @@ class ScreenTest {
         compose.onAllNodesWithText("Print current plate").assertCountEquals(0)
         compose.onAllNodesWithText("Print (demo)").assertCountEquals(0)
         org.junit.Assert.assertTrue(commands.isEmpty())
+    }
+
+    private fun orcaShot(name: String) = System.getenv("PANDY_ORCA_SHOTS")?.let { dir ->
+        compose.waitForIdle()
+        java.io.File(dir, "$name.png").outputStream().use { compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    private fun healthServer(engines: Boolean): com.sun.net.httpserver.HttpServer {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/health") { exchange ->
+            val list = if (engines) ""","plain_plates":true,"engines":[{"id":"bambu","name":"Bambu Studio","version":"2.9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"}]""" else ""
+            val body = """{"ok":true,"version":"2.9"$list}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        return server
+    }
+
+    @Test fun theSlicerScreenOffersOrcaSlicerWhenTheServerHasIt() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            show("Slicer") { SlicerScreen() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("OrcaSlicer").fetchSemanticsNodes().isNotEmpty() }
+            orcaShot("settings-offered")
+            compose.onNodeWithText("OrcaSlicer").performClick()
+            assertEquals("orca", Repo.slicerEngine)
+            compose.onNodeWithText("Bambu Studio").performClick()
+            assertEquals("bambu", Repo.slicerEngine)
+        } finally { Repo.setSlicer(null, null); Repo.setSlicerEngine("bambu"); server.stop(0) }
+    }
+
+    @Test fun aChosenOrcaSlicerThatIsGoneIsSaidAndCanBeUnchosen() {
+        val server = healthServer(engines = false)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            Repo.setSlicerEngine("orca")
+            show("Slicer") { SlicerScreen() }
+            compose.waitUntil(5000) { compose.onAllNodesWithText("doesn't offer OrcaSlicer", substring = true).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("orca", Repo.slicerEngine) // never switched by itself
+            compose.onNodeWithText("Bambu Studio").performClick()
+            assertEquals("bambu", Repo.slicerEngine)
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+        } finally { Repo.setSlicer(null, null); Repo.setSlicerEngine("bambu"); server.stop(0) }
+    }
+
+    @Test fun savingAServerShowsItsSlicersAndRemovingItTakesThemAway() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer(null, null)
+            show("Slicer") { SlicerScreen() }
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+            compose.onNode(hasSetTextAction() and hasText("Slicer address", substring = true)).performTextInput("http://127.0.0.1:${server.address.port}")
+            compose.onNodeWithText("Save").performScrollTo().performClick()
+            compose.waitUntil(5000) { compose.onAllNodesWithText("OrcaSlicer").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Connected: Bambu Studio 2.9 and OrcaSlicer 2.5.5").assertExists()
+            compose.onNodeWithText("Remove").performScrollTo().performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("OrcaSlicer").assertDoesNotExist()
+        } finally { Repo.setSlicer(null, null); server.stop(0) }
+    }
+
+    @Test fun aPhoneWithItsOwnSlicerIsToldThatThePluginStaysWithBambuStudio() {
+        val server = healthServer(engines = true)
+        try {
+            Repo.setSlicer("http://127.0.0.1:${server.address.port}", null)
+            val ui = phoneSlicerUi()
+            compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme { SlicerScreen() } } }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("The plugin on this phone prints models with Bambu Studio.").fetchSemanticsNodes().isNotEmpty() }
+        } finally { Repo.setSlicer(null, null); server.stop(0) }
+    }
+
+    @Test fun thePrintSheetNamesTheSlicer() {
+        Repo.setSlicerEngine("orca")
+        try {
+            prepareModel(modelBytes(), SlicerClient("slicer.local", null))
+            compose.onNodeWithText("Next").performClick()
+            compose.onNodeWithText("Slicer: OrcaSlicer on Pandy Slicer").performScrollTo().assertExists()
+            orcaShot("print-sheet")
+        } finally { Repo.setSlicerEngine("bambu") }
     }
 
     @Test fun slicerSetupChecksTheServiceAndCanRemoveTheSavedAddress() {
