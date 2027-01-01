@@ -395,7 +395,7 @@ class ScreenTest {
         show("Device Control") { ControlScreen(p) }
         compose.onNodeWithText("Nozzle & Extruder").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Use Bambu Studio to extrude or retract on the H3C.").assertExists()
+        compose.onNodeWithText("Use Bambu Studio to extrude or retract on the H3C and P3C.").assertExists()
         val buttons = compose.onAllNodes(hasClickAction() and hasAnySibling(hasText("Extruder")) and SemanticsMatcher.keyNotDefined(SemanticsProperties.Text))
         buttons.assertCountEquals(2)
         for (i in 0..1) buttons[i].assertIsNotEnabled()
@@ -408,7 +408,7 @@ class ScreenTest {
 
     @Test fun h3cAmsSettingsPointToBambuStudio() {
         show("AMS Settings") { AmsSettingsScreen(h3cPrinter()) }
-        compose.onNodeWithText("Use Bambu Studio to change AMS settings on the H3C.").assertExists()
+        compose.onNodeWithText("Use Bambu Studio to change AMS settings on the H3C and P3C.").assertExists()
     }
 
     @Test fun h3cPrintSheetSaysWhereToPrintInstead() {
@@ -2233,6 +2233,54 @@ class ScreenTest {
         compose.onNodeWithText("Get the slicer").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(io.github.gccammelli.pandy.studio.ui.STUDIO_TAB,Nav.tab); Nav.tab=0 }
         org.junit.Assert.assertTrue(commands.isEmpty())
+    }
+
+    @Test fun aToolRackIsNotOfferedTheSlicerPluginToPrintWith() {
+        homeAssistantMode()
+        val idle = kotlinx.serialization.json.Json.parseToJsonElement(h3cStatus().toString().replace("RUNNING", "IDLE")).jsonObject
+        Repo.state.value=st.copy(printers=listOf(h3cPrinter(idle)))
+        prepareModel(stlBytes(),name="a.stl",ui=phoneWithStudio(pluginInstalled=false))
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText(H3C_PRINT_BLOCK).performScrollTo().assertExists()
+        compose.onNodeWithText("Get the slicer").assertDoesNotExist()
+    }
+
+    @Test fun anIdlePrinterOffersToLoadASlotFromItsDetails() {
+        val idle = changed("sensor.print_status" to "idle")
+        show("Filament") { FilamentScreen(idle) }
+        val spool = idle.ams.first().second.first()!!
+        compose.onAllNodesWithText(spool.type).onFirst().performClick()
+        compose.onNodeWithText("Load").performClick()
+        compose.waitUntil(5000) { compose.waitForIdle(); commands.any { "load_filament" in it.first } }
+    }
+
+    @Test fun aPrintingPrinterDoesNotOfferToLoadASlot() {
+        val busy = changed("sensor.print_status" to "running")
+        show("Filament") { FilamentScreen(busy) }
+        compose.onAllNodesWithText(busy.ams.first().second.first()!!.type).onFirst().performClick()
+        compose.onNodeWithText("Load").assertDoesNotExist()
+    }
+
+    @Test fun anIdlePrinterDoesNotOfferToLoadASlotNobodyHasSet() {
+        val idle = changed("sensor.print_status" to "idle")
+        val slot = idle.ams.first().second.first()!!
+        val unset = Entity(slot.entityId, "Empty", json.parseToJsonElement("""{"type":"","empty":"true"}""").jsonObject)
+        val p = Printer(idle.info, snapshot + (idle.info.ids.getValue("sensor.print_status") to Entity(idle.info.ids.getValue("sensor.print_status"), "idle", JsonObject(emptyMap()))) + (slot.entityId to unset))
+        show("Filament") { FilamentScreen(p) }
+        compose.onAllNodesWithText("?").onFirst().performClick()
+        compose.onNodeWithText("Load").assertDoesNotExist()
+    }
+
+    @Test fun aPlatformWithoutStudioDoesNotOfferToGetTheSlicer() {
+        homeAssistantMode()
+        Repo.state.value=st.copy(printers=listOf(changed("sensor.print_status" to "idle")))
+        prepareModel(stlBytes(),name="a.stl",ui=object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = false
+            override val studio: io.github.gccammelli.pandy.studio.Platform? = null
+        })
+        compose.onNodeWithText("Next").performClick()
+        compose.onNodeWithText("Get the slicer").assertDoesNotExist()
     }
 
     private fun sheetExplains(p: Printer,note: String) {

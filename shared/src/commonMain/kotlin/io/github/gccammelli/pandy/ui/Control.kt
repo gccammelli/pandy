@@ -1,5 +1,6 @@
 package io.github.gccammelli.pandy.ui
 
+import io.github.gccammelli.pandy.isToolRack
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -180,7 +181,7 @@ private fun NozzleSheet(p: Printer, err: (String) -> Unit, close: () -> Unit) {
         else p.state("sensor.nozzle_type")
     val targetKey = if (curNozzle == "left") "left_nozzle" else if (curNozzle == "right") "right_nozzle" else "nozzle"
     val isSwitching = nozzleSwitching(p.printing, pendingSwitch, p.isDualNozzle, selectedNozzle, p.activeNozzle)
-    val canExtrude = p.model != "H3C" && extrudeAllowed(p.printing, isSwitching, p.isDualNozzle, selectedNozzle, p.activeNozzle, curTemp)
+    val canExtrude = !isToolRack(p.model) && extrudeAllowed(p.printing, isSwitching, p.isDualNozzle, selectedNozzle, p.activeNozzle, curTemp)
     fun pickNozzle(side: String) {
         selectedNozzle = side
         if (shouldSwitchNozzle(p.printing, p.activeNozzle, pendingSwitch, side)) {
@@ -214,7 +215,7 @@ private fun NozzleSheet(p: Printer, err: (String) -> Unit, close: () -> Unit) {
                 KeyButton(Icons.Default.ArrowDropDown, enabled = canExtrude) { p.extrude(true, err) }
             }
         }
-        if (p.model == "H3C") T("Use Bambu Studio to extrude or retract on the H3C.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
+        if (isToolRack(p.model)) T("Use Bambu Studio to extrude or retract on the H3C and P3C.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
         else if (p.printing) T("Extrusion is unavailable while printing.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))
         else if (isSwitching) T("Switching Extruder...", 12.sp, C.Accent, modifier = Modifier.padding(top = 6.dp))
         else if ((curTemp ?: 0.0) < 170) T("Heat the nozzle to 170°C or more before extruding.", 12.sp, C.Sub, modifier = Modifier.padding(top = 6.dp))

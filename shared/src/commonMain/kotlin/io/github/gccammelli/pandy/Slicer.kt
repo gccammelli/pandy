@@ -144,7 +144,7 @@ class SlicerClient(
                                 filaments: List<SpoolProfile?> = emptyList(),
                                 /** The slicer to use. Anything but [DEFAULT_ENGINE] must be offered and confirmed, or nothing prints. */
                                 engine: String = DEFAULT_ENGINE): Triple<String, SlicedPlate?, List<String>> {
-        if (to.model == "H3C") throw ApiException(H3C_PRINT_BLOCK)
+        if (isToolRack(to.model)) throw ApiException(H3C_PRINT_BLOCK)
         val printerParam = printer?.let { "&printer=${it.encodeURLParam()}" }.orEmpty()
         val bed = "&bed_type=${bedType.encodeURLParam()}"
         val (at, cookie) = target()
