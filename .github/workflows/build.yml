@@ -14,7 +14,29 @@ permissions:
   contents: read
 
 jobs:
+  # A tag is only built, signed and published if each commit since the last release passed the merge gate (tools/gate/README.md).
+  merged-through-the-gate:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/gate/release.py "$GITHUB_REF_NAME"
+
   android:
+    needs: merged-through-the-gate
+    # Skipped is right for everything but a tag, where it can't be.
+    if: ${{ !cancelled() && (needs.merged-through-the-gate.result == 'success' || (needs.merged-through-the-gate.result == 'skipped' && !startsWith(github.ref, 'refs/tags/'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,6 +66,7 @@ jobs:
           python3 .github/scripts/public_issue_patch.py --self-test
           python3 .github/scripts/test_public_issue_workflows.py
           python3 .github/scripts/test_build_workflow.py
+          python3 -m unittest discover tools/gate
           python3 tools/check_codecov.py --self-test
           ./gradlew testDebugUnitTest :shared:koverXmlReportDebug :shared:koverVerifyDebug
 
@@ -107,8 +130,9 @@ jobs:
   # Unsigned .ipa: sign it with your own Apple ID via SideStore or AltStore. Plus one simulator screenshot of the
   # first screen, to check the app starts.
   ios:
+    needs: merged-through-the-gate
     # Releases and manual runs only: a pushed commit doesn't need a new .ipa.
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !cancelled() && ((startsWith(github.ref, 'refs/tags/v') && needs.merged-through-the-gate.result == 'success') || (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/'))) }}
     # GitHub's hosted macOS runners are sometimes unavailable ("job was not acquired by Runner of type hosted"): the repository
     # variable PANDY_IOS_RUNNER switches the label (macos-14, a newer image, or a self-hosted Mac) without a code change.
     runs-on: ${{ vars.PANDY_IOS_RUNNER || 'macos-15' }}
@@ -167,6 +191,8 @@ jobs:
 
   coverage:
     needs: android
+    # Said outright: by itself a job is skipped when one further up was, and merged-through-the-gate is on everything but a tag.
+    if: ${{ !cancelled() && needs.android.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -193,8 +219,8 @@ jobs:
         run: python3 tools/check_codecov.py "$GITHUB_REPOSITORY" "$COVERAGE_SHA"
 
   release:
-    needs: [android, ios]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.android.result == 'success' && needs.ios.result == 'success'
+    needs: [merged-through-the-gate, android, ios]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.merged-through-the-gate.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write

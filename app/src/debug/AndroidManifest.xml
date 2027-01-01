@@ -6,5 +6,6 @@
         <activity android:name=".PluginClientProbeActivity" android:exported="true" />
         <activity android:name=".BenchyProbeActivity" android:exported="true" />
         <activity android:name=".PhoneProbeActivity" android:exported="true" />
+        <activity android:name=".SlicingTestActivity" android:exported="true" />
     </application>
 </manifest>
