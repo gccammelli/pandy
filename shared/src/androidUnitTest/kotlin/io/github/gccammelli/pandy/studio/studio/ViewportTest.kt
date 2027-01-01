@@ -174,6 +174,25 @@ class ViewportTest {
         assertNull(scene.selected)
     }
 
+    @Test fun offeredSidesAreDrawnAndATapChoosesOneInsteadOfSelecting() {
+        val o = plateObject(); scene.add(o); val sides = io.github.gccammelli.pandy.studio.model.Hull.of(o.mesh)!!.sides()
+        val v = show(); assertNull(v.renderer().frame!!.sides)
+        var chosen: io.github.gccammelli.pandy.studio.model.FlatSide? = null
+        scene.offerSides(OfferedSides(o, sides) { chosen = it }); compose.waitForIdle()
+        assertEquals(12, v.renderer().frame!!.sides!!.first.triangleCount)
+        val cam = v.camera(); cam.width = 400; cam.height = 300; val yaw = cam.yaw; val x = o.x
+        v.touch(MotionEvent.ACTION_DOWN, 1f to 1f); v.touch(MotionEvent.ACTION_UP, 1f to 1f)
+        assertNull(chosen); assertEquals(o.id, scene.selected, "a tap beside the object neither chooses nor deselects")
+        // A finger that moves turns the view, to see the other sides, and doesn't drag the object.
+        val (sx, sy) = screenOf(cam, o.x, o.y, 40f)
+        v.touch(MotionEvent.ACTION_DOWN, sx to sy); v.touch(MotionEvent.ACTION_MOVE, (sx + 60f) to sy); v.touch(MotionEvent.ACTION_UP, (sx + 60f) to sy)
+        assertNull(chosen); assertTrue(cam.yaw != yaw); assertEquals(x, o.x)
+        val (tx, ty) = screenOf(cam, o.x, o.y, 40f)
+        locked.value = true; compose.waitForIdle(); v.touch(MotionEvent.ACTION_DOWN, tx to ty); v.touch(MotionEvent.ACTION_UP, tx to ty); assertNull(chosen)
+        locked.value = false; compose.waitForIdle(); v.touch(MotionEvent.ACTION_DOWN, tx to ty); v.touch(MotionEvent.ACTION_UP, tx to ty)
+        assertEquals(1.0, chosen!!.normal.z, 1e-6, "the top")
+    }
+
     @Test fun draggingTheSelectedObjectMovesItAcrossTheBed() {
         val o = plateObject(); scene.add(o)
         val v = show(); val cam = v.camera()
@@ -310,5 +329,15 @@ class ViewportTest {
         assertTrue(v.isAttachedToWindow)
         visible.value = false; compose.waitForIdle()
         assertNull(find(compose.activity.window.decorView))
+    }
+
+    @Test fun aTapOnALockedPlateLaysNothingDown() {
+        val o = plateObject(); scene.add(o); scene.selected = o.id
+        var chosen = 0
+        val side = io.github.gccammelli.pandy.studio.model.FlatSide(io.github.gccammelli.pandy.studio.model.D3(0.0, 0.0, 1.0), 1.0, emptyList())
+        scene.offerSides(OfferedSides(o, listOf(side).filter { it.corners.isNotEmpty() }) { chosen++ })
+        val v = show(); compose.runOnIdle { locked.value = true }; compose.waitForIdle()
+        compose.runOnIdle { v.dispatchTouchEvent(ev(MotionEvent.ACTION_DOWN, 10f to 10f)); v.dispatchTouchEvent(ev(MotionEvent.ACTION_UP, 10f to 10f)) }
+        assertEquals(0, chosen)
     }
 }

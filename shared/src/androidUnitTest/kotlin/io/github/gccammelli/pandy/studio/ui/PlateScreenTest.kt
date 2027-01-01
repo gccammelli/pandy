@@ -31,6 +31,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.graphics.asAndroidBitmap
 import io.github.gccammelli.pandy.PlatformUi
@@ -48,6 +49,11 @@ import io.github.gccammelli.pandy.studio.studio.SliceState
 import io.github.gccammelli.pandy.studio.studio.Studio
 import io.github.gccammelli.pandy.studio.studio.ViewMode
 import io.github.gccammelli.pandy.ui.AppTheme
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -56,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -261,9 +268,11 @@ class PlateScreenTest {
         cube(); show()
         text("Mochi").assertExists(); text("20.0 × 20.0 × 20.0 mm").assertExists(); text("100%").assertExists()
         val o = scene.objects.single()
+        text("Rotate").performClick()
         text("+90° Z").performClick(); compose.runOnIdle { assertEquals(90f, o.rotZ) }
         text("−90° Z").performClick(); text("−90° Z").performClick(); compose.runOnIdle { assertEquals(-90f, o.rotZ) }
-        text("Tip over").performClick(); compose.runOnIdle { assertEquals(90f, o.rotX) }
+        text("+90° Z").performClick(); text("X").performClick(); text("+90° X").performClick(); compose.runOnIdle { assertEquals(90f, o.rotX) }
+        text("Done").performClick()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performSemanticsAction(SemanticsActions.SetProgress) { it(200f) }
         compose.runOnIdle { assertEquals(2f, o.scale.x, 0.01f) }
         text("200%").assertExists(); text("40.0 × 40.0 × 40.0 mm").assertExists()
@@ -272,6 +281,87 @@ class PlateScreenTest {
         text("Duplicate").performClick(); compose.runOnIdle { assertEquals(2, scene.objects.size) }
         text("Delete").performScrollTo().performClick(); compose.runOnIdle { assertEquals(listOf(1L), scene.objects.map { it.id }); assertNull(scene.selected) }
         text("Add").assertExists() // back to the plate tools
+    }
+
+    @Test fun theRotatePanelTurnsByAnyAngleFromWhereItStarted() {
+        cube(); show()
+        val o = scene.objects.single()
+        evidence("orientation-tools")
+        text("Rotate").performClick(); text("0°").assertExists()
+        fun slide(to: Float) = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress)).performSemanticsAction(SemanticsActions.SetProgress) { it(to) }
+        slide(33.4f); text("33°").assertExists(); compose.runOnIdle { assertEquals(33f, o.rotZ) }
+        slide(-0.4f); text("0°").assertExists(); text("-0°").assertDoesNotExist()
+        slide(-20f); compose.runOnIdle { assertEquals(-20f, o.rotZ) }
+        text("+45° Z").performClick(); compose.runOnIdle { assertEquals(25f, o.rotZ) }
+        evidence("rotate")
+        text("25°").performClick() // typed
+        compose.onNodeWithTag("angle").performTextReplacement("12,5"); compose.onNodeWithContentDescription("Turn the other way").performClick()
+        evidence("rotate-typed")
+        text("Turn").performClick(); compose.runOnIdle { assertEquals(-12.5f, o.rotZ) }; text("-12.5°").assertExists()
+        text("-12.5°").performClick(); compose.onNodeWithContentDescription("Turn the other way").performClick(); compose.onNodeWithTag("angle").performImeAction() // the keyboard's own Done
+        compose.runOnIdle { assertEquals(12.5f, o.rotZ) }; text("12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("−12.5"); text("Turn").performClick()
+        // A typed minus sign is taken off by the sign button, like the keyboard's hyphen.
+        text("-12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("−30"); compose.onNodeWithContentDescription("Turn the other way").performClick()
+        text("30").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
+        text("-12.5°").performClick(); compose.onNodeWithTag("angle").performTextReplacement("-"); text("Turn").assertIsNotEnabled()
+        compose.onNodeWithTag("angle").performImeAction(); compose.runOnIdle { assertEquals(12.5f, -o.rotZ) } // nothing to turn by yet
+        compose.onNodeWithTag("angle").performTextReplacement("-999"); text("Turn").assertIsNotEnabled()
+        compose.onNodeWithTag("angle").performTextReplacement("1a2"); text("Turn").assertIsEnabled()
+        compose.onNodeWithTag("angle").performTextReplacement("999"); text("Turn").assertIsNotEnabled(); compose.onNodeWithContentDescription("Close").performClick()
+        // Past the half turn it goes on from the other end; another axis starts from here, at nothing.
+        text("−90° Z").performClick(); text("−90° Z").performClick(); text("167.5°").assertExists()
+        text("+90° Z").performClick(); text("+90° Z").performClick(); text("-12.5°").assertExists() // and back again, past the other end
+        text("Y").performClick(); text("0°").assertExists(); text("−45° Y").performClick(); compose.runOnIdle { assertEquals(31.01f, o.worldBounds().size.z, 0.01f) }
+        text("−45° Y").assertExists(); text("-45°").performClick(); text("From -360 to 360 degrees, counter-clockwise seen from behind.").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
+        text("X").performClick(); text("0°").performClick(); text("From -360 to 360 degrees, counter-clockwise seen from the right.").assertExists(); compose.onNodeWithContentDescription("Close").performClick()
+        text("Done").performClick(); text("Lay on face").assertExists()
+        text("Rotate").performClick(); compose.runOnIdle { studio.addSample("Robbie", Shapes.box(20f, 20f, 20f)) }
+        text("Robbie").assertExists(); text("Lay on face").assertExists() // the panel was for the other object
+    }
+
+    @Test fun whatTakesLongerSaysSoAndCanBeCancelled() {
+        var cancelled = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(io.github.gccammelli.pandy.LocalPlatform provides ui) { AppTheme { Working("Finding the best way up", androidx.compose.ui.Modifier) { cancelled++ } } }
+        }
+        compose.mainClock.advanceTimeBy(100); text("Finding the best way up").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(400); text("Finding the best way up").assertExists(); text("Cancel").performClick()
+        compose.mainClock.advanceTimeBy(100); assertEquals(1, cancelled)
+    }
+
+    @Test fun layOnFaceOffersTheSidesUntilOneIsTappedOrItIsCancelled() {
+        studio.addSample("Slab", Shapes.box(40f, 30f, 10f)); show()
+        val o = scene.objects.single()
+        text("Lay on face").performClick(); compose.waitForMain { scene.offeredSides != null }
+        assertEquals(1, count("Tap the blue side that should lie on the plate.")); text("Delete").assertDoesNotExist()
+        evidence("lay-on-face")
+        text("Cancel").performClick(); compose.runOnIdle { assertNull(scene.offeredSides) }; text("Lay on face").assertExists()
+        text("Lay on face").performClick(); compose.waitForMain { scene.offeredSides != null }
+        // A finger on the side that faces the viewer.
+        compose.runOnIdle {
+            val v = plateView()!!
+            val cam = v.javaClass.getDeclaredField("camera").also { it.isAccessible = true }.get(v) as io.github.gccammelli.pandy.studio.studio.OrbitCamera
+            cam.width = 400; cam.height = 300
+            val p = cam.viewProj().transformPoint(io.github.gccammelli.pandy.studio.model.Vec3(o.x, o.y - 15f, 5f))
+            val x = (p.x + 1f) / 2f * cam.width; val y = (1f - p.y) / 2f * cam.height
+            listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP).forEach { v.dispatchTouchEvent(android.view.MotionEvent.obtain(0L, 0L, it, x, y, 0)) }
+        }
+        compose.runOnIdle { assertEquals(30f, o.worldBounds().size.z, 0.01f); assertNull(scene.offeredSides); assertEquals(o.id, scene.selected) }
+        text("Lay on face").assertExists()
+    }
+
+    @Test fun autoOrientTurnsTheObjectOrTheWholePlateAndSaysWhenNothingIsBetter() {
+        studio.addSample("Tower", Shapes.box(10f, 10f, 60f)); show()
+        val o = scene.objects.single()
+        text("Auto orient").performClick(); compose.waitForMain { studio.orienter.busy == null }
+        compose.runOnIdle { assertEquals(10f, o.worldBounds().size.z, 0.01f) }
+        text("Auto orient").performClick(); compose.waitForMain { studio.notice != null }
+        text("Tower already stands the way it prints best.").assertExists(); compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.runOnIdle { o.rotation = io.github.gccammelli.pandy.studio.model.Rotation.NONE; scene.selected = null }
+        text("Auto orient").performClick(); compose.waitForMain { studio.orienter.busy == null }
+        compose.runOnIdle { assertEquals(10f, o.worldBounds().size.z, 0.01f); scene.objects.clear() }
+        text("Auto orient").assertIsNotEnabled()
     }
 
     @Test fun deselectingShowsThePlateToolsWhichArrangeAndClear() {
@@ -357,9 +447,9 @@ class PlateScreenTest {
     }
 
     @Test fun whileSlicingNothingOnThePlateCanBeChanged() {
-        cube(); show()
+        cube(); show(); text("Rotate").performClick()
         val o = scene.objects.single(); val x = o.x; val y = o.y
-        val controls = listOf("X1 Carbon", "0.4 mm", "PLA", "Plate 1", "+90° Z", "Duplicate")
+        val controls = listOf("X1 Carbon", "0.4 mm", "PLA", "Plate 1", "+90° Z", "Done")
         fun middle(t: String) = compose.onAllNodesWithText(t).onFirst().fetchSemanticsNode().boundsInRoot.center
         val places = controls.map(::middle)
         val slicing = SliceState.Running("Generating walls", .4f)
@@ -424,6 +514,27 @@ class PlateScreenTest {
         assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
         text("Cancel").performClick()
         compose.runOnIdle { assertEquals(SliceState.Idle, studio.state) }
+    }
+
+    @Test @Config(qualifiers = "w640dp-h360dp-land") fun findingTheBestWayUpCanBeCancelledOnASmallPhoneHeldSideways() {
+        // Work that never gets its turn again once held, so the card stays up.
+        var held = false
+        val main = Dispatchers.Main
+        val scope = CoroutineScope(SupervisorJob() + object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { if (!held) main.dispatch(context, block) }
+        })
+        val busy = loadedStudio(host, scope = scope)
+        busy.addSample("Mochi", Shapes.box(20f, 20f, 20f))
+        show(busy)
+        held = true
+        compose.runOnIdle { busy.orienter.auto() }
+        compose.waitForMain { count("Finding the best way up") > 0 } // it shows after a moment, not for quick work
+        text("Finding the best way up").assertIsDisplayed()
+        val cancel = text("Cancel").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(cancel.boundsInRoot.height >= cancel.size.height) // whole, not a strip of it
+        text("Cancel").performClick()
+        compose.runOnIdle { assertNull(busy.orienter.busy) }
+        scope.cancel()
     }
 
     @Test fun aNoticeFromOpeningFilesCanBeDismissed() {

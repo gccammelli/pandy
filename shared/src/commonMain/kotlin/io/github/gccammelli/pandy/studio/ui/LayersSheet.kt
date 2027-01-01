@@ -113,7 +113,7 @@ fun LayersSheet(studio: Studio, o: PlateObject, onDismiss: () -> Unit) = Sheet(o
 
         Gap(16.dp)
         if (studio.scene.objects.size > 1) T("Use these on every object of the plate", 15.sp, C.Accent, FontWeight.Medium, Modifier.clickable { studio.shareLayers(o.id) }.padding(vertical = 10.dp))
-        if (!layers.isUniform) T("Reset to uniform layers", 15.sp, C.Red, FontWeight.Medium, Modifier.clickable { studio.setLayers(o.id, LayerHeights.UNIFORM) }.padding(vertical = 10.dp).testTag("layers-reset"))
+        if (!layers.isUniform) T("Reset to uniform layers", 15.sp, C.Red, FontWeight.Medium, Modifier.clickable { studio.resetLayers(o.id) }.padding(vertical = 10.dp).testTag("layers-reset"))
         Gap(12.dp)
     }
 }

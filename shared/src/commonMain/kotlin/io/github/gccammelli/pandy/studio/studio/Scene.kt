@@ -11,8 +11,14 @@ import androidx.compose.runtime.snapshots.Snapshot
 import io.github.gccammelli.pandy.studio.gcode.GcodeModel
 import io.github.gccammelli.pandy.studio.io.SceneObject
 import io.github.gccammelli.pandy.studio.model.Box
+import io.github.gccammelli.pandy.studio.model.D3
+import io.github.gccammelli.pandy.studio.model.FlatSide
+import io.github.gccammelli.pandy.studio.model.Hull
 import io.github.gccammelli.pandy.studio.model.Mat4
 import io.github.gccammelli.pandy.studio.model.Mesh
+import io.github.gccammelli.pandy.studio.model.P2
+import io.github.gccammelli.pandy.studio.model.Planar
+import io.github.gccammelli.pandy.studio.model.Rotation
 import io.github.gccammelli.pandy.studio.model.Vec3
 
 /**
@@ -63,40 +69,82 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
     var scale by mutableStateOf(Vec3(1f, 1f, 1f))
     /** 0-based filament (AMS slot in the job) this object prints with. */
     var filament by mutableIntStateOf(0)
-    /** How this object's layer heights are made: uniform, adaptive, ranges or a profile from its file. */
-    var layers by mutableStateOf(io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM)
+    private var ownLayers by mutableStateOf(io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM)
+    /**
+     * How this object's layer heights are made: uniform, adaptive, ranges or a profile from its file. That profile is for
+     * the object as it stood in the file: tipped over, the object goes without it, and has it back when it stands up again,
+     * whatever other layer settings change meanwhile. Only [resetLayers] then drops it.
+     */
+    var layers: io.github.gccammelli.pandy.studio.layers.LayerHeights
+        get() = ownLayers.let { if (it.imported != null && (it.adaptive != null || !rotation.upright)) it.copy(imported = null) else it }
+        set(value) { ownLayers = if (value.imported == null && layers.imported == null) value.copy(imported = ownLayers.imported) else value }
+
+    /** Back to uniform layers, without the file's profile too. */
+    fun resetLayers() { ownLayers = io.github.gccammelli.pandy.studio.layers.LayerHeights.UNIFORM }
+
+    /** How the object is turned; [rotX], [rotY] and [rotZ] in one. */
+    var rotation: Rotation
+        get() = Rotation.of(rotX, rotY, rotZ)
+        set(value) { value.degrees().let { rotX = it.x; rotY = it.y; rotZ = it.z } }
+
+    /** Turns the object, no more than it takes, until its own direction [down] (before any rotation) faces the bed. */
+    fun face(down: D3) { rotation = Rotation.between(rotation * down, D3.DOWN) * rotation }
+
+    /** The mesh's hull once it has been worked out; its [Known.hull] is null when the mesh has none. */
+    class Known(val hull: Hull?)
+    var hull: Known? = null
 
     private fun orientation() = Mat4.rotationZ(rotZ) * Mat4.rotationY(rotY) * Mat4.rotationX(rotX) * Mat4.scale(scale.x, scale.y, scale.z)
 
-    /** Bounds after rotation and scale, before moving on the bed. */
-    fun localBounds(): Box = mesh.transformed(orientation()).bounds()
+    private var boundsMemo: Pair<List<Any>, Box>? = null
+
+    /** Bounds after rotation and scale, before moving on the bed. Kept until the object turns or is scaled. */
+    fun localBounds(): Box {
+        val key = listOf(rotX, rotY, rotZ, scale)
+        boundsMemo?.let { (k, v) -> if (k == key) return v }
+        return mesh.bounds(orientation()).also { boundsMemo = key to it }
+    }
 
     fun transform(): Mat4 {
         val b = localBounds()
         return Mat4.translation(x - b.center.x, y - b.center.y, -b.min.z) * orientation()
     }
 
-    fun worldBounds(): Box = mesh.transformed(transform()).bounds()
+    fun worldBounds(): Box {
+        val b = localBounds(); if (b.isEmpty) return b
+        val move = Vec3(x - b.center.x, y - b.center.y, -b.min.z)
+        return Box(b.min + move, b.max + move)
+    }
 
+    private var outlineMemo: Pair<List<Any>, List<io.github.gccammelli.pandy.studio.model.P2>>? = null
     private var footprintMemo: Pair<List<Any>, Pair<List<io.github.gccammelli.pandy.studio.model.P2>, Double>>? = null
 
     /**
-     * The object's outline on the bed (convex hull of its placed mesh) and its height, for the by-object check. Kept
-     * until the object moves, turns or is scaled: a drag asks for it at every frame.
+     * The object's outline on the bed (convex hull of its placed mesh) and its height. The outline's shape is kept until
+     * the object turns or is scaled, and only moved with it: a drag asks for it at every frame.
      */
     fun footprint(): Pair<List<io.github.gccammelli.pandy.studio.model.P2>, Double> {
         val key = listOf(x, y, rotX, rotY, rotZ, scale)
         footprintMemo?.let { (k, v) -> if (k == key) return v }
-        val placed = mesh.transformed(transform())
-        val p = placed.positions
-        val pts = (0 until placed.vertexCount).map { io.github.gccammelli.pandy.studio.model.P2(p[it * 3].toDouble(), p[it * 3 + 1].toDouble()) }
-        val out = io.github.gccammelli.pandy.studio.model.Planar.hull(pts) to placed.bounds().size.z.toDouble()
+        val b = localBounds()
+        val dx = (x - b.center.x).toDouble(); val dy = (y - b.center.y).toDouble()
+        val out = outline().map { io.github.gccammelli.pandy.studio.model.P2(it.x + dx, it.y + dy) } to (b.max.z - b.min.z).toDouble()
         footprintMemo = key to out
         return out
     }
 
+    /** The outline after rotation and scale, before moving on the bed. */
+    private fun outline(): List<io.github.gccammelli.pandy.studio.model.P2> {
+        val key = listOf(rotX, rotY, rotZ, scale)
+        outlineMemo?.let { (k, v) -> if (k == key) return v }
+        val placed = mesh.transformed(orientation())
+        val p = placed.positions
+        val pts = (0 until placed.vertexCount).map { io.github.gccammelli.pandy.studio.model.P2(p[it * 3].toDouble(), p[it * 3 + 1].toDouble()) }
+        return io.github.gccammelli.pandy.studio.model.Planar.hull(pts).also { outlineMemo = key to it }
+    }
+
     fun copy(newId: Long) = PlateObject(newId, name, mesh).also {
-        it.x = x; it.y = y; it.rotX = rotX; it.rotY = rotY; it.rotZ = rotZ; it.scale = scale; it.filament = filament; it.layers = layers
+        it.x = x; it.y = y; it.rotX = rotX; it.rotY = rotY; it.rotZ = rotZ; it.scale = scale; it.filament = filament; it.ownLayers = ownLayers; it.hull = hull
     }
 
     companion object {
@@ -116,7 +164,11 @@ class PlateObject(val id: Long, name: String, val mesh: Mesh) {
 class PlacedModel(val name: String, val mesh: Mesh, val bounds: Box, val layers: io.github.gccammelli.pandy.studio.layers.LayerHeights) {
     companion object {
         fun of(obj: SceneObject): PlacedModel {
-            val world = obj.mesh.transformed(obj.transform)
+            val moved = obj.mesh.transformed(obj.transform)
+            // A mirroring turns every triangle inside out: its corners go the other way round again, so it still faces outwards.
+            val m = obj.transform.m
+            val mirrored = m[0] * (m[5] * m[10] - m[6] * m[9]) - m[4] * (m[1] * m[10] - m[2] * m[9]) + m[8] * (m[1] * m[6] - m[2] * m[5]) < 0
+            val world = if (!mirrored) moved else Mesh(moved.positions, IntArray(moved.indices.size) { moved.indices[if (it % 3 == 0) it else if (it % 3 == 1) it + 1 else it - 1] })
             val b = world.bounds()
             return PlacedModel(obj.name, world.transformed(Mat4.translation(-b.center.x, -b.center.y, -b.min.z)), b, obj.layers)
         }
@@ -124,6 +176,37 @@ class PlacedModel(val name: String, val mesh: Mesh, val bounds: Box, val layers:
 }
 
 enum class ViewMode { PREPARE, PREVIEW }
+
+/** The [sides] [target] can be laid on, shown on it until one is tapped ([choose]). */
+class OfferedSides(val target: PlateObject, val sides: List<FlatSide>, val choose: (FlatSide) -> Unit) {
+    /**
+     * The sides as the 3D view draws them, in the object's own coordinates: a little smaller than they are, so neighbours
+     * don't run together, and just off the surface.
+     */
+    val mesh: Mesh = run {
+        val b = target.mesh.bounds().size; val off = maxOf(b.x, b.y, b.z) * 0.002
+        val p = sides.flatMap { s ->
+            val middle = s.corners.reduce { a, c -> a + c } * (1.0 / s.corners.size)
+            s.corners.map { c -> middle + (c - middle) * 0.94 + s.normal * off }
+        }
+        Mesh(FloatArray(p.size * 3) { i -> p[i / 3].let { if (i % 3 == 0) it.x else if (i % 3 == 1) it.y else it.z }.toFloat() }, IntArray(p.size) { it })
+    }
+
+    /** The side the ray from [origin] towards [direction] (on the bed) meets first, from outside. */
+    fun hit(origin: Vec3, direction: Vec3): FlatSide? {
+        // In the object's own coordinates, where the sides are.
+        val back = target.transform().inverted() ?: return null
+        val o = D3(back.transformPoint(origin)); val d = D3(back.transformDirection(direction))
+        return sides.mapNotNull { s ->
+            val towards = s.normal.dot(d)
+            if (towards >= 0) return@mapNotNull null // seen from behind
+            val at = s.normal.dot(s.corners[0] - o) / towards; if (at <= 0) return@mapNotNull null
+            val p = o + d * at
+            val inside = s.corners.indices.step(3).any { i -> (0..2).all { k -> (s.corners[i + (k + 1) % 3] - s.corners[i + k]).cross(p - s.corners[i + k]).dot(s.normal) >= 0 } }
+            if (inside) at to s else null
+        }.minByOrNull { it.first }?.second
+    }
+}
 
 /** One build plate of the project: its objects, and the name the project gave it (blank when it has none). */
 class ScenePlate(name: String = "") {
@@ -152,11 +235,27 @@ class Scene {
     /** Filament colours as #RRGGBB, by filament index. */
     var colors by mutableStateOf(listOf("#E0409C"))
     var version by mutableIntStateOf(0)
+    private var offered by mutableStateOf<OfferedSides?>(null)
+    /** The sides being offered to lay an object on: only while that object is selected and the plate can be edited. */
+    val offeredSides get() = offered?.takeIf { it.target.id == selected && it.target in objects && mode == ViewMode.PREPARE }
     private var nextId = 1L
 
-    fun touch() { version++ }
+    fun touch() {
+        // Sides offered on an object that is gone must not keep its mesh in memory.
+        offered?.let { o -> if (plates.none { o.target in it.objects }) offered = null }
+        version++
+    }
     fun newId() = nextId++
     val selection get() = objects.firstOrNull { it.id == selected }
+
+    fun offerSides(sides: OfferedSides?) { offered = sides; touch() }
+
+    /** A tap along a ray of the 3D view while sides are offered: lays the object on the one it meets, if any. False when none are offered. */
+    fun tapSide(origin: Vec3, direction: Vec3): Boolean {
+        val sides = offeredSides ?: return false
+        sides.hit(origin, direction)?.let(sides.choose)
+        return true
+    }
 
     fun add(o: PlateObject) { objects.add(o); selected = o.id; touch() }
     fun remove(id: Long) { plates.forEach { p -> p.objects.removeAll { it.id == id } }; if (selected == id) selected = null; touch() }
@@ -241,7 +340,9 @@ class Scene {
     fun outside(): List<PlateObject> = objects.filter { o ->
         val b = o.worldBounds()
         b.min.x < bed.originX - 0.01f || b.min.y < bed.originY - 0.01f || b.max.x > bed.originX + bed.width + 0.01f ||
-            b.max.y > bed.originY + bed.depth + 0.01f || b.max.z > bed.height + 0.01f || bed.excludes(b.min.x, b.min.y, b.max.x, b.max.y)
+            b.max.y > bed.originY + bed.depth + 0.01f || b.max.z > bed.height + 0.01f ||
+            // A turned object's box has empty corners: only its outline counts.
+            bed.excludes(b.min.x, b.min.y, b.max.x, b.max.y) && Planar.hullHull(o.footprint().first, Planar.hull(bed.exclude.map { (x, y) -> P2(x.toDouble(), y.toDouble()) })) == 0.0
     }
 
     /** The plate being edited as the slicer gets it: every object with its final placement. */

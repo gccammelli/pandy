@@ -330,7 +330,7 @@ class StudioLogicTest {
             assertEquals(before, state()); assertEquals(plates, s.scene.plates.toList())
         }
         // A sample joins what is there, and arranges it: here it is an old model that can't be looked at any more.
-        s.scene.objects[1].mesh.indices[0] = 99
+        s.scene.objects[1].mesh.indices[0] = 99; s.scene.objects[1].rotZ = 90f // turned, so its size has to be measured again
         assertFailsWith<IllegalArgumentException> { s.addSample("four", Shapes.box(5f, 5f, 5f)) }
         assertEquals(before, state())
         s.addSample("five", cube, replace = true); assertEquals(listOf("five"), s.scene.allObjects.map { it.name })

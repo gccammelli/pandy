@@ -11,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -96,6 +97,22 @@ G1 X0 Y2 Z0.4 E0.5
         assertEquals(3, cache.size)
         r.frame = frame(objects = 1); r.onDrawFrame(null)
         assertEquals(1, cache.size)
+    }
+
+    @Test fun offeredSidesAreDrawnWithTheObjectsAndDroppedAfterwards() {
+        val r = renderer(); val objects = frame(); val sides = Shapes.box(9f, 9f, 9f)
+        r.frame = Frame(objects.bed, objects.objects, objects.colors, 0, null, 1, 1, false, emptySet(), sides to Mat4.identity()); r.onDrawFrame(null)
+        assertEquals(setOf(objects.objects[0].first, sides), (field(r, "meshCache") as Map<*, *>).keys.toSet())
+        r.frame = objects; r.onDrawFrame(null)
+        assertEquals(setOf<Any?>(objects.objects[0].first), (field(r, "meshCache") as Map<*, *>).keys.toSet())
+    }
+
+    @Test fun theObjectWhoseSidesAreOfferedIsGreySoTheBlueShows() {
+        val r = renderer(); val two = frame(objects = 2)
+        val choosing = Frame(two.bed, two.objects, two.colors, 0, null, 1, 1, false, emptySet(), Shapes.box(9f, 9f, 9f) to Mat4.identity())
+        val grey = r.colorOf(choosing, 0)
+        assertTrue(grey[0] == grey[1] && grey[1] == grey[2])
+        assertContentEquals(two.colors[0], r.colorOf(choosing, 1)); assertContentEquals(two.colors[0], r.colorOf(two, 0))
     }
 
     @Test fun missingColoursFallBackToTheFirstOne() {
