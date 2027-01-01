@@ -1911,6 +1911,50 @@ class ScreenTest {
         } finally { Repo.setFilamentPreset(printer.serial,before) }
     }
 
+    /** The phone's slicer plugin with the real gate; it says what it can do once [answer] is there, also to one who no longer listens. */
+    private fun busyPhoneSlicerUi(answer: kotlinx.coroutines.CompletableDeferred<Unit>): PlatformUi {
+        val gate = PhoneExchangeGate()
+        return object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = true
+            override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?) = gate.run(action) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { answer.await() }
+                PhoneSlicerResponse("""{"version":1,"filaments":true,"settings":[{"group":"Strength","key":"wall_loops","label":"Wall loops","type":"integer","min":1,"max":20}]}""")
+            }
+        }
+    }
+
+    /** Picks a spool of another material on the phone's slicer; [open] comes before and [then] after the slicer is asked about it. */
+    private fun asksTheBusyPhoneSlicer(open: () -> Unit = {}, then: () -> Unit) {
+        val (slot,spool) = printer.loadedSpools().first { it.second.type != "PLA" && isAmsTrayId(it.first) }
+        val before = Repo.filamentPreset(printer.serial); val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        Repo.setFilamentPreset(printer.serial,mapOf(filamentKey("PLA","#FFFFFF") to slot))
+        try {
+            prepareRealPrint("[]",keepAms=true,ui=busyPhoneSlicerUi(answer),beforePrint={
+                open()
+                compose.onAllNodes(isToggleable()).onFirst().performScrollTo().performClick(); compose.waitForIdle()
+                compose.onNodeWithText("Print current plate",substring=false).assertIsNotEnabled()
+                then()
+                answer.complete(Unit)
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Wall loops").fetchSemanticsNodes().isNotEmpty() ||
+                    compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings",substring=true).fetchSemanticsNodes().isNotEmpty() }
+                if (compose.onAllNodesWithText("Wall loops").fetchSemanticsNodes().isNotEmpty()) compose.onNodeWithText("Done").performClick()
+                compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Bambu Studio's ${spool.type} settings",substring=true).fetchSemanticsNodes().isNotEmpty() }
+            })
+        } finally { answer.complete(Unit); Repo.setFilamentPreset(printer.serial,before) }
+    }
+
+    @Test fun theAdvancedSettingsOpenWhileThePhoneSlicerIsAskedAboutTheSpool() = asksTheBusyPhoneSlicer {
+        compose.onNodeWithText("Advanced slicer settings").performScrollTo().performClick(); compose.waitForIdle()
+        compose.onNodeWithText("already running",substring=true).assertDoesNotExist()
+        compose.onNodeWithText("Match my filament").assertDoesNotExist() // they are open
+    }
+
+    @Test fun thePhoneSlicerIsAskedAboutTheSpoolAfterTheAdvancedSettingsWereLeftUnanswered() = asksTheBusyPhoneSlicer(open={
+        compose.onNodeWithText("Advanced slicer settings").performScrollTo().performClick(); compose.waitForIdle()
+        compose.onNodeWithContentDescription("Back").performClick(); compose.waitForIdle()
+    }) {}
+
     @Test fun aFileForAThirdMaterialIsNotPrintedAlthoughTheSlicerConfirmsTheSpool() =
         printForTheSpool({ """[{"type":"${it.type}","id":"${it.filamentId.orEmpty()}","color":"","preset":"Generic ${it.type}"},null]""" },{ "Third" }) { _,_,_,closed ->
             org.junit.Assert.assertTrue(messages.toString(),messages.any { it.contains("was sliced for Third") })

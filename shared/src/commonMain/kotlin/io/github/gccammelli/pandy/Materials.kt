@@ -90,7 +90,7 @@ internal fun spoolsConfirmed(info: JsonObject?, requested: List<SpoolProfile?>):
     val applied = info?.get("applied_filaments") as? JsonArray ?: return false
     return applied.size == requested.size && requested.indices.all { i ->
         val want = requested[i]; val got = applied[i] as? JsonObject
-        if (want == null) got == null else got != null && sameMaterial(got.s("type"), want.type) && got.s("id") == want.id && !got.s("preset").isNullOrBlank()
+        if (want == null) applied[i] is JsonNull else got != null && sameMaterial(got.s("type"), want.type) && got.s("id") == want.id && !got.s("preset").isNullOrBlank()
     }
 }
 
