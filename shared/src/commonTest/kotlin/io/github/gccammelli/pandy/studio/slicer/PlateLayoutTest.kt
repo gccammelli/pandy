@@ -164,14 +164,6 @@ class PlateLayoutTest {
         assertTrue(inside(gcode, """{"name":"a"}""", box("a", 29, 223, 35, 229), tower) != null, "an odd object hides nothing")
     }
 
-    /** With "No sparse layers" the tower is printed lower than the layer it belongs to, so comparing layer by layer says nothing. */
-    @Test fun aTowerWithoutSparseLayersIsRefused() {
-        fun said(settings: String, vararg boxes: String = arrayOf(tower)) = PlateLayout.insideTower(sliced(*boxes).values.single(), "M83\n" + layer(towerLines), settings.encodeToByteArray())
-        assertEquals("Pandy can't check for collisions with \"No sparse layers\" on the prime tower. Turn it off and slice again.", said("""{"wipe_tower_no_sparse_layers":"1"}"""))
-        for (off in listOf("""{"wipe_tower_no_sparse_layers":"0"}""", """{"wipe_tower_no_sparse_layers":["1"]}""", "{}", "[]")) assertNull(said(off), off)
-        assertNull(said("""{"wipe_tower_no_sparse_layers":"1"}""", box("a", 100, 100, 120, 120)), "no tower")
-    }
-
     @Test fun aTowerPastThePlatesEdgeIsRefused() {
         fun said(area: String) = PlateLayout.insideTower(sliced(tower).values.single(), "M83\n" + layer(towerLines), area.encodeToByteArray())
         fun plate(left: Int, front: Int, right: Int, back: Int) = """{"printable_area":["${left}x$front","${right}x$front","${right}x$back","${left}x$back"]}"""

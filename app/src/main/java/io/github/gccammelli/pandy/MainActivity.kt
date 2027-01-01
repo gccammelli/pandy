@@ -34,7 +34,7 @@ open class MainActivity : ComponentActivity(), PlatformUi {
     override val phoneSlicerSupported get() = true
     override fun phoneSlicerAvailable() = studioPlugin.available()
     override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?): PhoneSlicerResponse = withContext(Dispatchers.Main) {
-        phoneGate.run(action) {
+        phoneGate.run {
             when (action) {
                 "CAPABILITIES_V1" -> PhoneSlicerResponse(studioPlugin.capabilities().toString(), null)
                 "SLICE_V1" -> studioPlugin.serverSlice(request, model ?: throw ApiException("Choose a model before slicing."))
