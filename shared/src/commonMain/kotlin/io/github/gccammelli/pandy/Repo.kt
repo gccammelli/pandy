@@ -343,6 +343,14 @@ object Repo {
     /** Print alerts, and the background connection that makes them possible. On unless the user turned it off. */
     val notify get() = store.settings.getString("notify") != "false"
     fun setNotify(value: Boolean) = store.settings.putString("notify", value.toString())
+    /** Whether alerts of this kind are wanted, while [notify] is on. On unless the user turned them off. */
+    fun alertOn(type: PrintEventType) = readSetting(alertKey(type)) != "false"
+    fun setAlertOn(type: PrintEventType, on: Boolean) = writeSetting(alertKey(type), on.toString())
+    private fun alertKey(type: PrintEventType) = "notify_" + when (type) {
+        PrintEventType.FINISH -> "finish"
+        PrintEventType.FAILED -> "failed"
+        PrintEventType.PAUSED, PrintEventType.ATTENTION -> "attention"
+    }
     /** Pandy should stay connected with the screen off, to send alerts. */
     val watching get() = notifier != null && notify && connected && !demo
 
@@ -458,7 +466,7 @@ object Repo {
         for (p in now) {
             // Followed also while nothing is shown: what was on the screen is not news afterwards.
             val event = alerts.next(before?.firstOrNull { it.serial == p.serial }, p) ?: continue
-            if (demo || !notify) continue
+            if (demo || !notify || !alertOn(event.type)) continue
             remember(PastAlert(Clock.System.now().toEpochMilliseconds(), p.serial, event.title, event.text))
             if (!visible) notifier?.showEvent(event)
         }

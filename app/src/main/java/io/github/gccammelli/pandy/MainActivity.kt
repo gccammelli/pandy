@@ -176,6 +176,10 @@ open class MainActivity : ComponentActivity(), PlatformUi {
         watchInBackground(true)
     }
 
+    // Not these names alone: inside the activity they would call themselves.
+    override fun printerStatusShown() = applicationContext.printerStatusShown()
+    override fun openPrinterStatusSettings() = startActivity(applicationContext.printerStatusSettings())
+
     override val appVersion: String get() = BuildConfig.VERSION_NAME
     override fun openUrl(url: String) = startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
 
