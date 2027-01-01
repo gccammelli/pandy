@@ -1761,6 +1761,83 @@ class ScreenTest {
         assertEquals(0,startedPrints()); org.junit.Assert.assertFalse(closed.get())
     }
 
+    @Test fun cancellingTheHotendWarningLeavesThePrintSheetReady() {
+        val store = Repo::class.java.getDeclaredField("store").apply { isAccessible = true }.get(Repo) as PlatformStorage
+        val keys = listOf("demo", "mode", "lan_printers", "lan_serial", "lan_ip", "lan_model", "lan_name")
+        val before = keys.associateWith { store.settings.getString(it) }
+        val backendField = Repo::class.java.getDeclaredField("directBackend").apply { isAccessible = true }
+        val previousBackend = backendField.get(Repo)
+        val serial = "32XTEST00000000"
+        // A directly connected H3C whose hotends haven't been confirmed, which is a warning.
+        val report = buildJsonObject {
+            putJsonObject("print") {
+                put("command", "push_status"); put("msg", 0); put("gcode_state", "IDLE")
+                putJsonObject("device") {
+                    putJsonObject("holder") { put("info2", 16355); put("stat", 0) }
+                    putJsonObject("nozzle") {
+                        put("state", 0); put("hc", 511); put("exist", 511 shl 16)
+                        putJsonArray("info") { repeat(9) { k -> addJsonObject { put("addr_id", k); put("id", 16 + k); put("diameter", 0.4); put("type", "HS01"); put("stat", 1); put("snow", 65535) } } }
+                    }
+                }
+                putJsonObject("ams") { putJsonArray("ams") { addJsonObject {
+                    put("id", "32"); put("info", "240002006")
+                    putJsonArray("tray") { repeat(9) { k -> addJsonObject { put("id", "$k"); put("tray_type", "PLA"); put("tray_color", "FFFFFFFF") } } }
+                } } }
+            }
+        }.toString()
+        val link = object : LanLink {
+            private var told: (String) -> Unit = {}
+            override suspend fun run(onConnected: () -> Unit, onMessage: (String) -> Unit) { told = onMessage; onConnected(); onMessage(report); kotlinx.coroutines.awaitCancellation() }
+            override fun publish(payload: String) { if ("pushall" in payload) told(report) } // asked again, it answers again
+            override fun close() {}
+        }
+        val sliced = zipStored(listOf(
+            "Metadata/plate_1.gcode" to "G28\nG29\n".encodeToByteArray(),
+            "Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA"],"required_nozzle_HRC":["3"]}""".encodeToByteArray(),
+            "Metadata/slice_info.config" to """<config><plate><metadata key="index" value="1"/><filament id="1" type="PLA" group_id="0" nozzle_diameter="0.40" volume_type="Standard"/></plate></config>""".encodeToByteArray()))
+        val ui = object : PlatformUi by platform {
+            override val phoneSlicerSupported = true
+            override fun phoneSlicerAvailable() = true
+            override suspend fun phoneSlicer(action: String, request: String, model: ByteArray?): PhoneSlicerResponse {
+                if (action == "CAPABILITIES_V1") return PhoneSlicerResponse("""{"version":1,"settings":[{"group":"Strength","key":"wall_loops","label":"Wall loops","type":"integer","min":1,"max":20}]}""")
+                val asked = json.parseToJsonElement(request).jsonObject
+                return PhoneSlicerResponse(buildJsonObject {
+                    put("version", 1); put("source_plate", asked.getValue("plate")); put("printer", asked.getValue("printer")); put("bed_type", asked.getValue("bed_type"))
+                    put("project_preserved", true); put("output_plate", 1); put("applied_settings", JsonObject(emptyMap()))
+                    put("filaments", json.parseToJsonElement("""[{"id":1,"type":"PLA","color":"#FFFFFF"}]"""))
+                }.toString(), sliced)
+            }
+        }
+        try {
+            Repo.setSetting("demo", "false"); Repo.setSetting("mode", "lan"); Repo.setSetting("lan_printers", "[]"); Repo.setSetting("lan_serial", null)
+            Repo.saveLan(LanConfig("127.0.0.1", serial, "code", "H3C", "Rack"))
+            backendField.set(Repo, null)
+            Repo.switchDirectPrinter(serial) { DirectPrinter(it, false, { link }) }
+            compose.waitUntil(10_000) { Repo.state.value.let { it.live && it.printer()?.model == "H3C" } }
+            val download = WebDownload(null, "Test model.3mf", null, modelBytes(mapOf("Metadata/project_settings.config" to """{"printer_model":"Bambu Lab H3C","filament_type":["PLA"],"filament_colour":["#FFFFFF"]}""".encodeToByteArray())), true)
+            compose.setContent { CompositionLocalProvider(LocalPlatform provides ui) { AppTheme {
+                PrintModelSheet(download, {}, slicerClient = null, storage = printerStorageFor { _, _ -> })
+            } } }
+            compose.waitUntil(5000) { compose.waitForIdle(); compose.onAllNodesWithText("Select a Print Profile").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Next").performClick()
+            compose.waitUntil(5000) { compose.waitForIdle(); runCatching { compose.onNodeWithText("Print current plate", substring = false).assertIsEnabled() }.isSuccess }
+            compose.onNodeWithText("Print current plate", substring = false).performClick()
+            compose.onNodeWithText("Start", substring = false).performClick()
+            compose.waitUntil(10_000) { compose.waitForIdle(); compose.onAllNodesWithText("Check before printing:").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Cancel", substring = false).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Check before printing:").assertDoesNotExist()
+            compose.onNodeWithText("Waiting for you…").assertDoesNotExist()
+            compose.onNodeWithText("Print current plate", substring = false).assertIsEnabled()
+        } finally {
+            Repo.stop()
+            (backendField.get(Repo) as? DirectPrinter)?.stop()
+            backendField.set(Repo, previousBackend)
+            before.forEach { (key, value) -> store.settings.putString(key, value) }
+            store.secrets.set("lan_code_$serial", null)
+        }
+    }
+
     /** The printer's own storage; [onWrite] gets every uploaded file. */
     private fun printerStorageFor(onWrite: (String, ByteArray) -> Unit): (LanConfig) -> PrinterStorage = { c ->
         assertEquals("127.0.0.1",c.ip)

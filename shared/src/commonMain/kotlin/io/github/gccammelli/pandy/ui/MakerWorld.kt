@@ -528,8 +528,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                         is RackPlan.Refused -> throw ApiException(plan.reason)
                         is RackPlan.Ready -> {
                             if (plan.warnings.isNotEmpty()) {
-                                step = Step.Ready // the question is asked as the slicer's are
-                                if (!acceptsWarnings(plan.warnings)) return@launch
+                                if (!acceptsWarnings(plan.warnings)) { step = Step.Ready; return@launch }
                                 step = Step.Starting
                                 refreshPrinter()
                             }

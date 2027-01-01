@@ -229,6 +229,8 @@ class RackTest {
         for (key in filament.keys) assertNull(RackJob.fromJson(JsonObject(whole + ("filaments" to JsonArray(listOf(JsonObject(filament - key)))))), key)
         assertNull(RackJob.fromJson(JsonObject(whole + ("filaments" to JsonArray(listOf(JsonPrimitive(1)))))))
         assertNull(rackJob("no json", sliceInfo(), 1))
+        assertNull(rackJob(settings().replace(""""40"""", """"-1""""), sliceInfo(), 1))
+        assertNull(RackJob.fromJson(job.copy(filaments = job.filaments.map { it.copy(hardness = -1) }).toJson()))
         assertNull(rackJob("""{"filament_type":["PLA"]}""", sliceInfo(), 1))
         assertNull(rackJob("""{"printer_model":"Bambu Lab H3C"}""", sliceInfo(), 1))
         assertNull(rackJob(settings(), sliceInfo().replace("""id="3"""", """id="4""""), 1))

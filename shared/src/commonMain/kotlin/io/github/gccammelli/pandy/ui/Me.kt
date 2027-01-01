@@ -227,7 +227,7 @@ fun ReprintSheet(p: Printer, f: CachedFile, close: () -> Unit) {
     // An H3C or P3C: the printer's own copy of the file says what it needs from the hotends, or it isn't printed.
     val toolRack = isToolRack(p.model)
     val direct = p.get(RACK_SENSOR) != null
-    val rackFile by produceState<Pair<Boolean, Repo.RackFile?>>(false to null, p.serial, f.path, info, toolRack, direct, p.printing) {
+    val rackFile by produceState<Pair<Boolean, Repo.RackFile?>>(false to null, p.serial, f.path, info, toolRack, direct, p.printing, p.online) {
         value = false to null
         // Not while it prints: it needs its file service itself.
         if (toolRack && direct && info != null && !p.printing) value = true to Repo.rackFile(p.serial, f, info.plate)
