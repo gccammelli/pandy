@@ -1,5 +1,8 @@
 package io.github.gccammelli.pandy.ui
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.selection.selectable
 import io.github.gccammelli.pandy.isToolRack
 import io.github.gccammelli.pandy.externalPickerLabel
 import androidx.compose.foundation.Canvas
@@ -403,7 +406,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         requireReady(Repo.state.value.printer())
     }
 
-    // Whether this phone or Pandy Slicer slices it, that is Bambu Studio.
+    // What Bambu Studio would print as solid is refused whichever slicer is chosen.
     val solidParts = remember(helpers, plate) { helpers?.on(plate)?.takeIf { !it.workInPrint } }
     val partsBlock = solidParts?.let { solidPartsBlock(it, inStudio = helpers?.all.takeIf { studioModel != null }) }
 
@@ -426,6 +429,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         val selectedBuildPlate = buildPlate
         val selectedPresets = presets
         val selectedSettings = slicerSettings.toMap()
+        val selectedEngine = Repo.slicerEngine
         val plainSpool = pickedSpool.takeIf { projectNow.filaments.isEmpty() }
         val profiles = if (replaced.isEmpty()) emptyList() else spoolProfiles(p, projectNow.filaments.size, replaced)
             ?: return err("The selected filament has changed. Review the print and try again.")
@@ -447,7 +451,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
                     val remotePath = withContext(Dispatchers.Default) { storage(to).uploadPrint(to.serial, filename, output, usbStorage = io.github.gccammelli.pandy.hasUsbStorage(to.model)) }
                     Triple(remotePath, details, emptyList()) // already asked, before the upload
                 } else withContext(Dispatchers.Default) { slicer!!.sliceAndUpload(bytes, selectedPlate, name, to, preset, buildPlateCode(selectedBuildPlate),
-                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles) }
+                    plainSpool?.second?.type, plainSpool?.second?.let { io.github.gccammelli.pandy.colorHex(it.color) }, selectedSettings, profiles, selectedEngine) }
                     .let { it.copy(third = plainMaterialWarning(plainSpool?.second?.type, it.second) + it.third) }
                 // Pandy Slicer has already put the file on the printer; it only prints once it is started. Slicing takes minutes
                 // and the question can stay open for long, so the printer and its spools are always read again here.
@@ -562,7 +566,13 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
         } catch (e: CancellationException) { throw e } catch (e: Exception) { false }
     }
     val replaces = slicesForSpools == true && spoolProfiles(p, pr.filaments.size, mismatches) != null
-    val replacedNote = if (replaces) replacementText(mismatches, (used ?: pr.filaments).size > 1) { chipLabel(p, it) } else null
+    val engine = if (phone) io.github.gccammelli.pandy.DEFAULT_ENGINE else Repo.slicerEngine
+    val slicerName = when {
+        phone -> "Bambu Studio on this phone".takeIf { phoneAvailable }
+        slicer != null -> "${io.github.gccammelli.pandy.engineName(engine)} on Pandy Slicer"
+        else -> null
+    }
+    val replacedNote = if (replaces) replacementText(mismatches, (used ?: pr.filaments).size > 1, io.github.gccammelli.pandy.engineName(engine)) { chipLabel(p, it) } else null
     val unknownNote = unknownMaterials(p, pr.filaments.map { it.first }, trays).filter { used == null || it.filament + 1 in used }
         .takeIf { it.isNotEmpty() }?.let { found -> unknownText(found) { chipLabel(p, it) } }
         // A plain model is sliced for the picked spool; without one the slicer takes its default, PLA.
@@ -597,7 +607,7 @@ fun PrintModelSheet(d: WebDownload, close: () -> Unit, slicerClient: io.github.g
             printer = { printerPicker = true }, filament = { filamentIndex = it; filamentPicker = true },
             leveling = leveling, setLeveling = { leveling = it }, flow = flow, setFlow = { flow = it }, timelapse = timelapse,
             setTimelapse = { timelapse = it }, back = { view = PrepareView.Profile },
-            slicerSettingsCount = slicerSettings.size, openSlicerSettings = { view = PrepareView.SlicerSettings },
+            slicerName = slicerName, slicerSettingsCount = slicerSettings.size, openSlicerSettings = { view = PrepareView.SlicerSettings },
             print = {
                 confirmPrint = true
             }, step = step, needsAccessCode = !isToolRack(p.model) && !Repo.demo && savedLan == null, canPrint = partsBlock == null && (Repo.demo || (!isToolRack(p.model) && step == Step.Ready && p.online && !p.controlBlocked && lan != null && (if (phone) phoneAvailable else slicer != null) && mappingReady && (!differs || slicesForSpools != null))), code = code,
@@ -735,7 +745,7 @@ private fun PrepareView(
     spools: List<Pair<Int, io.github.gccammelli.pandy.Spool>>, plainTray: Int?, pickTray: (Int) -> Unit,
     leveling: Boolean, setLeveling: (Boolean) -> Unit, flow: Boolean, setFlow: (Boolean) -> Unit, timelapse: Boolean,
     setTimelapse: (Boolean) -> Unit, back: () -> Unit, print: () -> Unit, step: Step,
-    slicerSettingsCount: Int, openSlicerSettings: () -> Unit,
+    slicerName: String?, slicerSettingsCount: Int, openSlicerSettings: () -> Unit,
     canPrint: Boolean, needsAccessCode: Boolean, code: String, setCode: (String) -> Unit, modelNotice: String?,
     partsBlock: String?, mismatchNote: String?, replacedNote: String?, setupNote: String?, setupGuide: String?, help: (String) -> Unit, printFailure: String?,
     getSlicer: (() -> Unit)? = null, openInStudio: (() -> Unit)? = null,
@@ -828,6 +838,7 @@ private fun PrepareView(
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = C.Sub)
             }
         }
+        if (slicerName != null) T("Slicer: $slicerName", 13.sp, C.Sub, modifier = Modifier.padding(22.dp, 6.dp))
         if (needsAccessCode) {
             Card(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), radius = 16.dp, padding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
                 OutlinedTextField(code, setCode, Modifier.fillMaxWidth(), enabled = editable, singleLine = true, label = { T("Printer access code", 14.sp, C.Sub) },
@@ -1179,15 +1190,26 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
     val scope = rememberCoroutineScope()
     val pl = LocalPlatform.current
     var phonePreferred by remember { mutableStateOf(Repo.phoneSlicerPreferred) }
+    var engine by remember { mutableStateOf(Repo.slicerEngine) }
+    var server by remember { mutableStateOf<io.github.gccammelli.pandy.SlicerHealth?>(null) } // what the slicer in use last said
+    var asked by remember { mutableStateOf(0) } // goes up when the slicer in use may be another one, or answers again
     val ha = Repo.haApi
     fun check(c: io.github.gccammelli.pandy.SlicerClient, saved: () -> Unit = {}) {
         busy = true; status = null; checkedAddOn = c.viaHa
         scope.launch {
-            runCatching { withContext(Dispatchers.Default) { c.health() } }
-                .onSuccess { v -> saved(); status = io.github.gccammelli.pandy.slicerConnected(c.viaHa, v) }
+            runCatching { withContext(Dispatchers.Default) { c.info() } }
+                .onSuccess { found ->
+                    saved(); status = io.github.gccammelli.pandy.slicerConnected(c.viaHa, found.version, found.orca?.version)
+                    asked++ // the check of the add-on says nothing about a typed address, which is used instead of it
+                }
                 .onFailure { status = it.message ?: it.toString() }
             busy = false
         }
+    }
+    LaunchedEffect(asked) {
+        val client = Repo.slicer ?: return@LaunchedEffect
+        // No answer, no choice to offer: "Check the add-on" and Save say what is wrong.
+        server = try { withContext(Dispatchers.Default) { client.info() } } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
     }
     Column(Modifier.verticalScroll(rememberScrollState()).imePadding().padding(20.dp)) {
         if (pl.phoneSlicerSupported) {
@@ -1201,6 +1223,21 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
                 else if (Repo.slicer != null) "The slicer plugin is not installed: Pandy uses the Home Assistant add-on or Docker slicer below until it is."
                 else "Install the Pandy slicer plugin (in the Studio tab) to use it for slicing."
             } else "Pandy uses the Home Assistant add-on or Docker slicer below.", 13.sp, C.Sub, lh = 18.sp)
+            Gap(24.dp)
+        }
+        // Also shown when OrcaSlicer was chosen and is gone, so that Bambu Studio can be chosen again.
+        val offersOrca = server?.offersOrca == true
+        if (offersOrca || engine != io.github.gccammelli.pandy.DEFAULT_ENGINE) {
+            T("Slicer on Pandy Slicer", 16.sp, weight = FontWeight.Medium)
+            Gap(4.dp)
+            listOf(io.github.gccammelli.pandy.DEFAULT_ENGINE, "orca").forEach { id ->
+                Row(Modifier.fillMaxWidth().selectable(engine == id, role = Role.RadioButton) { engine = id; Repo.setSlicerEngine(id) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(engine == id, onClick = null)
+                    Spacer(Modifier.width(12.dp)); T(io.github.gccammelli.pandy.engineName(id), 15.sp)
+                }
+            }
+            if (engine != io.github.gccammelli.pandy.DEFAULT_ENGINE && server != null && !offersOrca) T("This Pandy Slicer doesn't offer OrcaSlicer: nothing is sliced until it does, or you choose Bambu Studio.", 13.sp, C.Red, lh = 18.sp)
+            if (pl.phoneSlicerSupported) T("The plugin on this phone prints models with Bambu Studio.", 12.sp, C.Sub, lh = 17.sp)
             Gap(24.dp)
         }
         if (ha != null) {
@@ -1224,7 +1261,7 @@ fun SlicerScreen() = Page("Slicer", { Nav.back() }) {
         AccentButton(if (busy && !checkedAddOn) "Checking…" else "Save", enabled = !busy && url.isNotBlank()) {
             check(io.github.gccammelli.pandy.SlicerClient(url, token.ifBlank { null })) { Repo.setSlicer(url, token.ifBlank { null }) }
         }
-        if (Repo.slicerUrl != null) { Gap(12.dp); OutlineButton("Remove", C.Red) { Repo.setSlicer(null, null); url = ""; token = ""; status = null } }
+        if (Repo.slicerUrl != null) { Gap(12.dp); OutlineButton("Remove", C.Red) { Repo.setSlicer(null, null); url = ""; token = ""; status = null; server = null; asked++ } }
         Gap(16.dp)
         T("Setup guide ›", 14.sp, C.Blue, modifier = Modifier.clickable { pl.openUrl(guide("docs/slicer.md")) })
     }

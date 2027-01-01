@@ -39,6 +39,88 @@ class SlicerClientTest {
     }
     private val info = """{"plates":[{"index":2,"seconds":123,"grams":4.5,"filaments":[{"type":"PLA","grams":4.5}]}]}"""
 
+    private val withOrca = """{"ok":true,"version":"9","plain_plates":true,"engines":[{"id":"bambu","name":"Bambu Studio","version":"9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"},{"name":"no id"},7]}"""
+
+    @Test fun healthListsTheEnginesAndAnOlderSlicerListsNone() = runTest {
+        val unfixed = withOrca.replace(""","plain_plates":true""", "") // Pandy Slicer 1.8.0
+        for ((body, offers) in listOf(withOrca to true, """{"ok":true,"version":"9"}""" to false, unfixed to false)) {
+            HttpClient(MockEngine { respond(body) }).use { http ->
+                val health = SlicerClient("slicer.local", null, http = http).info()
+                assertEquals("9", health.version); assertEquals(offers, health.offersOrca)
+                assertEquals(if (offers) listOf("bambu", "orca") else emptyList(), health.engines.map { it.id })
+            }
+        }
+    }
+
+    @Test fun anEngineListedWithoutItsNameOrVersionIsStillOffered() = runTest {
+        HttpClient(MockEngine { respond("""{"version":"9","plain_plates":true,"engines":[{"id":"orca"}]}""") }).use { http ->
+            val orca = SlicerClient("slicer.local", null, http = http).info().orca!!
+            assertEquals("OrcaSlicer" to "?", orca.name to orca.version)
+        }
+    }
+
+    @Test fun anOrcaFileWithoutAnyResultNeverReachesThePrinter() = runTest {
+        val storage = Storage()
+        HttpClient(MockEngine { request ->
+            if (request.url.encodedPath == "/health") respond(withOrca) else respond(slicedFile())
+        }).use { http ->
+            val client = SlicerClient("slicer.local", null, http = http, storageFactory = { storage })
+            assertFailsWith<ApiException> { client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer, engine = "orca") }
+            assertNull(storage.written)
+        }
+    }
+
+    @Test fun theSlicerCheckNamesBothSlicers() {
+        assertEquals("Connected: Bambu Studio 2.9 and OrcaSlicer 2.5.5", slicerConnected(false, "2.9", "2.5.5"))
+        assertEquals("Connected through the Home Assistant add-on: Bambu Studio 2.9 and OrcaSlicer 2.5.5", slicerConnected(true, "2.9", "2.5.5"))
+    }
+
+    @Test fun bambuStudioSendsNoEngineAndAsksNothingFirst() = runTest {
+        HttpClient(MockEngine { request ->
+            assertEquals("/slice", request.url.encodedPath); assertNull(request.url.parameters["engine"])
+            respond(slicedFile(), headers = headersOf("Content-Disposition" to listOf("attachment; filename=\"r.gcode.3mf\"")))
+        }).use { http ->
+            SlicerClient("slicer.local", null, http = http, storageFactory = { Storage() }).sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer)
+        }
+    }
+
+    @Test fun orcaSlicesOnlyWhenTheSlicerOffersItAndSaysItDid() = runTest {
+        // What /health says, what the result names, and whether the file may reach the printer.
+        for ((health, result, ok) in listOf(
+            Triple(withOrca, """{"engine":"orca","plates":[]}""", true),
+            Triple(withOrca, """{"engine":"bambu","plates":[]}""", false),
+            Triple(withOrca, """{"plates":[]}""", false),
+            Triple("""{"ok":true,"version":"9"}""", """{"engine":"orca","plates":[]}""", false),
+        )) {
+            val storage = Storage()
+            var sliced = 0
+            HttpClient(MockEngine { request ->
+                if (request.url.encodedPath == "/health") return@MockEngine respond(health)
+                sliced++; assertEquals("orca", request.url.parameters["engine"])
+                respond(slicedFile(), headers = headersOf("Content-Disposition" to listOf("attachment; filename=\"r.gcode.3mf\""), "X-Pandy-Result" to listOf(result)))
+            }).use { http ->
+                val client = SlicerClient("slicer.local", null, http = http, storageFactory = { storage })
+                suspend fun slice() = client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer, engine = "orca")
+                if (ok) slice() else assertFailsWith<ApiException> { slice() }
+                assertEquals(ok, storage.written != null)
+                assertEquals(if ("engines" in health) 1 else 0, sliced) // never sliced by a slicer without OrcaSlicer
+            }
+        }
+    }
+
+    @Test fun orcaThroughIngressRefusesAReplyThatDoesNotNameIt() = runTest {
+        for (named in listOf(true, false)) {
+            HttpClient(MockEngine { request ->
+                if (request.url.encodedPath.endsWith("/health")) respond(withOrca)
+                else respond("""{"path":"cache/r.gcode.3mf","plates":[]${if (named) ""","engine":"orca"""" else ""}}""")
+            }).use { http ->
+                val client = SlicerClient(null, null, Supervisor("https://ha.example"), http)
+                suspend fun slice() = client.sliceAndUpload(byteArrayOf(9), 1, "m.3mf", printer, engine = "orca")
+                if (named) assertEquals("cache/r.gcode.3mf", slice().first) else assertFailsWith<ApiException> { slice() }
+            }
+        }
+    }
+
     @Test fun h3cStopsBeforeSlicingOrUploading() = runTest {
         HttpClient(MockEngine { error("Unexpected slicer request") }).use { http ->
             val client = SlicerClient("slicer.local", "", http = http, storageFactory = { error("Unexpected upload") })
