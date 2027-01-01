@@ -51,7 +51,7 @@ one. **Save** checks it answers. An address entered here is used instead of the 
 
 ### OrcaSlicer
 
-A Pandy Slicer that also has OrcaSlicer offers both under **Me › Settings › Slicer for model prints**. Bambu Studio is
+A Pandy Slicer (1.8.1 or newer) that also has OrcaSlicer offers both under **Me › Settings › Slicer for model prints**. Bambu Studio is
 the default. The Print sheet names the slicer in use.
 
 * Pandy prints only what the chosen slicer made. With a Pandy Slicer that no longer offers OrcaSlicer, or doesn't say that

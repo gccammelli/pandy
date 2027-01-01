@@ -39,10 +39,11 @@ class SlicerClientTest {
     }
     private val info = """{"plates":[{"index":2,"seconds":123,"grams":4.5,"filaments":[{"type":"PLA","grams":4.5}]}]}"""
 
-    private val withOrca = """{"ok":true,"version":"9","engines":[{"id":"bambu","name":"Bambu Studio","version":"9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"},{"name":"no id"},7]}"""
+    private val withOrca = """{"ok":true,"version":"9","plain_plates":true,"engines":[{"id":"bambu","name":"Bambu Studio","version":"9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"},{"name":"no id"},7]}"""
 
     @Test fun healthListsTheEnginesAndAnOlderSlicerListsNone() = runTest {
-        for ((body, offers) in listOf(withOrca to true, """{"ok":true,"version":"9"}""" to false)) {
+        val unfixed = withOrca.replace(""","plain_plates":true""", "") // Pandy Slicer 1.8.0
+        for ((body, offers) in listOf(withOrca to true, """{"ok":true,"version":"9"}""" to false, unfixed to false)) {
             HttpClient(MockEngine { respond(body) }).use { http ->
                 val health = SlicerClient("slicer.local", null, http = http).info()
                 assertEquals("9", health.version); assertEquals(offers, health.offersOrca)
@@ -52,7 +53,7 @@ class SlicerClientTest {
     }
 
     @Test fun anEngineListedWithoutItsNameOrVersionIsStillOffered() = runTest {
-        HttpClient(MockEngine { respond("""{"version":"9","engines":[{"id":"orca"}]}""") }).use { http ->
+        HttpClient(MockEngine { respond("""{"version":"9","plain_plates":true,"engines":[{"id":"orca"}]}""") }).use { http ->
             val orca = SlicerClient("slicer.local", null, http = http).info().orca!!
             assertEquals("OrcaSlicer" to "?", orca.name to orca.version)
         }

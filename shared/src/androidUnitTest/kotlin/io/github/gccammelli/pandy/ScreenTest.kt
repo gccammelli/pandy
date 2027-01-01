@@ -3399,7 +3399,7 @@ class ScreenTest {
     private fun healthServer(engines: Boolean): com.sun.net.httpserver.HttpServer {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/health") { exchange ->
-            val list = if (engines) ""","engines":[{"id":"bambu","name":"Bambu Studio","version":"2.9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"}]""" else ""
+            val list = if (engines) ""","plain_plates":true,"engines":[{"id":"bambu","name":"Bambu Studio","version":"2.9"},{"id":"orca","name":"OrcaSlicer","version":"2.5.5"}]""" else ""
             val body = """{"ok":true,"version":"2.9"$list}""".toByteArray()
             exchange.sendResponseHeaders(200, body.size.toLong())
             exchange.responseBody.use { it.write(body) }

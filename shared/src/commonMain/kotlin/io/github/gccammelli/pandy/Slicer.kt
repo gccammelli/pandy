@@ -51,7 +51,7 @@ private const val ORCA_ENGINE = "orca"
 /** How Pandy calls a slicer. */
 fun engineName(id: String) = if (id == ORCA_ENGINE) "OrcaSlicer" else "Bambu Studio"
 
-/** What GET /health says: the version, and the slicers on offer. A slicer with Bambu Studio alone lists none. */
+/** What GET /health says: the version, and the slicers Pandy offers. None with Bambu Studio alone, or with Pandy Slicer 1.8.0. */
 data class SlicerHealth(val version: String, val engines: List<EngineChoice>) {
     val orca get() = engines.firstOrNull { it.id == ORCA_ENGINE }
     val offersOrca get() = orca != null
@@ -101,7 +101,9 @@ class SlicerClient(
         val o = runCatching { json.parseToJsonElement(r.bodyAsText()).jsonObject }.getOrNull()
         if (r.status.value == 401) throw ApiException(if (cookie != null) "Home Assistant didn't let Pandy in to the slicer" else "The slicer wants a different token")
         if (r.status.value != 200 || o == null) throw ApiException(if (cookie != null) "The Pandy Slicer add-on didn't answer: is it started?" else "No Pandy Slicer at $base")
-        val engines = (o["engines"] as? JsonArray).orEmpty().mapNotNull { e ->
+        // Pandy Slicer 1.8.0 lists OrcaSlicer but slices a plain model for the wrong build plate: it says plain_plates once fixed.
+        val listed = if (o.s("plain_plates") == "true") (o["engines"] as? JsonArray).orEmpty() else emptyList()
+        val engines = listed.mapNotNull { e ->
             val engine = e as? JsonObject ?: return@mapNotNull null
             val id = engine.s("id") ?: return@mapNotNull null
             EngineChoice(id, engine.s("name") ?: engineName(id), engine.s("version") ?: "?")
